@@ -1,0 +1,132 @@
+# Port Analyzer: notes for Claude Code
+
+A Flask web app the LaGuardia Community College Network Management team runs on their Windows work PCs to check and
+document the campus switches. Users start it with `RunAnalyzer.bat`. It serves on 127.0.0.1 only, through waitress.
+The user guide and the map of the files are in `README.md` (see "For maintainers"); read it before changing a feature.
+
+Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology, Port documentation (CSVs), LLDP neighbors,
+Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
+
+## How we work
+
+- **One branch per change**, cut from `origin/main`. Never commit to `main`.
+- **When it's done:** run all the tests, commit, push the branch, and give the PR link:
+  `https://github.com/JWu-Online/cisco-port-analyzer/pull/new/<branch>`. Jackie (the maintainer) merges, then runs
+  `update.bat` on the work PC.
+- **Explaining:** use simple words, step by step, with the reasoning. End with one short check-your-understanding
+  question.
+- **Ask first** when an open question would change what gets built. A small, clear change: just do it and say what
+  you did.
+- Anything a user will see goes in the README. Every change gets tests.
+- Work code goes to GitHub. Jackie's laptop is personal: don't set up or copy work tools or data onto it.
+
+## Rules that always hold
+
+- **No stored passwords.** Switch logins are typed for each run. Saved pages, CSVs, logs and debug files never
+  contain a secret. The one exception is the Device tracker's SNMP login: it's saved in Windows Credential Manager
+  (`keyring`), never in `data/`. The DHCP lookup uses the Windows login, so nothing is saved for it.
+- **SNMP is read-only** (GETBULK only).
+- **`data/` belongs to each user** (`PA_DATA_DIR`): the switch list (`switches.csv`), settings and saved runs. It's
+  gitignored. Never commit a `.csv` or `.xlsx` other than `examples/`.
+- **Python 3.9 or newer** (that's what `RunAnalyzer.bat` accepts).
+  - No 3.10+ features: no `match`, no `X | Y` types, no `Path.write_text(newline=)`.
+  - Check new code with `ast.parse(src, feature_version=(3, 9))`.
+- **Windows first.**
+  - `.bat` files use CRLF line endings.
+  - Paths can contain spaces.
+  - Subprocesses get no window (`creationflags=0x08000000`).
+- **Locked down to this PC.** `app.local_only` rejects a request whose Host header port isn't `PA_PORT`, and any POST
+  that isn't JSON (415). New routes stay behind it.
+- **CSVs** are UTF-8 with a BOM, and every cell goes through `portdocs._cell` so formulas are escaped.
+- **Pages:**
+  - Each template is self-contained, with ES5 JavaScript and no build step.
+  - Shared pieces: `static/app.css`; `static/picker.js` (`SwitchPicker`, type-to-find on a switch); `static/saved.js`
+    (`Saved`: the Delete / Delete all buttons and the are-you-sure dialog).
+  - Flask's `tojson` sorts dict keys, so any display order lives in a JS array.
+- **Names and locations read from switches** only fill *empty* fields in the switch list. That goes through
+  `analyzer.share_learned` / `app.learn_from_switches`, under `switches_lock`.
+- **Colors:**
+  - Categorical: blue `#2a78d6` (dark mode `#3987e5`), orange `#eb6834` (`#d95926`), aqua `#1baf7a` (`#199e70`).
+    Anything else gets a neutral grey.
+  - Never color alone: also use words, letters or shapes.
+
+## Running and testing
+
+- **Windows:** `RunAnalyzer.bat` sets up `.venv`, installs `requirements.txt` when it changes, and opens the app on
+  port 5000. `update.bat` pulls from GitHub. `TrackDevices.bat` is the Device tracker's daily scan (Task Scheduler).
+  **Mac/Linux:** `start.sh`.
+- **Environment variables:** `PA_DATA_DIR`, `PA_PORT`, `PA_NO_BROWSER=1` (don't open a browser), `PA_SNMP_PORT`
+  (tests only).
+- **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
+  `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
+  `test_lldp.py`, `test_saved.py`, `test_tracker.py`.
+- **Pretend switches:**
+  - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
+  - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
+- **Pages with made-up data** (no switches needed): `/topology/demo`, `/lldp/demo`, `/network/demo`, `/tracker/demo`.
+  Check page changes with a browser screenshot, in light and dark mode.
+
+## The network (facts the code depends on)
+
+- **Switch types:**
+  - Cisco Catalyst (`cisco_ios`).
+  - Cisco Nexus (`cisco_nxos`). It's both core and distribution: a collapsed core.
+  - Dell PowerConnect (`dell_powerconnect`).
+  - Aruba Mobility Access (`aruba_mas`).
+- **Logging in:** most switches over telnet, the core over SSH.
+- **Addresses:** management IPs are `10.0.x.x`. The network map also draws unlisted switches in `10.0.0.0/16` by
+  default.
+- **What devices announce:** Cisco phones and APs use CDP, other phones LLDP-MED. Windows 10/11 can announce itself
+  over LLDP; the app shows it as the "Computer" type.
+- **Other systems:**
+  - The campus runs LibreNMS and Observium, but the team has no API key, so the app reads the switches itself.
+  - DHCP is Windows Server (e.g. `lgccdc1`). The Device tracker's DHCP servers field starts empty and users fill it
+    in. Don't build a server name into the code.
+
+## Where things are (beyond the README's file map)
+
+- **Long runs** use `analyzer.Job` (log, progress, state, report_file, stop_requested, snapshot). Pages poll
+  `/api/<feature>/job`.
+- **Saved runs:** the `app.SAVED` dict maps each kind to its folder and name pattern. Deleting goes through
+  `/api/saved/delete` and `/api/saved/delete-all` (the latter needs `confirm: true`).
+- **Device tracker:**
+  - The steps, in order: `tracker.read_switch` → `devices_from` → `apply_dhcp` → `compare` → `save_scan`, plus the
+    `Store` class, the schedule (via `schtasks`) and the saved login (via `keyring`).
+  - `snmpwalk.py` uses pysnmp 7 (asyncio), one event loop per switch thread.
+  - Where things are saved: the history in `data/tracker/history.json`, the scans in
+    `data/tracker/scans/<YYYYMMDD-HHMMSS>/`.
+- **Design docs and plans:** `docs/superpowers/`.
+
+## Not yet proven on real equipment
+
+- **Device tracker SNMP** is tested only against made-up tables and the `snmpsim` simulator. On SNMPv3, reading a
+  Cisco Catalyst's per-VLAN MAC tables needs `context vlan- match prefix` on the switch's SNMP group.
+- **DHCP names:** the PowerShell script has only been checked by reading it. Its first real run is the Test button on
+  the work PC.
+
+## Known small issues (left for later)
+
+- **DHCP names:**
+  - An error in one scope skips that server's remaining scopes.
+  - All servers share one 120-second limit.
+  - An InactiveReservation beats an Active lease.
+  - Stop isn't checked during the lookup.
+  - "Missing" rows don't show the DHCP tag.
+
+## History (merged pull requests, newest first)
+
+- #26 dhcp-names: the Device tracker names MAC-table-only devices from Windows DHCP leases.
+- #25 device-tracker: daily SNMP scans (LLDP, CDP, MAC tables, ARP); Moved / New / Missing / Back / VLAN changed;
+  CSVs; Task Scheduler.
+- #24 map-line-fix: network map links routed through the gaps; hovering lights only that closet's own path.
+- #23 map-switch-list: the network map suggests switch list updates (add / fix address / gone).
+- #22 delete-saved: delete saved runs one at a time, or all with an are-you-sure.
+- #21 docs-network-policy: Port documentation's tagged VLAN comes from the network-policy voice VLAN.
+- #20 lldp-neighbors: the LLDP neighbors tab (faceplate view, CSVs).
+- #19 docs-status-location: Port documentation's Status in the switch's own words, and the SNMP location column.
+- #18 switch-names: the switch list Name column and the type-to-find picker.
+- #15–#17: the network map. #15 drew it in three layers (core, distribution, access). #16 read Observium's
+  database, an approach later dropped. #17 reads the switches directly over CDP/LLDP and also draws unlisted
+  `10.0.x.x` switches.
+- #7–#14: Stack topology for Dell stacks and chassis switches, power and cable checks; Port documentation (CSVs,
+  MAC counts).
