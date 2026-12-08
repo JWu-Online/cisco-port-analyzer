@@ -122,6 +122,31 @@ def storage():
                 and "ntp authentication-key 1 md5 <removed>" in m
                 and " ip ospf message-digest-key 1 md5 7 <removed>" in m
                 and "enable secret level 15 5 <removed>" in m)
+    must_mask = [   # (line, the secret that must be gone)
+        ("username netops privilege 15 secret 9 $9$abc", "$9$abc"), ("enable secret 5 $1$xyz", "$1$xyz"),
+        ("enable secret level 15 5 $1$LVL", "$1$LVL"), ("enable password level 5 7 0822455D", "0822455D"),
+        ("snmp-server community s3cr3t RO", "s3cr3t"),
+        ("snmp-server user mon grp v3 auth sha AuthPass priv aes 128 PrivPass", "AuthPass"),
+        ("snmp-server user mon grp v3 auth sha AuthPass priv aes 128 PrivPass", "PrivPass"),
+        ("snmp-server host 10.1.1.1 version 2c TRAPCOMM", "TRAPCOMM"),
+        ("tacacs-server key 7 0822455D", "0822455D"), ("tacacs-server host 10.1.1.1 key TACHOST", "TACHOST"),
+        (" key 7 1234ABCD", "1234ABCD"), ("radius-server key mykey", "mykey"),
+        ("username admin password 0 plain encrypted", "plain"), (" password 12345", "12345"),
+        ("ntp authentication-key 1 md5 NTPSECRET 7", "NTPSECRET"),
+        (" ip ospf message-digest-key 1 md5 7 OSPFSECRET", "OSPFSECRET"),
+        ("crypto isakmp key SEKRET1 address 10.0.0.1", "SEKRET1"),
+        (" ip ospf authentication-key 7 OSPFPLAIN", "OSPFPLAIN"),
+        (" client 10.0.0.2 server-key DYNKEY", "DYNKEY"), (" key-string 7 CHAINSECRET", "CHAINSECRET"),
+        (" pre-shared-key PSK123", "PSK123"), ("key config-key password-encrypt MASTERKEY", "MASTERKEY"),
+    ]
+    ok &= check("every line in the must-be-masked list loses its secret",
+                all(secret not in mask_secrets(line) and "<removed>" in mask_secrets(line) for line, secret in must_mask),
+                str([l for l, sec in must_mask if sec in mask_secrets(l)]))
+    must_stay = ["crypto key generate rsa modulus 2048", "key chain OSPF", " key 1", "crypto key zeroize rsa",
+                 "crypto key pubkey-chain rsa", "key config-key password-encrypt", " description uplink to core",
+                 "interface Gi1/0/1", "no service password-encryption"]
+    ok &= check("every line in the must-stay list is unchanged", all(mask_secrets(l) == l for l in must_stay),
+                str([l for l in must_stay if mask_secrets(l) != l]))
     ok &= check("crypto key generate and a bare key id are left alone",
                 "crypto key generate rsa modulus 2048" in m and "\n key 1\n" in m)
     ok &= check("mask secrets", not any(x in m for x in ("$9$abc", "$1$xyz", "s3cr3t", "AuthPass", "PrivPass",

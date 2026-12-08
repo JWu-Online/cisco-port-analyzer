@@ -229,22 +229,17 @@ def run_lock(data_dir, collection):
 # ---------------------------------------------------------------------------
 # Secrets never reach a saved file
 # ---------------------------------------------------------------------------
-_SECRET_RULES = [
-    # username/enable/line passwords and secrets, with or without "level N" and the encryption-type digit
-    (re.compile(r"\b((?:secret|password)\s+level\s+\d+\s+(?:\d\s+)?)\S+", re.I), r"\1" + REMOVED),
-    (re.compile(r"\b(secret|password)\s+(?!level\s)(?:\d\s+)?\S+", re.I), r"\1 " + REMOVED),
-    # NTP / OSPF / EIGRP digest keys: authentication-key 1 md5 [7] SECRET
-    (re.compile(r"\b((?:authentication-key|message-digest-key)\s+\d+\s+(?:md5|sha\S*|hmac-sha\S*)\s+(?:\d\s+)?)\S+",
-                re.I), r"\1" + REMOVED),
-    # key-string in a key chain
-    (re.compile(r"\b(key-string\s+(?:\d\s+)?)\S+", re.I), r"\1" + REMOVED),
-    # tacacs/radius keys, and a bare " key 7 HASH" line (not "key chain NAME", a bare key id, or "crypto key ...")
-    (re.compile(r"^(\s*(?:(?:tacacs|radius)-server\b.*?\s)?key\s+)(?!chain\b|\d+\s*$)(?:\d\s+)?\S+", re.I),
-     r"\1" + REMOVED),
-    (re.compile(r"\b(snmp-server\s+community\s+)\S+", re.I), r"\1" + REMOVED),
-    (re.compile(r"(\bsnmp-server\s+host\s+\S+\s+(?:(?:informs|traps)\s+)?(?:version\s+\S+\s+)?"
-                r"(?:(?:auth|noauth|priv)\s+)?)\S+", re.I), r"\1" + REMOVED),
-]
+# Default-safe: after any of these words (optionally past "level N" and an encryption type or key id), the next
+# word is a secret and is masked. A line is only left alone when the word after "key" is a known structural word.
+_SECRET_WORDS = re.compile(r"^(secret|password|password-encrypt|key|key-string|authentication-key|message-digest-key|"
+                           r"server-key|pre-shared-key|community|md5|hmac-sha\S*)$", re.I)
+_ID_WORDS = ("key", "authentication-key", "message-digest-key")      # these take a key id before the secret
+_DIGEST = re.compile(r"^(md5|sha\S*|hmac-sha\S*)$", re.I)
+_KEY_STRUCTURE = ("chain", "generate", "zeroize", "config-key", "pubkey-chain", "storage", "import", "export",
+                  "decrypt", "encrypt", "label", "move", "update", "refresh")
+_WORD = re.compile(r"\S+")
+_SNMP_HOST = re.compile(r"(\bsnmp-server\s+host\s+\S+\s+(?:(?:informs|traps)\s+)?(?:version\s+\S+\s+)?"
+                        r"(?:(?:auth|noauth|priv)\s+)?)(?!<removed>)\S+", re.I)
 _SNMP_USER = re.compile(r"^\s*snmp-server\s+user\b", re.I)
 _SNMP_USER_RULES = [
     (re.compile(r"\b(auth\s+\S+\s+)(?!<removed>)\S+", re.I), r"\1" + REMOVED),
@@ -252,14 +247,49 @@ _SNMP_USER_RULES = [
 ]
 
 
+def _mask_line(line):
+    words = list(_WORD.finditer(line))
+    texts = [w.group(0) for w in words]
+    n = len(texts)
+    masked = {}                                         # secret word index -> first word index to replace
+    for i, word in enumerate(texts):
+        if not _SECRET_WORDS.match(word) or i in masked:
+            continue
+        lower = word.lower()
+        j = i + 1
+        keep_type = False
+        first = None
+        if j >= n:
+            continue
+        if lower == "key" and texts[j].lower() in _KEY_STRUCTURE:
+            continue
+        if lower == "key" and i == 0 and n == 2 and texts[j].isdigit():
+            continue                                    # " key 1": a key id inside a key chain
+        if texts[j].lower() == "level" and j + 2 < n and texts[j + 1].isdigit():
+            j += 2                                      # secret level 15 5 HASH (level and type stay)
+            keep_type = True
+        if j < n and texts[j].isdigit() and j + 1 < n and (len(texts[j]) == 1 or lower in _ID_WORDS):
+            if not keep_type and lower not in _ID_WORDS[1:]:
+                first = j                               # "secret 9 HASH" -> "secret <removed>"
+            j += 1                                      # the encryption type (0/5/7/8/9) or the key id
+            if lower in _ID_WORDS[1:] and j < n and _DIGEST.match(texts[j]):
+                j += 1                                  # authentication-key 1 md5 [7] SECRET
+                if j < n and texts[j].isdigit() and j + 1 < n and len(texts[j]) == 1:
+                    j += 1
+        if j < n and j not in masked and texts[j] != REMOVED:
+            masked[j] = j if first is None else first
+    for k in sorted(masked, reverse=True):
+        line = line[:words[masked[k]].start()] + REMOVED + line[words[k].end():]
+    return line
+
+
 def mask_secrets(config_text):
     lines = []
     for line in config_text.split("\n"):
+        line = _mask_line(line)
+        line = _SNMP_HOST.sub(lambda m: m.group(1) + REMOVED, line)
         if _SNMP_USER.match(line):
             for pattern, repl in _SNMP_USER_RULES:
-                line = pattern.sub(repl, line)
-        else:
-            for pattern, repl in _SECRET_RULES:
                 line = pattern.sub(repl, line)
         lines.append(line)
     return "\n".join(lines)
