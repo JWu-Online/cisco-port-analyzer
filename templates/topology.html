@@ -451,7 +451,9 @@
     .pc-item b { font-weight: 700; color: #44525F; }
     .pc-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; flex: none; }
 
+    body.print-color .led { visibility: hidden !important; }   /* link and err-disabled dots are for the screen */
     body.print-color.print-desc #print-desc-list { break-before: page; page-break-before: always; }
+    #print-desc-list:empty { display: none !important; }       /* no descriptions: no blank page */
     #print-desc-list h2 { font-size: 14px; margin: 0 0 6px; }
     .pdesc { border-collapse: collapse; width: 100%; font-size: 11px; }
     .pdesc th, .pdesc td { border: 1px solid #CDD5DD; padding: 4px 6px; text-align: left; white-space: nowrap; position: static; }
@@ -558,10 +560,10 @@
 
   {# Color PDF for vendors: no management IP here, it leaves the college #}
   <div class="print-only print-color-head">
-    <div class="pc-title">{{ data.hostname }}
+    <div class="pc-title">{{ data.hostname if data.hostname != data.host else 'Switch stack' }}
       <span>{% if data.where %}· {{ data.where }} {% endif %}· checked {{ data.generated }}</span></div>
     <div class="pc-line">Each port is colored by its VLAN. Filled = in use · Outline = not in use in the last
-      {{ '%g'|format(data.months) }} months · Striped = unsure · Number in each box = VLAN.</div>
+      {{ '%g'|format(data.months) }} months · Striped = unsure · Diagonal line = shut down · Number in each box = VLAN.</div>
     <div class="pc-key" id="pc-key"></div>
   </div><!-- /print-color-head -->
 
@@ -1922,7 +1924,8 @@
     if (!document.body.classList.contains("print-desc")) return;
     var rows = all.filter(function (i) { return i.p.desc; });
     if (!rows.length) return;
-    box.appendChild(el("h2", null, "Port descriptions · " + D.hostname + " · " + rows.length + " port" + (rows.length === 1 ? "" : "s")));
+    var name = D.hostname !== D.host ? D.hostname : "Switch stack";   // never the management IP
+    box.appendChild(el("h2", null, "Port descriptions · " + name + " · " + rows.length + " port" + (rows.length === 1 ? "" : "s")));
     var table = el("table", "pdesc");
     var hr = el("tr");
     [UNIT, "Port", "VLAN", "Description"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
@@ -1957,12 +1960,14 @@
     document.body.classList.remove("print-color", "print-desc");
     if (savedColor !== null) { root.dataset.color = savedColor; savedColor = null; }
   });
-  poStyle.addEventListener("change", function () {
+  function syncStyle() {
     var color = poStyle.value === "color";
     Array.prototype.forEach.call(document.querySelectorAll(".po-bw"), function (n) { n.hidden = color; });
     Array.prototype.forEach.call(document.querySelectorAll(".po-color"), function (n) { n.hidden = !color; });
     poHint.textContent = color ? COLOR_HINT : BW_HINT;
-  });
+  }
+  poStyle.addEventListener("change", syncStyle);
+  syncStyle();   // the browser may restore the last choice on reload; show the matching options
 
   document.getElementById("print").addEventListener("click", function () { printOpts.hidden = !printOpts.hidden; });
   document.getElementById("po-cancel").addEventListener("click", function () { printOpts.hidden = true; });

@@ -218,6 +218,17 @@ end
     ok &= check("color PDF: its own print rules, white page, full-strength ports, exact colors",
                 "body.print-color" in css and "body:not(.print-color) .port" in css
                 and "opacity: 1" in css and "print-color-adjust: exact" in css)
+    ok &= check("color PDF: no blank page when no port has a description", "#print-desc-list:empty" in css)
+    ok &= check("color PDF: link/err-disabled dots left out, shut-down line explained",
+                "body.print-color .led { visibility: hidden" in css
+                and "Diagonal line = shut down" in html.split('class="pc-line"', 1)[1].split("</div>", 1)[0])
+    ok &= check("color PDF: panel matches a choice the browser restored on reload", "syncStyle();" in html)
+    noname = T.build_stack(demo_outputs(), "10.0.99.8", 6)[0]
+    noname["hostname"] = "10.0.99.8"      # a switch that gave neither a hostname nor a prompt
+    nn_html = T.render_html(noname)
+    nn_head = nn_html.split('class="print-only print-color-head"', 1)[1].split("<!-- /print-color-head -->", 1)[0]
+    ok &= check("color PDF: no hostname still keeps the IP out of the title",
+                "10.0.99.8" not in nn_head and "D.hostname !== D.host" in nn_html)
     d, _ = T.build_stack(demo_outputs(), "x", 6)
     ok &= check("VLAN names go to the page, only for VLANs on these ports",
                 d["vlan_names"].get("20") == "STAFF-DATA" and "1002" not in d["vlan_names"]
