@@ -10,6 +10,7 @@ everything is written to temp folders.
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -932,6 +933,94 @@ def pages():
     forget_all()
 
 
+def _function_body(src, name):
+    """The text of one PowerShell function: from `function <name> {` to the first `}` alone at the line start."""
+    start = src.find("function " + name + " {")
+    if start < 0:
+        return ""
+    end = src.find("\n}", start)
+    return src[start:end if end > 0 else len(src)]
+
+
+def install_files():
+    """SetupServer.bat, server/setup.ps1, server/web.config.template and update.bat: static checks (IIS, Task
+    Scheduler and administrator steps can't run in a test)."""
+    global ok
+    print("install files")
+    missing = [p for p in ("SetupServer.bat", "server/setup.ps1", "server/web.config.template") if not (ROOT / p).exists()]
+    if missing:
+        ok &= check("setup files exist", False, ", ".join(missing))
+        return
+    raw = (ROOT / "SetupServer.bat").read_bytes()
+    bat = raw.decode("ascii")
+    wc = (ROOT / "server" / "web.config.template").read_text(encoding="utf-8")
+    upd_raw = (ROOT / "update.bat").read_bytes()
+    upd = upd_raw.decode("ascii")
+    ps1 = (ROOT / "server" / "setup.ps1").read_text(encoding="utf-8")
+    ok &= check("SetupServer.bat has CRLF line endings", b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""))
+    ok &= check("update.bat still has CRLF line endings",
+                b"\r\n" in upd_raw and b"\n" not in upd_raw.replace(b"\r\n", b""))
+    ok &= check("SetupServer.bat checks for administrator and runs setup.ps1 with its arguments",
+                "net session" in bat and "administrator" in bat
+                and "powershell -ExecutionPolicy Bypass -File server\\setup.ps1 %*" in bat)
+    # IIS URL Authorization weighs every Deny rule before any Allow rule, so `Deny users="*"` would shut out the
+    # group too. Removing the inherited allow-everyone rule and allowing only the group denies everyone else.
+    ok &= check("web.config: Windows auth on, anonymous off, token forwarded, only the group allowed",
+                all(s in wc for s in ('windowsAuthentication enabled="true"', 'anonymousAuthentication enabled="false"',
+                                      'forwardWindowsAuthToken="true"', '<add accessType="Allow" roles="{{GROUP}}"',
+                                      '<remove users="*" roles="" verbs="" />'))
+                and 'accessType="Deny"' not in wc and wc.count('accessType="Allow"') == 1)
+    ok &= check("web.config: every request goes to the app's Python running the server pages",
+                'path="*"' in wc and 'processPath="{{PYTHON}}"' in wc and 'arguments="-m server web"' in wc
+                and "{{APP}}" in wc)
+    ok &= check("update.bat updates the server only when installed", "data\\server\\installed.json" in upd
+                and "recycle apppool" in upd and "-m server tasks sync" in upd)
+    ok &= check("update.bat: the server part needs administrator, and says so",
+                "net session" in upd and "run as administrator to update the server too" in upd
+                and upd.find("git pull") < upd.find("installed.json"))
+    ok &= check("update.bat: the PC messages are unchanged",
+                all(s in upd for s in ("Up to date. Start the app with RunAnalyzer.bat.",
+                                       "New libraries, if any, install the next time it starts.",
+                                       "Git isn't installed.", "This copy was downloaded as a ZIP",
+                                       "The update didn't apply.")))
+    ok &= check("update.bat reinstalls requirements.txt and pywin32 into .venv",
+                '".venv\\Scripts\\python.exe" -m pip install' in upd and "-r requirements.txt pywin32" in upd)
+    ok &= check("setup never writes a password to disk or the screen", "Read-Host -AsSecureString" in ps1
+                and "ConvertFrom-SecureString" not in ps1)
+    ok &= check("/remove keeps the logs", "/remove" in ps1 and "Remove-Item" not in ps1.split("/remove", 1)[1].split("log_root")[0])
+    remove = _function_body(ps1, "Remove-Server")
+    removals = [ln for ln in remove.splitlines() if "Remove-Item" in ln or re.search(r"\b(rmdir|rd|del|erase)\b", ln)]
+    ok &= check("/remove deletes only installed.json from the disk (never the log root or data\\server)",
+                remove != "" and removals != [] and all("$InstalledFile" in ln and "Remove-Item" in ln for ln in removals))
+    ok &= check("/remove takes away the tasks, the website, its app pool and the share",
+                all(s in remove for s in ("/Delete", "Sites.Remove", "ApplicationPools.Remove", "Remove-SmbShare")))
+    ok &= check("setup.ps1 never deletes a folder", "-Recurse" not in ps1 and "rmdir" not in ps1.lower())
+    secret_lines = [ln for ln in ps1.splitlines() if "$plainPassword" in ln]
+    ok &= check("the password: one secure prompt, BSTR zeroed, never printed, saved or put in a transcript",
+                ps1.count("Read-Host -AsSecureString") == 1 and "ZeroFreeBSTR" in ps1 and "Start-Transcript" not in ps1
+                and secret_lines != []
+                and not any(re.search(r"Write-|Out-File|Set-Content|Add-Content|Export-|ConvertTo-Json|echo", ln)
+                            for ln in secret_lines))
+    ok &= check("the password goes to the tasks (/RP) and the app pool, nowhere else",
+                '"/RP"' in ps1 and "ProcessModel.Password = $plainPassword" in ps1)
+    ok &= check("setup saves the service account as run_as, and the log root, through Store",
+                "run_as" in ps1 and "log_root" in ps1 and "save_settings" in ps1 and "PortAnalyzerLogs" in ps1)
+    ok &= check("setup re-creates the tasks from `tasks definitions`, then syncs on/off, and says re-running is safe",
+                "-m server tasks definitions" in ps1 and "'tasks', 'sync'" in ps1 and "re-run" in ps1.lower())
+    ok &= check("setup: set-logins and check-access run as the service account in their own window",
+                "runas" in ps1 and "/user:" in ps1 and "-m server set-logins" in ps1 and "-m server check-access" in ps1)
+    ok &= check("setup: HttpPlatformHandler missing -> the download link, no download",
+                "https://www.iis.net/downloads/microsoft/httpplatformhandler" in ps1
+                and "Invoke-WebRequest" not in ps1 and "DownloadFile" not in ps1 and "Start-BitsTransfer" not in ps1)
+    ok &= check("setup: IIS features incl. URL authorization, the share read-only for the group, folder rights",
+                all(s in ps1 for s in ("Web-Server", "Web-Windows-Auth", "Web-Url-Auth", "PortAnalyzerLogs",
+                                       "-ReadAccess", "icacls", "(OI)(CI)M", "(OI)(CI)RX")))
+    ok &= check("setup writes installed.json with installed, account, group and site",
+                all(s in ps1 for s in ("installed.json", "installed =", "account =", "group =", "site =")))
+    for name, src in (("SetupServer.bat", bat), ("update.bat", upd)):
+        ok &= check(f"{name} never contains a password switch", "/RP" not in src and "password" not in src.lower())
+
+
 def main():
     storage()
     logins()
@@ -939,6 +1028,7 @@ def main():
     collections()
     commands()
     pages()
+    install_files()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 

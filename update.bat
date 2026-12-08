@@ -16,8 +16,43 @@ echo.
 echo   Up to date. Start the app with RunAnalyzer.bat.
 echo   New libraries, if any, install the next time it starts.
 echo.
+if exist "data\server\installed.json" goto :server
 pause
 exit /b 0
+
+rem On the server VM (SetupServer.bat wrote data\server\installed.json):
+rem new libraries, restart the website, bring the scheduled tasks in line.
+:server
+net session >nul 2>&1
+if errorlevel 1 goto :server_not_admin
+echo   Updating the Port Analyzer server too...
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt pywin32
+if errorlevel 1 goto :server_fail
+copy /y requirements.txt ".venv\requirements.installed" >nul
+"%windir%\System32\inetsrv\appcmd.exe" recycle apppool "Port Analyzer server"
+if errorlevel 1 echo   The website didn't restart; it runs the new code when IIS next starts it.
+".venv\Scripts\python.exe" -m server tasks sync
+if errorlevel 1 goto :server_fail
+echo.
+echo   Server updated. Collections pick up the new code on their next run.
+echo.
+pause
+exit /b 0
+
+:server_not_admin
+echo   This computer also runs the Port Analyzer server: run as administrator to update the server too
+echo   (right-click update.bat and choose "Run as administrator").
+echo.
+pause
+exit /b 1
+
+:server_fail
+echo.
+echo   The server update didn't finish. Read the messages above, then run
+echo   update.bat again as administrator.
+echo.
+pause
+exit /b 1
 
 :no_git
 echo.
