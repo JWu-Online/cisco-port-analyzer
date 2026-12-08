@@ -1,5 +1,6 @@
 from flask import Flask, render_template, request, send_file
 from analyzer import get_ports, generate_excel_bytes
+from topology import run_topology, run_demo
 
 app = Flask(__name__)
 
@@ -47,5 +48,31 @@ def index():
     # GET request, render form
     return render_template('index.html')
 
+@app.route('/topology', methods=['GET', 'POST'])
+def topology_view():
+    if request.method == 'POST':
+        try:
+            # Collect from the switch, decide active/inactive, update history, draw the page
+            _, html, path = run_topology(
+                host=request.form.get('host', '').strip(),
+                username=request.form.get('username'),
+                password=request.form.get('password'),
+                secret=request.form.get('secret'),
+                protocol=request.form.get('protocol', 'telnet'),
+                months=float(request.form.get('months', 6)),
+            )
+            print(f"Topology page saved to {path}")
+            return html
+        except Exception as e:
+            return render_template('topology_form.html', error=f"Error building topology: {str(e)}")
+
+    return render_template('topology_form.html')
+
+@app.route('/topology/demo')
+def topology_demo():
+    # Made-up sample stack, so you can see the page without connecting to a switch
+    _, html, _ = run_demo(save=False)
+    return html
+
 if __name__ == '__main__':
-    app.run(debug=False, host='0.0.0.0', port=5000)
+    app.run(debug=False, host='0.0.0.0', port=5000)

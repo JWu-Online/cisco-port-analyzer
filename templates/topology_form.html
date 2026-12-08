@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stack Topology - Cisco Port Analyzer</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f4f4f9; padding: 2rem; }
+        .container { max-width: 600px; margin: 0 auto; background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        h1 { font-size: 1.5rem; margin-top: 0; color: #333; }
+        .form-group { margin-bottom: 1rem; }
+        label { display: block; margin-bottom: 0.5rem; font-weight: 600; color: #555; }
+        input, select { width: 100%; padding: 0.5rem; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+        button { background: #007bff; color: white; padding: 0.75rem 1.5rem; border: none; border-radius: 4px; font-size: 1rem; cursor: pointer; width: 100%; margin-top: 1rem; }
+        button:hover { background: #0056b3; }
+        button:disabled { background: #6c9fd6; cursor: wait; }
+        .error { color: #d9534f; background: #fdf7f7; padding: 1rem; border: 1px solid #d9534f; border-radius: 4px; margin-bottom: 1rem; }
+        .links { display: flex; justify-content: space-between; margin-bottom: 1.5rem; font-size: 0.95rem; }
+        .hint { color: #888; font-size: 0.85rem; margin-top: 0.75rem; text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Stack Topology</h1>
+        <p style="color: #666; margin-bottom: 0.5rem;">Draw every member of a Cisco switch stack with ports 1&ndash;48, the VLAN on each port, and whether it was used in the timeframe.</p>
+        <div class="links">
+            <a href="/">&larr; Port report (Excel)</a>
+            <a href="/topology/demo">See a demo stack</a>
+        </div>
+
+        {% if error %}
+            <div class="error">{{ error }}</div>
+        {% endif %}
+
+        <form method="POST" action="/topology" id="topo-form">
+            <div class="form-group">
+                <label for="host">Stack IP or Hostname *</label>
+                <input type="text" id="host" name="host" required placeholder="e.g. 192.168.1.10">
+            </div>
+
+            <div class="form-group">
+                <label for="protocol">Protocol *</label>
+                <select id="protocol" name="protocol" required>
+                    <option value="telnet">Telnet</option>
+                    <option value="ssh">SSH</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="username">Username *</label>
+                <input type="text" id="username" name="username" required>
+            </div>
+
+            <div class="form-group">
+                <label for="password">Password *</label>
+                <input type="password" id="password" name="password" required>
+            </div>
+
+            <div class="form-group">
+                <label for="secret">Enable Secret (Optional)</label>
+                <input type="password" id="secret" name="secret" placeholder="Leave blank if not needed">
+            </div>
+
+            <div class="form-group">
+                <label for="months">Timeframe (Months) *</label>
+                <input type="number" id="months" name="months" required min="1" step="0.5" value="6">
+            </div>
+
+            <button type="submit" id="go">Build Topology</button>
+            <p class="hint">Big stacks can take a minute over telnet.</p>
+        </form>
+    </div>
+    <script>
+        document.getElementById('topo-form').addEventListener('submit', function () {
+            var b = document.getElementById('go');
+            b.disabled = true;
+            b.textContent = 'Collecting from the switch…';
+        });
+    </script>
+</body>
+</html>

@@ -9,3 +9,8 @@ env/
 *.xlsx
 .vscode/
 .idea/
+
+# Topology tool output and per-switch history. These contain switch names,
+# port descriptions and VLANs, so keep them out of the public repo.
+output/
+history/
