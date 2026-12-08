@@ -230,10 +230,17 @@ def run_lock(data_dir, collection):
 # Secrets never reach a saved file
 # ---------------------------------------------------------------------------
 _SECRET_RULES = [
-    # username/enable/line passwords and secrets, with or without the encryption-type digit
-    (re.compile(r"\b(secret|password)\s+(?:\d\s+)?\S+", re.I), r"\1 " + REMOVED),
-    # tacacs/radius/ntp/key-chain keys (not "key chain NAME")
-    (re.compile(r"\b(key(?:-string)?)\s+(?!chain\b)(?:\d\s+)?\S+", re.I), r"\1 " + REMOVED),
+    # username/enable/line passwords and secrets, with or without "level N" and the encryption-type digit
+    (re.compile(r"\b((?:secret|password)\s+level\s+\d+\s+(?:\d\s+)?)\S+", re.I), r"\1" + REMOVED),
+    (re.compile(r"\b(secret|password)\s+(?!level\s)(?:\d\s+)?\S+", re.I), r"\1 " + REMOVED),
+    # NTP / OSPF / EIGRP digest keys: authentication-key 1 md5 [7] SECRET
+    (re.compile(r"\b((?:authentication-key|message-digest-key)\s+\d+\s+(?:md5|sha\S*|hmac-sha\S*)\s+(?:\d\s+)?)\S+",
+                re.I), r"\1" + REMOVED),
+    # key-string in a key chain
+    (re.compile(r"\b(key-string\s+(?:\d\s+)?)\S+", re.I), r"\1" + REMOVED),
+    # tacacs/radius keys, and a bare " key 7 HASH" line (not "key chain NAME", a bare key id, or "crypto key ...")
+    (re.compile(r"^(\s*(?:(?:tacacs|radius)-server\b.*?\s)?key\s+)(?!chain\b|\d+\s*$)(?:\d\s+)?\S+", re.I),
+     r"\1" + REMOVED),
     (re.compile(r"\b(snmp-server\s+community\s+)\S+", re.I), r"\1" + REMOVED),
     (re.compile(r"(\bsnmp-server\s+host\s+\S+\s+(?:(?:informs|traps)\s+)?(?:version\s+\S+\s+)?"
                 r"(?:(?:auth|noauth|priv)\s+)?)\S+", re.I), r"\1" + REMOVED),

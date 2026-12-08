@@ -113,7 +113,17 @@ def storage():
            "snmp-server user mon grp v3 auth sha AuthPass priv aes 128 PrivPass\ntacacs-server key 7 0822455D\n"
            " key 7 1234ABCD\nusername admin password 0 plain encrypted\nradius-server key mykey\n"
            "key chain KC\n interface Gi1/0/1\n description keep me\n")
+    cfg += ("ntp authentication-key 1 md5 NTPSECRET 7\n ip ospf message-digest-key 1 md5 7 OSPFSECRET\n"
+            "enable secret level 15 5 $1$LVLSECRET\ncrypto key generate rsa modulus 2048\n key 1\n"
+            "tacacs-server host 10.1.1.1 key TACHOST\n key-string 7 CHAINSECRET\n")
     m = mask_secrets(cfg)
+    ok &= check("md5 keys and secret level are masked, structure kept",
+                not any(x in m for x in ("NTPSECRET", "OSPFSECRET", "LVLSECRET", "TACHOST", "CHAINSECRET"))
+                and "ntp authentication-key 1 md5 <removed>" in m
+                and " ip ospf message-digest-key 1 md5 7 <removed>" in m
+                and "enable secret level 15 5 <removed>" in m)
+    ok &= check("crypto key generate and a bare key id are left alone",
+                "crypto key generate rsa modulus 2048" in m and "\n key 1\n" in m)
     ok &= check("mask secrets", not any(x in m for x in ("$9$abc", "$1$xyz", "s3cr3t", "AuthPass", "PrivPass",
                                                           "0822455D", "1234ABCD", "plain", "mykey"))
                 and "username netops privilege 15 secret <removed>" in m)
