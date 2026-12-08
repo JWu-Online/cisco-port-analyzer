@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} - Port Analyzer server</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='12' width='5' height='4' fill='%232a78d6'/%3E%3Crect x='13' y='12' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='20' y='12' width='5' height='4' fill='%231baf7a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    /* Categorical colors (CLAUDE.md): blue = answered / ok, orange = missed / failed, aqua = errors rose.
+       Never color alone: every mark also has a word, letter or shape. */
+    :root { --c-ok: #2a78d6; --c-bad: #eb6834; --c-err: #1baf7a; --c-none: #8a96a3; }
+    @media (prefers-color-scheme: dark) {
+      :root { --c-ok: #3987e5; --c-bad: #d95926; --c-err: #199e70; --c-none: #6b7783; }
+    }
+    .topbar-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+    nav.tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 14px; border-bottom: 1px solid var(--line); }
+    nav.tabs a { padding: 8px 14px; color: var(--ink-2); text-decoration: none; font-weight: 600;
+                 border-bottom: 3px solid transparent; margin-bottom: -1px; }
+    nav.tabs a:hover { color: var(--ink); }
+    nav.tabs a[aria-current="page"] { color: var(--action); border-bottom-color: var(--action); }
+    .who { color: var(--ink-3); font-size: 0.88rem; }
+    a { color: var(--action); }
+    table.t { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    table.t th { text-align: left; font-weight: 600; color: var(--ink-2); padding: 6px 8px;
+                 border-bottom: 1px solid var(--line); white-space: nowrap; }
+    table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+    .tbl-wrap { overflow-x: auto; }
+    .muted { color: var(--ink-3); }
+    .num { font-variant-numeric: tabular-nums; }
+    .tag { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+    .mark { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
+    .mark.ok { background: var(--c-ok); }
+    .mark.bad { background: var(--c-bad); transform: rotate(45deg); border-radius: 1px; }
+    .mark.err { background: transparent; width: 0; height: 0; border-radius: 0;
+                border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 10px solid var(--c-err); }
+    .mark.none { background: transparent; box-shadow: inset 0 0 0 2px var(--c-none); }
+    pre.text { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 0.86rem;
+               background: var(--sunken); border: 1px solid var(--line-soft); border-radius: 4px; padding: 12px 14px;
+               margin: 0; }
+    {% block style %}{% endblock %}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div>
+        <h1>{% block heading %}Port Analyzer server{% endblock %}</h1>
+        <p>{% block subtitle %}What the switches looked like, night by night.{% endblock %}</p>
+      </div>
+      <p class="who">Signed in as <b>{{ user }}</b></p>
+    </div>
+    <nav class="tabs" aria-label="Pages">
+      <a href="/" {% if page in ("days_page", "day_page", "switch_page", "compare_page") %}aria-current="page"{% endif %}>Days</a>
+      <a href="/collections" {% if page == "collections_page" %}aria-current="page"{% endif %}>Collections</a>
+      <a href="/settings" {% if page == "settings_page" %}aria-current="page"{% endif %}>Server settings</a>
+    </nav>
+  </header>
+  <main>
+{% block content %}{% endblock %}
+  </main>
+{% block script %}{% endblock %}
+</body>
+</html>

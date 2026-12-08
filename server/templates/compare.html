@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Compare {{ sw.name or sw.address }}{% endblock %}
+{% block heading %}Compare <a href="/switch/{{ sw.address|urlencode }}">{{ sw.name or sw.address }}</a>{% endblock %}
+{% block subtitle %}<span class="mono">{{ sw.address }}</span>: what differs between two nightly snapshots.{% endblock %}
+{% block style %}
+    .pick { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
+    .pick .field { min-width: 170px; }
+    .diff { margin: 0; padding: 0; list-style: none; font-family: var(--mono); font-size: 0.86rem; }
+    .diff li { padding: 1px 8px; white-space: pre-wrap; word-break: break-word; }
+    .diff .sign { display: inline-block; width: 1.4em; font-weight: 700; }
+    .diff .add { box-shadow: inset 3px 0 0 var(--c-ok); }
+    .diff .del { box-shadow: inset 3px 0 0 var(--c-bad); }
+    .diff .add .sign { color: var(--c-ok); }
+    .diff .del .sign { color: var(--c-bad); }
+    h3 { font-size: 1rem; margin-top: 4px; }
+{% endblock %}
+{% block content %}
+    <section class="panel">
+      <form class="pick" method="get" action="/compare/{{ sw.address|urlencode }}">
+        <label class="field"><span>From (older)</span>
+          <select name="from">{% for d in days %}<option value="{{ d }}" {% if d == frm %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+        </label>
+        <label class="field"><span>To (newer)</span>
+          <select name="to">{% for d in days %}<option value="{{ d }}" {% if d == to %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+        </label>
+        <button class="btn primary" type="submit" {% if not days %}disabled{% endif %}>Compare</button>
+      </form>
+      {% if not days %}<p class="empty">No nightly snapshot of this switch yet.</p>{% endif %}
+    </section>
+
+    {% if d %}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>{{ frm }} &rarr; {{ to }}</h2>
+        {% if d.rebooted %}<p><span class="tag"><span class="mark bad"></span>Rebooted in between</span></p>{% endif %}
+      </div>
+
+      <h3>Ports</h3>
+      {% if d.ports %}
+      <ul>{% for p in d.ports %}<li>{{ port_line(p) }}</li>{% endfor %}</ul>
+      {% else %}<p class="empty">No port changes.</p>{% endif %}
+
+      {% if d.members %}
+      <h3>Stack members</h3>
+      <ul>{% for m in d.members %}<li>{{ m }}</li>{% endfor %}</ul>
+      {% endif %}
+
+      <h3>Neighbors</h3>
+      {% if d.neighbors.appeared or d.neighbors.gone %}
+      <ul>
+        {% for n in d.neighbors.appeared %}<li>appeared: {{ n }}</li>{% endfor %}
+        {% for n in d.neighbors.gone %}<li>gone: {{ n }}</li>{% endfor %}
+      </ul>
+      {% else %}<p class="empty">No neighbor changes.</p>{% endif %}
+
+      <h3>Configuration</h3>
+      {% if d.config.added or d.config.removed %}
+      <p class="hint">Secrets are removed. Lines that change every night by themselves are left out.</p>
+      <ul class="diff">
+        {% for l in d.config.removed %}<li class="del"><span class="sign" aria-label="removed">&minus;</span>{{ l }}</li>{% endfor %}
+        {% for l in d.config.added %}<li class="add"><span class="sign" aria-label="added">+</span>{{ l }}</li>{% endfor %}
+      </ul>
+      {% else %}<p class="empty">The configuration is the same.</p>{% endif %}
+    </section>
+    {% endif %}
+{% endblock %}

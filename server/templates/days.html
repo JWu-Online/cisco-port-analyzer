@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Days{% endblock %}
+{% block style %}
+    .run-cell { white-space: nowrap; font-size: 0.86rem; }
+    .run-cell .tag { font-weight: 500; }
+    .switch-links { columns: 3 220px; margin: 0; padding: 0; list-style: none; }
+    .switch-links li { padding: 3px 0; break-inside: avoid; }
+{% endblock %}
+{% block content %}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Days</h2>
+        <p>Newest first. Open a day to read what changed since the night before, and every run that day.</p>
+      </div>
+      {% if days %}
+      <div class="tbl-wrap">
+        <table class="t">
+          <thead><tr><th>Day</th><th>Changes</th>{% for c in collections %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+          <tbody>
+          {% for d in days %}
+            <tr>
+              <td><a href="/day/{{ d.day }}" class="mono">{{ d.day }}</a></td>
+              <td>{% if d.changes %}{{ d.changes }}{% else %}<span class="muted">not compared</span>{% endif %}</td>
+              {% for r in d.runs %}
+              <td class="run-cell">
+                {% if r.runs or r.skips or r.errors %}
+                  <span class="num">{{ r.runs }} run{{ "" if r.runs == 1 else "s" }}</span>
+                  {% if r.failed %}<br><span class="tag"><span class="mark bad"></span>{{ r.failed }} failed</span>{% endif %}
+                  {% if r.skips %}<br><span class="tag"><span class="mark none"></span>{{ r.skips }} skipped</span>{% endif %}
+                  {% if r.errors %}<br><span class="tag"><span class="mark bad"></span>{{ r.errors }} couldn't run</span>{% endif %}
+                {% else %}<span class="muted">-</span>{% endif %}
+              </td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if older %}<p><a href="/?before={{ older }}">Older days &rarr;</a></p>{% endif %}
+      {% else %}
+      <p class="empty">No days yet. The first one appears after a collection runs.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Switches</h2>
+        <p>Each switch's snapshots, its changes over time and its last 7 days of status checks.</p>
+      </div>
+      {% if switches %}
+      <ul class="switch-links">
+        {% for s in switches %}
+        <li><a href="/switch/{{ s.address|urlencode }}" class="mono">{{ s.address }}</a>{% if s.name %} <span class="muted">{{ s.name }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">The switch list is empty. Add switches on the Server settings page.</p>
+      {% endif %}
+    </section>
+{% endblock %}

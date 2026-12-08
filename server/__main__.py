@@ -6,6 +6,7 @@ The server's command line.
     python -m server set-logins             type the logins once; they go in Windows Credential Manager
     python -m server import-switches <csv>  replace the switch list
     python -m server tasks sync|definitions
+    python -m server web [--dev]            the web pages (IIS starts them; --dev: on 127.0.0.1 for trying out)
 
 Never prints a password.
 """
@@ -118,6 +119,12 @@ def cmd_tasks(args, readers):
     return 0
 
 
+def cmd_web(args, readers):
+    from . import web                               # Flask is only needed for the pages
+    web.serve(_store(), dev=args.dev)
+    return 0
+
+
 def main(argv=None, readers=None):
     parser = argparse.ArgumentParser(prog="python -m server", description="Port Analyzer server collector")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -132,6 +139,9 @@ def main(argv=None, readers=None):
     t = sub.add_parser("tasks", help="scheduled tasks")
     t.add_argument("action", choices=("sync", "definitions"))
     t.set_defaults(fn=cmd_tasks)
+    w = sub.add_parser("web", help="serve the web pages (IIS runs this)")
+    w.add_argument("--dev", action="store_true", help="on 127.0.0.1 (PA_PORT, default 5001) as a fixed test user")
+    w.set_defaults(fn=cmd_web)
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:                       # usage errors: argparse exits 2

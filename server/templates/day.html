@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}{{ day }}{% endblock %}
+{% block heading %}{{ day }}{% endblock %}
+{% block subtitle %}What changed since the night before, and every run that day.{% endblock %}
+{% block style %}
+    .why { margin: 4px 0 0; padding-left: 18px; font-size: 0.84rem; color: var(--ink-2); }
+{% endblock %}
+{% block content %}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>What changed</h2>
+        <p>From <span class="mono">nightly\changes.md</span> in this day's folder.</p>
+      </div>
+      {% if changed %}
+      <p>Switches: {% for c in changed %}{% if c.linked %}<a href="/switch/{{ c.address|urlencode }}" class="mono">{{ c.name or c.address }}</a>{% else %}<span class="mono">{{ c.name or c.address }}</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
+      {% if changes_md %}
+      <pre class="text">{{ changes_md }}</pre>
+      {% else %}
+      <p class="empty">No nightly comparison this day.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Runs</h2>
+        <p>Every collection run this day, in the order they started.</p>
+      </div>
+      {% if runs %}
+      <div class="tbl-wrap">
+        <table class="t">
+          <thead><tr><th>Started</th><th>Collection</th><th>Took</th><th>Result</th></tr></thead>
+          <tbody>
+          {% for r in runs %}
+            <tr>
+              <td class="mono">{{ r.started[11:19] if r.started|length >= 19 else r.started }}</td>
+              <td>{{ r.collection }}</td>
+              <td class="num">{% if r.seconds is not none %}{{ r.seconds }} s{% else %}-{% endif %}</td>
+              <td>
+                <span class="tag"><span class="mark {{ 'bad' if r.problem else 'ok' }}"></span>{{ r.words }}</span>
+                {% if r.why %}
+                <ul class="why">
+                  {% for s in r.why %}<li><span class="mono">{{ s.address }}</span>{% if s.name %} {{ s.name }}{% endif %}: {{ s.status }}{% if s.why %} ({{ s.why }}){% endif %}</li>{% endfor %}
+                </ul>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty">No runs recorded this day.</p>
+      {% endif %}
+    </section>
+{% endblock %}

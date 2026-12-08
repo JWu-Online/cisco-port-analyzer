@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}Server settings{% endblock %}
+{% block subtitle %}The switch list, where the logs go, and which logins are saved.{% endblock %}
+{% block style %}
+    .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+    @media (max-width: 900px) { .two { grid-template-columns: minmax(0, 1fr); } }
+    table.edit td { padding: 4px 4px; }
+    table.edit input, table.edit select { padding: 5px 8px; width: 100%; }
+    table.edit td.addr { min-width: 130px; }
+    .said { font-size: 0.88rem; min-height: 1.3em; }
+    .said.error { color: var(--danger); }
+{% endblock %}
+{% block content %}
+    <div class="two">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Log folder</h2>
+          <p>Every collection writes under this folder, one folder per day. It's shared read-only as
+             <span class="mono">PortAnalyzerLogs</span>. Set during setup.</p>
+        </div>
+        <p class="mono" style="overflow-wrap: anywhere">{{ log_root }}</p>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Saved logins</h2>
+          <p>Kept in the service account's Windows Credential Manager. They are never shown here; to change them,
+             run <span class="mono">python -m server set-logins</span> on the server as that account.</p>
+        </div>
+        <table class="t">
+          <tbody>
+          {% for l in logins %}
+            <tr><td>{{ l.label }}</td>
+              <td>{% if l.saved is none %}<span class="tag"><span class="mark none"></span>Can't tell</span>{% elif l.saved %}<span class="tag"><span class="mark ok"></span>Saved</span>{% else %}<span class="tag"><span class="mark none"></span>Not saved</span>{% endif %}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Switch list</h2>
+        <p>The switches every collection reads, in the same format as the PC app's <span class="mono">switches.csv</span>.
+           A switch is known by its address: its folders are named by it, so changing a name never splits its
+           history. Rows with an empty address are left out when you save.</p>
+      </div>
+      <div class="tbl-wrap">
+        <table class="t edit" id="switchTable">
+          <thead><tr id="switchHead"></tr></thead>
+          <tbody id="switchRows"></tbody>
+        </table>
+      </div>
+      <div class="actions">
+        <button class="btn" type="button" id="addRow">Add a switch</button>
+        <button class="btn primary" type="button" id="saveRows">Save the list</button>
+        <span class="said" id="said" aria-live="polite"></span>
+      </div>
+    </section>
+{% endblock %}
+{% block script %}
+<script>
+(function () {
+  var FIELDS = {{ fields|tojson }};            // display order lives in this array
+  var LABELS = { address: "Address", type: "Type", protocol: "Connection", building: "Building",
+                 location: "Location", name: "Name" };
+  var TYPES = {{ types|tojson }};              // [value, label] pairs, in order
+  var PROTOCOLS = [["telnet", "Telnet"], ["ssh", "SSH"]];
+  var rows = {{ switches|tojson }};
+  var head = document.getElementById("switchHead");
+  var body = document.getElementById("switchRows");
+  var said = document.getElementById("said");
+
+  function th(text) { var el = document.createElement("th"); el.textContent = text; return el; }
+  for (var i = 0; i < FIELDS.length; i++) { head.appendChild(th(LABELS[FIELDS[i]] || FIELDS[i])); }
+  head.appendChild(th(""));
+
+  function select(options, value) {
+    var s = document.createElement("select");
+    for (var i = 0; i < options.length; i++) {
+      var o = document.createElement("option");
+      o.value = options[i][0];
+      o.textContent = options[i][1];
+      if (options[i][0] === value) { o.selected = true; }
+      s.appendChild(o);
+    }
+    return s;
+  }
+
+  function addRow(row) {
+    var tr = document.createElement("tr");
+    for (var i = 0; i < FIELDS.length; i++) {
+      var f = FIELDS[i], td = document.createElement("td"), el;
+      if (f === "type") { el = select(TYPES, row.type || "cisco_ios"); }
+      else if (f === "protocol") { el = select(PROTOCOLS, row.protocol || "telnet"); }
+      else { el = document.createElement("input"); el.type = "text"; el.value = row[f] || ""; }
+      el.setAttribute("data-field", f);
+      el.setAttribute("aria-label", LABELS[f] || f);
+      if (f === "address") { td.className = "addr mono"; }
+      td.appendChild(el);
+      tr.appendChild(td);
+    }
+    var last = document.createElement("td");
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn quiet small";
+    del.textContent = "Remove";
+    del.addEventListener("click", function () { body.removeChild(tr); });
+    last.appendChild(del);
+    tr.appendChild(last);
+    body.appendChild(tr);
+    return tr;
+  }
+
+  for (var r = 0; r < rows.length; r++) { addRow(rows[r]); }
+
+  document.getElementById("addRow").addEventListener("click", function () {
+    addRow({}).querySelector("input").focus();
+  });
+
+  document.getElementById("saveRows").addEventListener("click", function () {
+    var out = [], trs = body.querySelectorAll("tr");
+    for (var i = 0; i < trs.length; i++) {
+      var row = {}, els = trs[i].querySelectorAll("[data-field]");
+      for (var j = 0; j < els.length; j++) { row[els[j].getAttribute("data-field")] = els[j].value; }
+      out.push(row);
+    }
+    said.className = "said";
+    said.textContent = "Saving...";
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/switches");
+    x.setRequestHeader("Content-Type", "application/json");
+    x.onload = function () {
+      var data = null;
+      try { data = JSON.parse(x.responseText); } catch (e) { data = null; }
+      if (x.status === 200 && data && data.ok) {
+        said.textContent = "Saved: " + data.switches.length + " switch" + (data.switches.length === 1 ? "" : "es") + ".";
+        while (body.firstChild) { body.removeChild(body.firstChild); }
+        for (var k = 0; k < data.switches.length; k++) { addRow(data.switches[k]); }
+      } else {
+        said.className = "said error";
+        said.textContent = "Not saved: " + ((data && data.error) || "the server didn't answer (" + x.status + ").");
+      }
+    };
+    x.onerror = function () { said.className = "said error"; said.textContent = "Not saved: the server didn't answer."; };
+    x.send(JSON.stringify(out));
+  });
+})();
+</script>
+{% endblock %}

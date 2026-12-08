@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Collections{% endblock %}
+{% block subtitle %}What the server collects, how often, and what it costs.{% endblock %}
+{% block style %}
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+    .col { border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 12px;
+           align-content: start; }
+    .col h3 { font-size: 1.05rem; font-family: var(--mono); display: flex; align-items: center; gap: 10px; }
+    .col .info { color: var(--ink-2); font-size: 0.88rem; }
+    .state { font-family: var(--sans); font-size: 0.8rem; font-weight: 600; border-radius: 10px; padding: 1px 9px;
+             border: 1px solid var(--line); color: var(--ink-2); display: inline-flex; gap: 6px; align-items: center; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+    .controls .field { min-width: 110px; }
+    .controls input[type=number] { width: 110px; }
+    dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; font-size: 0.88rem; }
+    dl.facts dt { color: var(--ink-2); }
+    dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    dl.facts .tag { white-space: normal; }
+    .said { font-size: 0.86rem; min-height: 1.3em; }
+    .said.error { color: var(--danger); }
+{% endblock %}
+{% block content %}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Collections</h2>
+        <p>Turn a collection on or off, or change how often it runs. Each change is saved with your name in
+           <span class="mono">settings-log.jsonl</span>, and its scheduled task is changed to match.
+           If runs often take longer than the interval, they get skipped: make the interval longer.</p>
+      </div>
+      <div class="cols">
+        {% for r in rows %}
+        <div class="col" data-name="{{ r.name }}">
+          <h3>{{ r.name }}
+            <span class="state" data-state>{% if r.settings.on %}<span class="mark ok"></span>On{% else %}<span class="mark none"></span>Off{% endif %}</span>
+          </h3>
+          <p class="info">{{ r.info }}</p>
+          <div class="controls">
+            <label class="check"><input type="checkbox" data-key="on" {% if r.settings.on %}checked{% endif %}> On</label>
+            {% if r.name in ("status", "macs") %}
+            <label class="field compact"><span>Every (minutes)</span>
+              <input type="number" min="1" max="1439" step="1" data-key="every" value="{{ r.settings.every }}"></label>
+            {% else %}
+            {% if r.name == "inactive" %}
+            <label class="field compact"><span>Day</span>
+              <select data-key="day">{% for w in weekdays %}<option value="{{ w }}" {% if w == r.settings.day %}selected{% endif %}>{{ w }}</option>{% endfor %}</select></label>
+            {% endif %}
+            <label class="field compact"><span>At</span>
+              <input type="time" data-key="at" value="{{ r.settings.at }}"></label>
+            {% endif %}
+            <button class="btn primary small" type="button" data-save>Save</button>
+          </div>
+          <p class="said" data-said aria-live="polite"></p>
+          <dl class="facts">
+            <dt>Scheduled task</dt>
+            <dd data-task>{% if not r.task.exists %}<span class="tag"><span class="mark bad"></span>not set up (run SetupServer.bat)</span>{% elif r.task.enabled %}enabled{% else %}disabled{% endif %}</dd>
+            <dt>Task Scheduler's last run</dt>
+            <dd>{% if r.task.last_run %}{{ r.task.last_run }}{% if r.task.last_result %} (result {{ r.task.last_result }}){% endif %}{% else %}-{% endif %}</dd>
+            <dt>Last run recorded</dt>
+            <dd>{% if r.last %}<span class="mono">{{ r.last.replace("T", " ") }}</span>: {% endif %}{{ r.last_words }}</dd>
+            <dt>Last run took</dt>
+            <dd class="num">{{ r.seconds }}</dd>
+            <dt>Disk per day</dt>
+            <dd class="num">{{ r.disk }}{% if r.disk_days %} <span class="muted">(average of {{ r.disk_days }} day{{ "" if r.disk_days == 1 else "s" }})</span>{% endif %}</dd>
+            <dt>Skipped (overlap), 7 days</dt>
+            <dd class="num">{% if r.skips %}<span class="tag"><span class="mark bad"></span>{{ r.skips }} overlap skip{{ "" if r.skips == 1 else "s" }}</span>{% else %}none{% endif %}</dd>
+          </dl>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+{% endblock %}
+{% block script %}
+<script>
+(function () {
+  function post(url, body, done) {
+    var x = new XMLHttpRequest();
+    x.open("POST", url);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.onload = function () {
+      var data = null;
+      try { data = JSON.parse(x.responseText); } catch (e) { data = null; }
+      done(x.status, data);
+    };
+    x.onerror = function () { done(0, null); };
+    x.send(JSON.stringify(body));
+  }
+
+  var cards = document.querySelectorAll(".col[data-name]");
+  for (var i = 0; i < cards.length; i++) {
+    (function (card) {
+      var name = card.getAttribute("data-name");
+      var said = card.querySelector("[data-said]");
+      card.querySelector("[data-save]").addEventListener("click", function () {
+        var body = { name: name };
+        var inputs = card.querySelectorAll("[data-key]");
+        for (var j = 0; j < inputs.length; j++) {
+          var el = inputs[j], key = el.getAttribute("data-key");
+          if (key === "on") { body.on = el.checked; }
+          else if (key === "every") { body.every = parseInt(el.value, 10); }
+          else { body[key] = el.value; }
+        }
+        said.className = "said";
+        said.textContent = "Saving...";
+        post("/api/collections", body, function (status, data) {
+          if (status !== 200 || !data || !data.ok) {
+            said.className = "said error";
+            said.textContent = "Not saved: " + ((data && data.error) || "the server didn't answer (" + status + ").");
+            return;
+          }
+          var c = data.collection;
+          var state = card.querySelector("[data-state]");
+          state.innerHTML = c.on ? '<span class="mark ok"></span>On' : '<span class="mark none"></span>Off';
+          var task = card.querySelector("[data-task]");
+          task.textContent = !c.task.exists ? "not set up (run SetupServer.bat)" : (c.task.enabled ? "enabled" : "disabled");
+          said.textContent = "Saved. " + (data.said.length ? data.said.join("; ") + "." : "Nothing to change.") +
+            (data.note ? " " + data.note : "");
+        });
+      });
+    })(cards[i]);
+  }
+})();
+</script>
+{% endblock %}

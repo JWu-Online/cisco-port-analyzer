@@ -744,12 +744,201 @@ def commands():
         os.environ["PA_DATA_DIR"] = old_env
 
 
+def _snapshot(root, day, address, name, config, ports, uptime=1000):
+    folder = root / day / "nightly" / switch_dir_name(address)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.txt").write_text(config, encoding="utf-8")
+    (folder / "portdocs.json").write_text(json.dumps(ports), encoding="utf-8")
+    (folder / "neighbors.json").write_text("[]", encoding="utf-8")
+    (folder / "meta.json").write_text(json.dumps({"address": address, "name": name, "type": "cisco_ios",
+                                                  "when": day + "T02:00:00", "uptime_seconds": uptime,
+                                                  "members": {}}), encoding="utf-8")
+    return folder
+
+
+def pages():
+    global ok
+    print("pages")
+    from server import web, __main__ as cli_main
+    from server.changes import write_changes as write_changes_
+    keyring.set_keyring(FakeKeyring())
+    save("cli_username", "netops"); save("cli_password", "pw-SECRET-77")
+    data_dir = Path(tempfile.mkdtemp(prefix="pa-server-data-"))
+    root = Path(tempfile.mkdtemp(prefix="pa-server-logs-"))
+    st = Store(data_dir)
+    s = st.settings()
+    s["log_root"] = str(root)
+    s["collections"]["macs"]["on"] = True
+    st.save_settings(s)
+    st.save_switches([
+        {"address": "10.0.5.1", "type": "cisco_ios", "protocol": "telnet", "building": "B", "location": "",
+         "name": "idf-5"},
+        {"address": "10.0.5.2", "type": "cisco_ios", "protocol": "telnet", "building": "B", "location": "",
+         "name": "idf-6"},
+        {"address": "..", "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "", "name": ""}])
+
+    _snapshot(root, "2026-12-07", "10.0.5.1", "idf-5", "hostname idf-5\nvlan 20\n",
+              [{"interface": "Gi1/0/1", "vlan": "20", "description": "desk", "status": "connected"}])
+    _snapshot(root, "2026-12-08", "10.0.5.1", "idf-5", "hostname idf-5\nvlan 20\nvlan 30\n",
+              [{"interface": "Gi1/0/1", "vlan": "30", "description": "<script>alert(1)</script>",
+                "status": "connected"}])
+    write_changes_(root, "2026-12-08", st.switches()[:2], {"10.0.5.2": "2026-12-08"})
+    record_run(root, "nightly", datetime(2026, 12, 8, 2, 0), datetime(2026, 12, 8, 2, 3),
+               [{"address": "10.0.5.1", "name": "idf-5", "status": "ok"},
+                {"address": "10.0.5.2", "name": "idf-6", "status": "failed", "why": "no answer"}])
+    append_jsonl(root / "2026-12-08" / "runs.jsonl", {"collection": "macs", "error": "RuntimeError: disk"})
+
+    # today's status runs: the switch answered at 09:00, missed 09:05, answered 09:10 with more errors
+    today = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+    for i, (status, errs) in enumerate((("ok", 1), ("failed", None), ("ok", 6))):
+        when = today + timedelta(minutes=5 * i)
+        record_run(root, "status", when, when + timedelta(seconds=12),
+                   [{"address": "10.0.5.1", "name": "idf-5", "status": status, "why": "" if status == "ok" else "x"}])
+        if errs is not None:
+            append_jsonl(day_dir(root, when) / "status" / "status.jsonl",
+                         {"time": when.isoformat(timespec="seconds"), "address": "10.0.5.1", "name": "idf-5",
+                          "uptime": 5, "cpu": 3, "ports": {"Gi1/0/1": {"oper": "up", "in_err": errs, "out_err": 0}}})
+    record_run(root, "status", today, today, [], note="skipped: previous run still going")
+    (day_dir(root, today) / "macs" / "0900").mkdir(parents=True, exist_ok=True)
+    (day_dir(root, today) / "macs" / "0900" / "10.0.5.1.json").write_text("x" * 2048, encoding="utf-8")
+
+    task_calls = []
+    query_csv = ('"HostName","TaskName","Next Run Time","Status","Last Run Time","Last Result","Scheduled Task State"\r\n'
+                 '"VM","\\Port Analyzer server - macs","N/A","Ready","12/8/2026 9:00:00 AM","0","Enabled"\r\n')
+
+    def fake_run(args):
+        task_calls.append(list(args))
+        if args[0] == "/Query":
+            return (0, query_csv) if args[args.index("/TN") + 1].endswith("macs") else (1, "ERROR: cannot find")
+        return 0, "SUCCESS"
+
+    app = web.create_app(st, run_tasks=fake_run, user_fn=lambda req: "DOMAIN\\tester")
+    c = app.test_client()
+    plain_client = web.create_app(st, run_tasks=fake_run).test_client()
+
+    ok &= check("no Windows token -> 403", plain_client.get("/").status_code == 403)
+    ok &= check("a token that can't be read -> 403",
+                plain_client.get("/", headers={"X-IIS-WindowsAuthToken": "not-a-handle"}).status_code == 403)
+    home = c.get("/")
+    ok &= check("days list shows the day and its change count", b"2026-12-08" in c.get("/").data)
+    text = home.get_data(as_text=True)
+    ok &= check("days list: newest first, change count in words, run summary, signed-in user",
+                (today.strftime("%Y-%m-%d") <= "2026-12-08"
+                 or text.index(today.strftime("%Y-%m-%d")) < text.index("2026-12-08"))
+                and "2 switches changed" in text and "DOMAIN\\tester" in text and "1 failed" in text, text[:3000])
+    ok &= check("days list links each switch", 'href="/switch/10.0.5.1"' in text)
+    for bad in ("/day/..%5C..%5Cdata", "/day/2026-12-08%2F..%2F..", "/switch/..%5Csecrets", "/compare/10.0.5.1?from=../x&to=2026-12-08"):
+        ok &= check(f"safe paths: {bad} -> 404", c.get(bad).status_code == 404)
+    for bad in ("/switch/..", "/switch/10.9.9.9", "/day/2026-01-01", "/day/2026-13-45",
+                "/compare/10.0.5.1?from=2026-12-01&to=2026-12-08", "/compare/10.9.9.9?from=2026-12-07&to=2026-12-08"):
+        ok &= check(f"not on the list / no such day or snapshot: {bad} -> 404", c.get(bad).status_code == 404)
+
+    day = c.get("/day/2026-12-08").get_data(as_text=True)
+    ok &= check("day page: changes.md as escaped text, the runs, an error line tolerated",
+                "&lt;script&gt;" in day and "<script>alert" not in day and "unreachable since 2026-12-08" in day
+                and "no answer" in day and "RuntimeError: disk" in day, day[:3000])
+
+    sw_page = c.get("/switch/10.0.5.1")
+    page = sw_page.get_data(as_text=True)
+    ok &= check("switch page: snapshots, changes over time, a compare link",
+                sw_page.status_code == 200 and "2026-12-07" in page and "2026-12-08" in page
+                and "VLAN 20 -&gt; 30" in page and "/compare/10.0.5.1?from=2026-12-07&amp;to=2026-12-08" in page,
+                page[:3000])
+    ok &= check("switch page: today's status timeline with answered, missed and errors in words",
+                "2 of 3 checks answered" in page and "errors rose by 5" in page, page)
+
+    cmp_page = c.get("/compare/10.0.5.1?from=2026-12-07&to=2026-12-08").get_data(as_text=True)
+    ok &= check("compare: config diff and port changes between the two snapshots",
+                "vlan 30" in cmp_page and "Gi1/0/1" in cmp_page and "&lt;script&gt;" in cmp_page
+                and "<script>alert" not in cmp_page, cmp_page[:3000])
+    ok &= check("compare without dates: a form with the snapshot days",
+                c.get("/compare/10.0.5.1").status_code == 200 and b"2026-12-07" in c.get("/compare/10.0.5.1").data)
+
+    col = c.get("/collections").get_data(as_text=True)
+    ok &= check("collections page: each collection, on/off in words, task state, last run, seconds, disk, skips",
+                all(n in col for n in COLLECTIONS) and "not set up" in col and "12/8/2026 9:00:00 AM" in col
+                and "12.0 s" in col and "1 overlap skip" in col and "2.0 KB" in col and "Off" in col, col[:4000])
+
+    r = c.post("/api/collections", json={"name": "macs", "on": False})
+    ok &= check("turning off: saved, logged with the user, task disabled",
+                not st.settings()["collections"]["macs"]["on"]
+                and any(json.loads(l)["user"] == "DOMAIN\\tester"     # JSON escapes the backslash: parse it
+                        for l in (root / "settings-log.jsonl").read_text("utf-8").splitlines())
+                and ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in task_calls)
+    ok &= check("turning off touches only that task, and answers with its new state",
+                [a for a in task_calls if a[0] == "/Change"] == [["/Change", "/TN", "Port Analyzer server - macs",
+                                                                  "/DISABLE"]]
+                and r.get_json()["ok"] is True and r.get_json()["collection"]["on"] is False, str(task_calls))
+    log = [json.loads(l) for l in (root / "settings-log.jsonl").read_text("utf-8").splitlines()]
+    ok &= check("settings log says what changed, old and new", log[-1]["what"] == "macs.on"
+                and log[-1]["old"] is True and log[-1]["new"] is False, str(log))
+    del task_calls[:]
+    r = c.post("/api/collections", json={"name": "status", "every": 10})
+    ok &= check("interval change -> /RI only", r.status_code == 200 and st.settings()["collections"]["status"]["every"] == 10
+                and [a for a in task_calls if a[0] == "/Change"] == [["/Change", "/TN", "Port Analyzer server - status",
+                                                                      "/RI", "10"]], str(task_calls))
+    r = c.post("/api/collections", json={"name": "nightly", "at": "01:30"})
+    ok &= check("time change -> /ST", ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "01:30"] in task_calls
+                and st.settings()["collections"]["nightly"]["at"] == "01:30")
+    for bad in ({"name": "nope", "on": True}, {"name": "status", "every": 0}, {"name": "status", "every": "5; rm"},
+                {"name": "nightly", "at": "25:00"}, {"name": "inactive", "day": "FUNDAY"}, {"name": "macs", "on": "yes"},
+                {"name": "status", "at": "02:00"}, [1, 2]):
+        ok &= check(f"bad collections change refused: {bad}", c.post("/api/collections", json=bad).status_code == 400)
+    ok &= check("refused changes saved nothing", st.settings()["collections"]["status"]["every"] == 10
+                and st.settings()["collections"]["inactive"]["day"] == "SUN")
+
+    ok &= check("settings page never shows a login", b"pw" not in c.get("/settings").data)
+    settings_page = c.get("/settings").get_data(as_text=True)
+    ok &= check("settings page: switch list, log root, which logins are saved (words, not values)",
+                "10.0.5.1" in settings_page and str(root) in settings_page and "Saved" in settings_page
+                and "Not saved" in settings_page and "SECRET-77" not in settings_page and "netops" not in settings_page)
+    ok &= check("form POST refused", c.post("/api/collections", data={"name": "macs"}).status_code == 415)
+    ok &= check("form POST to the switch list refused", c.post("/api/switches", data={"x": "1"}).status_code == 415)
+
+    before = st.switches()
+    for bad in ({"switches": []}, [], [{"address": ""}], "rows", [{"address": "10.0.9.1", "type": "toaster"}],
+                [{"address": "10.0.9.1", "type": "cisco_ios"}, {"address": "10.0.9.1", "type": "cisco_ios"}],
+                [{"address": "..", "type": "cisco_ios"}], [{"address": "a\\b", "type": "cisco_ios"}], ["10.0.9.1"]):
+        ok &= check(f"bad switch list refused, list kept: {str(bad)[:50]}",
+                    c.post("/api/switches", json=bad).status_code == 400 and st.switches() == before)
+    r = c.post("/api/switches", json=[{"address": " 10.0.9.1 ", "type": "cisco", "protocol": "", "name": "new"},
+                                      {"address": "", "type": "cisco_ios"},
+                                      {"address": "10.0.5.1", "type": "cisco_ios", "protocol": "ssh", "name": "idf-5"}])
+    ok &= check("switch list saved: empty rows dropped, values cleaned",
+                r.status_code == 200 and [(x["address"], x["type"], x["protocol"]) for x in st.switches()]
+                == [("10.0.9.1", "cisco_ios", "telnet"), ("10.0.5.1", "cisco_ios", "ssh")], str(st.switches()))
+    ok &= check("switch list change logged with the user",
+                json.loads((root / "settings-log.jsonl").read_text("utf-8").splitlines()[-1])["what"] == "switches")
+    ok &= check("a switch taken off the list has no page", c.get("/switch/10.0.5.2").status_code == 404)
+    ok &= check("the shared stylesheet is served", c.get("/static/app.css").status_code == 200)
+
+    ok &= check("web --dev: port from PA_PORT, default 5001",
+                web.listen_port(True, {}) == 5001 and web.listen_port(True, {"PA_PORT": "5077"}) == 5077)
+    ok &= check("web under IIS: port from HTTP_PLATFORM_PORT", web.listen_port(False, {"HTTP_PLATFORM_PORT": "8123"}) == 8123)
+    try:
+        web.listen_port(False, {})
+        ok &= check("web under IIS without HTTP_PLATFORM_PORT refuses to start", False)
+    except SystemExit:
+        ok &= check("web under IIS without HTTP_PLATFORM_PORT refuses to start", True)
+    served = {}
+    old_serve = web.serve
+    web.serve = lambda store, dev: served.update(dev=dev)
+    try:
+        code = cli_main.main(["web", "--dev"])
+    finally:
+        web.serve = old_serve
+    ok &= check("python -m server web --dev runs the pages in dev mode", code == 0 and served == {"dev": True})
+    ok &= check("the dev user is fixed", web.dev_user(None) == "DEV\\tester")
+    forget_all()
+
+
 def main():
     storage()
     logins()
     changes()
     collections()
     commands()
+    pages()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 

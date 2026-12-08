@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ sw.name or sw.address }}{% endblock %}
+{% block heading %}{{ sw.name or sw.address }}{% endblock %}
+{% block subtitle %}<span class="mono">{{ sw.address }}</span>{% if sw.building %} &middot; building {{ sw.building }}{% endif %}{% if sw.location %} &middot; {{ sw.location }}{% endif %}{% endblock %}
+{% block style %}
+    .tl { display: grid; grid-template-columns: 92px repeat(24, minmax(16px, 1fr)) minmax(150px, 230px); gap: 9px 2px;
+          align-items: center; font-size: 0.82rem; padding-bottom: 8px; min-width: 760px; }
+    .tl .hour { color: var(--ink-3); text-align: center; font-size: 0.72rem; }
+    .tl .day { font-family: var(--mono); }
+    .cell { height: 22px; border-radius: 3px; position: relative; display: flex; align-items: center;
+            justify-content: center; font-size: 0.72rem; font-weight: 700; color: #fff; line-height: 1; }
+    .cell.up { background: var(--c-ok); }
+    .cell.down { background: var(--c-bad); }
+    .cell.some { background: linear-gradient(to top, var(--c-bad) 50%, var(--c-ok) 50%); }
+    .cell.none { box-shadow: inset 0 0 0 1px var(--line); }
+    .cell .e { position: absolute; bottom: -9px; left: 50%; margin-left: -5px; width: 0; height: 0;
+               border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid var(--c-err); }
+    .legend .cell .e { bottom: -1px; }
+    .tl .words { padding-left: 10px; color: var(--ink-2); line-height: 1.25; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.85rem; color: var(--ink-2); }
+    .legend .cell { width: 18px; height: 16px; display: inline-flex; vertical-align: middle; margin-right: 6px; }
+    .history { display: grid; gap: 12px; }
+    .history h3 { font-size: 0.98rem; font-family: var(--mono); }
+    .history ul { margin: 4px 0 0; padding-left: 18px; }
+    .history li.lead { list-style: none; margin-left: -18px; font-weight: 600; }
+{% endblock %}
+{% block content %}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Status, last 7 days</h2>
+        <p>One box per hour from the status checks (every few minutes): did the switch answer, and did its port error
+           counters go up.</p>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><span class="cell up"></span>answered</span>
+        <span><span class="cell down">&times;</span>no answer</span>
+        <span><span class="cell some">!</span>some checks missed</span>
+        <span><span class="cell none"></span>no checks</span>
+        <span><span class="cell none"><span class="e"></span></span>errors rose</span>
+      </div>
+      <div class="tbl-wrap">
+        <div class="tl" role="table" aria-label="Status by hour">
+          <div></div>
+          {% for h in range(24) %}<div class="hour">{{ "%02d"|format(h) }}</div>{% endfor %}
+          <div></div>
+          {% for d in timeline %}
+          <div class="day">{{ d.day }}</div>
+          {% for h in d.hours %}
+          <div class="cell {{ h.state }}" title="{{ d.day }} {{ '%02d'|format(h.hour) }}:00 - {{ h.answered }} answered, {{ h.missed }} missed{% if h.errors %}, errors rose by {{ h.errors }}{% endif %}">{% if h.state == "down" %}&times;{% elif h.state == "some" %}!{% endif %}{% if h.errors %}<span class="e"></span>{% endif %}</div>
+          {% endfor %}
+          <div class="words">{{ d.words }}</div>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Nightly snapshots</h2>
+        <p>Config, ports, neighbors and VLANs as they were that night. Compare any two.</p>
+      </div>
+      {% if snaps %}
+      <div class="tbl-wrap">
+        <table class="t">
+          <thead><tr><th>Night</th><th>Read at</th><th>Type</th><th>Uptime</th><th></th></tr></thead>
+          <tbody>
+          {% for s in snaps %}
+            <tr>
+              <td class="mono">{{ s.day }}</td>
+              <td class="mono">{{ s.when[11:16] if s.when|length >= 16 else s.when }}</td>
+              <td>{{ s.type }}</td>
+              <td class="num">{% if s.uptime is not none %}{{ (s.uptime // 86400) }} days{% else %}-{% endif %}</td>
+              <td>{% if s.previous %}<a href="/compare/{{ sw.address|urlencode }}?from={{ s.previous }}&amp;to={{ s.day }}">Compare with {{ s.previous }}</a>{% endif %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p><a href="/compare/{{ sw.address|urlencode }}">Compare two other nights &rarr;</a></p>
+      {% else %}
+      <p class="empty">No nightly snapshot of this switch yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Changes over time</h2>
+        <p>What the nightly comparison found for this switch, newest first.</p>
+      </div>
+      {% if history %}
+      <div class="history">
+        {% for h in history %}
+        <div>
+          <h3><a href="/day/{{ h.day }}">{{ h.day }}</a></h3>
+          <ul>{% for l in h.lines %}{% if l.startswith("- ") %}<li>{{ l[2:] }}</li>{% else %}<li class="lead">{{ l }}</li>{% endif %}{% endfor %}</ul>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="empty">No changes recorded.</p>
+      {% endif %}
+    </section>
+{% endblock %}
