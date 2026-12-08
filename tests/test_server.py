@@ -550,11 +550,190 @@ def collections():
         server.stop()
 
 
+def commands():
+    global ok
+    print("commands")
+    import contextlib
+    import io
+    import switches as sw
+    from server import __main__ as cli_main, collect, tasks
+    keyring.set_keyring(FakeKeyring())
+    data_dir = Path(tempfile.mkdtemp(prefix="pa-server-cmd-"))
+    root = Path(tempfile.mkdtemp(prefix="pa-server-cmdlogs-"))
+    old_env = os.environ.get("PA_DATA_DIR")
+    os.environ["PA_DATA_DIR"] = str(data_dir)
+    st = Store(data_dir)
+    s = st.settings()
+    s["log_root"] = str(root)
+    s["run_as"] = r"PCNAME\\svc-ports"
+    for name in COLLECTIONS:
+        s["collections"][name]["on"] = True
+    st.save_settings(s)
+    rows = [{"address": a, "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "", "name": n}
+            for a, n in (("10.0.0.1", "sw1"), ("10.0.0.2", ""))]
+    st.save_switches(rows)
+
+    def run_cli(argv, readers=None):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = cli_main.main(argv, readers=readers)
+        return code, out.getvalue()
+
+    # task definitions ------------------------------------------------------
+    app, py = r"C:\Program Files\Port Analyzer", r"C:\Program Files\Port Analyzer\venv\Scripts\python.exe"
+    cfg = st.settings()
+    defn = tasks.definition("status", cfg, app, py)
+    ok &= check("status task every 5 min", ["/SC", "MINUTE", "/MO", "5"] == defn[defn.index("/SC"):defn.index("/SC") + 4])
+    ok &= check("create is forced, named with the prefix, runs as the service account",
+                defn[:4] == ["/Create", "/F", "/TN", "Port Analyzer server - status"]
+                and defn[defn.index("/RU") + 1] == r"PCNAME\\svc-ports" and "/RP" not in defn)
+    n = tasks.definition("nightly", cfg, app, py)
+    ok &= check("nightly at 02:00", "/ST" in n and n[n.index("/ST") + 1] == "02:00" and "DAILY" in n)
+    w = tasks.definition("inactive", cfg, app, py)
+    ok &= check("inactive weekly on its day at its time", w[w.index("/SC"):w.index("/SC") + 4] == ["/SC", "WEEKLY", "/D", "SUN"]
+                and w[w.index("/ST") + 1] == "03:00")
+    tr = defn[defn.index("/TR") + 1]
+    ok &= check("/TR runs python -m server collect from the app folder, both paths quoted for their spaces",
+                tr == f'cmd /c "cd /d "{app}" && "{py}" -m server collect status"', tr)
+    ok &= check("no /RU when no account is set", "/RU" not in tasks.definition("status", {**cfg, "run_as": ""}, app, py))
+    code, text = run_cli(["tasks", "definitions"])
+    shown = json.loads(text)
+    ok &= check("tasks definitions prints JSON of every task's arguments", code == 0 and set(shown) == {
+        tasks.TASK_PREFIX + c for c in COLLECTIONS} and shown[tasks.TASK_PREFIX + "macs"][0] == "/Create", text)
+
+    # sync: /Change only ----------------------------------------------------
+    calls = []
+
+    def rec(args):
+        calls.append(list(args))
+        return 0, "SUCCESS"
+
+    cfg["collections"]["status"]["every"] = 10
+    cfg["collections"]["macs"]["on"] = False
+    cfg["collections"]["nightly"]["at"] = "01:30"
+    st.save_settings(cfg)
+    said = tasks.sync(st, run=rec)
+    ok &= check("sync only changes tasks, never creates them or passes a password",
+                calls and all(c[0] == "/Change" for c in calls) and not any("/RP" in c or "/RU" in c for c in calls))
+    ok &= check("interval change -> /RI", ["/Change", "/TN", "Port Analyzer server - status", "/RI", "10"] in calls)
+    ok &= check("turning a collection off disables its task",
+                ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in calls
+                and ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"] in calls)
+    ok &= check("time change -> /ST", ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "01:30"] in calls)
+    ok &= check("sync says what it did, one line per collection", len(said) == 4 and "macs: off" in said[1], str(said))
+    missing = lambda args: (1, "ERROR: The system cannot find the file specified.")
+    ok &= check("missing task reported, not created",
+                "not set up" in " ".join(tasks.sync(st, run=missing)) and len(tasks.sync(st, run=missing)) == 4)
+
+    # status ----------------------------------------------------------------
+    csv_text = ('"HostName","TaskName","Next Run Time","Status","Last Run Time","Last Result","Scheduled Task State"\r\n'
+                '"PC","\\Port Analyzer server - status","N/A","Ready","12/8/2026 9:00:00 AM","0","Enabled"\r\n'
+                '"PC","\\Port Analyzer server - macs","N/A","Ready","12/8/2026 8:00:00 AM","1","Disabled"\r\n')
+
+    def query(args):
+        assert args[:1] == ["/Query"] and "CSV" in args
+        name = args[args.index("/TN") + 1]
+        return (0, csv_text) if name.endswith(("status", "macs")) else (1, "ERROR: The system cannot find the file")
+    got = tasks.status(query)
+    ok &= check("status: exists, enabled, last run and result per task",
+                got["status"] == {"exists": True, "enabled": True, "last_run": "12/8/2026 9:00:00 AM", "last_result": "0"}
+                and got["macs"]["enabled"] is False and got["macs"]["last_result"] == "1"
+                and got["nightly"]["exists"] is False, str(got))
+
+    # collect ---------------------------------------------------------------
+    def half(sw_, c, s_):
+        if sw_["address"] == "10.0.0.2":
+            raise RuntimeError("no answer")
+        return {"ports": {}}
+    code, text = run_cli(["collect", "status"], readers={"status": half})
+    ok &= check("collect exits 0 with a failed switch", code == 0 and "1 ok, 1 failed" in text, text)
+    last = json.loads(next(root.glob("*/runs.jsonl")).read_text("utf-8").splitlines()[-1])
+    ok &= check("the failure is in the run log", last["failed"] == 1 and last["switches"][1]["why"] == "no answer")
+    code, text = run_cli(["collect", "bogus"])
+    ok &= check("unknown collection -> usage, exit 2", code == 2 and "usage" in text.lower(), text)
+    code, _ = run_cli([])
+    ok &= check("no command -> exit 2", code == 2)
+    real_run = collect.run
+
+    def boom(*a, **k):
+        raise OSError("disk gone")
+    collect.run = boom
+    try:
+        code, text = run_cli(["collect", "nightly"])
+    finally:
+        collect.run = real_run
+    errs = [json.loads(l) for f in root.glob("*/runs.jsonl") for l in f.read_text("utf-8").splitlines()
+            if "error" in l]
+    ok &= check("a run that can't finish: exit 1, error logged to runs.jsonl and printed",
+                code == 1 and errs and errs[-1]["collection"] == "nightly" and errs[-1]["error"] == "OSError: disk gone"
+                and "OSError: disk gone" in text, text)
+
+    # import-switches / set-logins -------------------------------------------
+    csv_file = data_dir / "list.csv"
+    csv_file.write_text("address,type,protocol,building,location,name\n10.9.9.9,cisco_ios,ssh,,,new\n", "utf-8")
+    code, text = run_cli(["import-switches", str(csv_file)])
+    ok &= check("import-switches replaces the list", code == 0 and [r["address"] for r in st.switches()] == ["10.9.9.9"], text)
+    code, _ = run_cli(["import-switches", str(data_dir / "nope.csv")])
+    ok &= check("import-switches of a missing file -> exit 1", code == 1)
+    st.save_switches(rows)
+
+    # check-access -----------------------------------------------------------
+    forget_all()
+    save("cli_username", "admin")
+    save("cli_password", "S3CRET-PW")
+    save("snmp_community", "COMMUNITY-SECRET")
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeSession:
+        def __init__(self, address, creds, **kw):
+            self.address = address
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def walk(self, oid, vlan=None):
+            if self.address == "10.0.0.2":
+                raise collect.snmpwalk.SnmpError("no response from 10.0.0.2")
+            return [((0,), b"SNMP-NAME")]
+
+    def fake_connect(address, vtype, protocol, login, timeout=20):
+        if address == "10.0.0.2":
+            raise OSError("refused")
+        return FakeConn()
+    real = (sw.connect, sw.prompt_name, collect.snmpwalk.Session)
+    sw.connect, sw.prompt_name, collect.snmpwalk.Session = fake_connect, lambda conn: "PROMPT-NAME", FakeSession
+    try:
+        code, text = run_cli(["check-access"])
+    finally:
+        sw.connect, sw.prompt_name, collect.snmpwalk.Session = real
+    lines = text.strip().splitlines()
+    ok &= check("check-access: a line per switch, CLI and SNMP each ok or failed with why",
+                code == 0 and len(lines) == 2 and lines[0].startswith("10.0.0.1  sw1  CLI ok  SNMP ok")
+                and lines[1].startswith("10.0.0.2  ") and "CLI failed (" in lines[1] and "SNMP failed (no response" in lines[1],
+                text)
+    ok &= check("check-access never prints a secret", "S3CRET-PW" not in text and "COMMUNITY-SECRET" not in text)
+    forget_all()
+    if old_env is None:
+        os.environ.pop("PA_DATA_DIR", None)
+    else:
+        os.environ["PA_DATA_DIR"] = old_env
+
+
 def main():
     storage()
     logins()
     changes()
     collections()
+    commands()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 

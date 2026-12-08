@@ -32,6 +32,7 @@ DEFAULT_SETTINGS = {
     "parallel": 8,
     "cli_timeout": 120,
     "snmp_timeout": 30,
+    "run_as": "",                       # Windows account the scheduled tasks run as (setup.ps1 sets it)
     "snmp": {"version": "2c", "username": "", "auth_protocol": "SHA", "priv_protocol": "AES"},
 }
 KEEP_DAYS = 90
@@ -69,7 +70,7 @@ class Store:
             except ValueError:
                 saved = {}
         out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_SETTINGS.items()}
-        for key in ("log_root", "parallel", "cli_timeout", "snmp_timeout"):
+        for key in ("log_root", "parallel", "cli_timeout", "snmp_timeout", "run_as"):
             if key in saved:
                 out[key] = saved[key]
         out["snmp"].update({k: v for k, v in (saved.get("snmp") or {}).items() if k in out["snmp"]})
