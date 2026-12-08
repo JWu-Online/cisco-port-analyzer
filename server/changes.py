@@ -70,7 +70,7 @@ def _port_changes(old, new):
             continue
         port = r["interface"]
         o_vlan, n_vlan = str(o.get("vlan", "")), str(r.get("vlan", ""))
-        mode_changed = (o_vlan == "trunk") != (n_vlan == "trunk")
+        mode_changed = (o_vlan.lower() == "trunk") != (n_vlan.lower() == "trunk")
         if mode_changed:
             out.append({"port": port, "what": "mode", "old": o_vlan, "new": n_vlan})
         elif o_vlan != n_vlan:
@@ -163,7 +163,7 @@ def _port_line(p):
     if p["what"] == "vlan":
         return f"{port}: VLAN {old} -> {new}"
     if p["what"] == "mode":
-        return f"{port}: {'now a trunk' if new == 'trunk' else 'no longer a trunk, now VLAN ' + new}"
+        return f"{port}: {'now a trunk' if new.lower() == 'trunk' else 'no longer a trunk, now VLAN ' + new}"
     if p["what"] == "admin":
         return f"{port}: {'shut down' if new == 'disabled' else 'enabled again'}"
     return f"{port}: description '{old}' -> '{new}'"
@@ -216,6 +216,5 @@ def write_changes(root, day, switches, failed):
             lines += _section(d)
     else:
         lines += ["No changes.", ""]
-    _atomic_write(nightly / "changes.md", "
-".join(lines))
+    _atomic_write(nightly / "changes.md", "\n".join(lines))
     _atomic_write(nightly / "changes.json", json.dumps(results, indent=2, ensure_ascii=False))

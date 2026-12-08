@@ -277,7 +277,7 @@ def changes():
     _snap(root, "2026-12-06", "10.0.5.2", "sw2", cfg_old, [], 5000)
     new = _snap(root, "2026-12-08", "10.0.5.1", "sw1", cfg_new,
                 [row("Gi1/0/5", "30", "desk 2"), row("Gi1/0/6", "10", status="disabled"),
-                 row("Gi1/0/7", "trunk", tagged="10, 20"), row("Gi1/0/8", "10")],
+                 row("Gi1/0/7", "Trunk", tagged="10, 20"), row("Gi1/0/8", "10")],
                 300, {"1": {"model": "A", "uptime_seconds": 300}},
                 [nb("Gi1/0/48", "core", "Te1/1"), nb("Gi1/0/46", "phone", "Port 1")])
     d = diff_switch(old, new)
@@ -286,7 +286,7 @@ def changes():
     ok &= check("port VLAN change named", {"port": "Gi1/0/5", "what": "vlan", "old": "20", "new": "30"} in d["ports"])
     ok &= check("description change named", {"port": "Gi1/0/5", "what": "description", "old": "desk", "new": "desk 2"} in d["ports"])
     ok &= check("shut port named as admin", {"port": "Gi1/0/6", "what": "admin", "old": "connected", "new": "disabled"} in d["ports"])
-    ok &= check("trunk change named as mode", {"port": "Gi1/0/7", "what": "mode", "old": "10", "new": "trunk"} in d["ports"])
+    ok &= check("trunk change named as mode", {"port": "Gi1/0/7", "what": "mode", "old": "10", "new": "Trunk"} in d["ports"])
     ok &= check("untouched port not listed", not any(p["port"] == "Gi1/0/8" for p in d["ports"]))
     ok &= check("reboot noticed from uptime going down", d["rebooted"])
     ok &= check("a lost stack member is listed", len(d["members"]) == 1 and "2" in d["members"][0], str(d["members"]))
