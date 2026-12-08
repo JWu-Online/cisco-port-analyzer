@@ -123,7 +123,12 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
     `set-logins`.
   - SNMP is read-only (GETBULK). CLI sessions run `show` commands only.
   - Every settings change goes through `store.log_setting_change` into `settings-log.jsonl` with the signed-in name.
-  - A run never overlaps itself (a lock per collection); an overlap is recorded as a skip in `runs.jsonl`.
+  - A run never overlaps itself (a lock per collection); an overlap is recorded as a skip in `runs.jsonl`. The tasks
+    use `-MultipleInstances Parallel` so the overlapping run starts and records that skip. A lock from before the
+    last boot, or older than 24 h, is stale.
+  - Each collection's per-switch time limit is `collections.<name>.limit` in `settings.json`. Pruning runs in the
+    day's first run of any collection (marker `data/server/pruned.txt`).
+  - When Task Scheduler refuses a Collections change (`tasks.sync_report`), the page puts the old settings back.
   - Saved configs go through `store.mask_secrets`.
   - `tasks.sync(store, run, old_settings=...)` touches only the collections that changed. Pass the settings from
     before the save. Without `old_settings` it re-makes every task.
@@ -153,6 +158,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   - An InactiveReservation beats an Active lease.
   - Stop isn't checked during the lookup.
   - "Missing" rows don't show the DHCP tag.
+- **Server collector:** the `status` collection doesn't yet read temperature, fans or PSU (the spec says "where
+  available"). That needs vendor MIBs (CISCO-ENVMON / ENTITY-SENSOR, Dell, Aruba) checked on real gear first.
 
 ## History (merged pull requests, newest first)
 

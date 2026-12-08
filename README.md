@@ -267,7 +267,9 @@ Both live in this same folder. A work PC just never runs `SetupServer.bat`.
 | `nightly` | every day, 02:00 | CLI | the running config (secrets masked), stack topology, VLANs, port documentation data, neighbors, version |
 | `inactive` | every Sunday, 03:00 | CLI | the same result as Check ports (inactive ports) |
 
-All four start **off**. Turn them on once the access check passes. A run never overlaps itself: if the last run of that collection is still going, the new one stops at once and writes "skipped: previous run still going" in the run log. A switch that can't be reached is skipped and noted; it never stops the whole run.
+All four start **off**. Turn them on once the access check passes. A run never overlaps itself: if the last run of that collection is still going, the new one stops at once and writes "skipped: previous run still going" in the run log (the Collections page counts these). A switch that can't be reached is skipped and noted; it never stops the whole run.
+
+**Time limit per switch.** Each collection gives one switch a set time before it's recorded as "timed out after N s" and the run moves on: `status` 120 s, `macs` 600 s, `nightly` 900 s, `inactive` 900 s. A big stack over telnet needs minutes for the nightly read. To change one, edit `data\server\settings.json` on the VM: `collections.<name>.limit`, in seconds (for example `"nightly": {"on": true, "at": "02:00", "limit": 1200}`). The Collections page shows each limit but doesn't change it.
 
 ### Set it up (once, on the VM)
 
@@ -275,10 +277,15 @@ All four start **off**. Turn them on once the access check passes. A run never o
 2. Right-click `SetupServer.bat` and choose **Run as administrator**. It asks:
    - the **service account** the collections and the website run as (`DOMAIN\name`),
    - the **domain group** allowed to open the website and the share (`DOMAIN\group`),
-   - the **folder for the logs** (`D:\PortAnalyzerLogs` to start with),
+   - the **folder for the logs** (`D:\PortAnalyzerLogs` to start with; a relative answer is taken from the app folder and saved as a full path, and setup stops if that drive doesn't exist),
    - the service account's **password** (hidden; used for the scheduled tasks and the website, and not saved by setup).
-3. It then installs the libraries, makes the scheduled tasks, the website in IIS (port 80, Windows sign-in, only the group), and the read-only share `\\<vm-name>\PortAnalyzerLogs`. IIS needs the HttpPlatformHandler module; if it's missing, setup gives the download link. If this PC's `data\switches.csv` exists, the server's switch list starts as a copy of it.
-4. Last, Windows asks for the service account's password again (`runas`) and a new window opens **as that account**. It asks for the switch login (username, password, enable secret) and the SNMP login, saves them, and then runs the **access check**.
+3. It then installs the libraries, makes the scheduled tasks, the website in IIS (port 80, Windows sign-in, only the group), and the read-only share `\\<vm-name>\PortAnalyzerLogs`. IIS needs the HttpPlatformHandler module; if it's missing, setup gives the download link. If this PC's `data\switches.csv` exists, the server's switch list starts as a copy of it. An import that finds no switches (wrong column names) or a bad address is refused and the list is left as it was. Setup also lets the service account change its own scheduled tasks, so the Collections page can turn them on and off.
+4. Last, Windows asks for the service account's password again (`runas`) and a new window opens **as that account**. It runs `python -m server set-logins`, then the **access check**. `set-logins` asks, in this order:
+   - the **SNMP version**, `2c` or `3` (Enter keeps the current one; it starts as `2c`). For **3** it also asks the **username**, the **authentication protocol** (`SHA`, `SHA-256`, `SHA-384`, `SHA-512`, `MD5` or `none`) and the **privacy protocol** (`AES`, `AES-192`, `AES-256`, `DES` or `none`). None of these is secret, so they're saved in `data\server\settings.json` (under `snmp`).
+   - the **switch login**: username, password, enable secret.
+   - only the **SNMP secrets that version needs**: the community string for 2c; for 3, the authentication password and the privacy password (none when that protocol is `none`).
+
+   Enter keeps anything already saved. To change the SNMP version or the logins later, run `set-logins` again the same way (the setup prints the `runas` command).
 
 **The access check** (`check-access`) tries the CLI login and an SNMP read on every switch and prints one line each: CLI ok or failed, SNMP ok or failed, and why. Run it before you turn the collections on, and any time later. The setup prints the `runas` command to use for that, or to type the logins again.
 
@@ -294,7 +301,7 @@ Where the logins live: **only in the service account's Windows Credential Manage
 
 - **The server has no start button.** Windows runs it: Task Scheduler collects, and IIS serves the website, even after a reboot or sign-out. To pause, turn collections off on the website.
 - **The PC app** still starts with `RunAnalyzer.bat`, on a work PC or on the VM itself. On the VM both run side by side from the same folder: the PC app on `127.0.0.1:5000` with typed logins and its own `data` files, the server with its saved logins and `data\server`. Neither touches the other's settings or saved runs.
-- To run one collection by hand: `ServerTask.bat status` (or `macs`, `nightly`, `inactive`). The tasks use the same file.
+- To run one collection by hand, start its task: `schtasks /Run /TN "Port Analyzer server - status"` (or `macs`, `nightly`, `inactive`). That runs it as the service account, with its saved logins. Don't run `ServerTask.bat status` as yourself: it would read *your* Credential Manager, which has no switch logins, so every switch would fail at the login.
 
 ### The folders
 
@@ -312,7 +319,7 @@ Under the log folder, one folder per day:
 settings-log.jsonl            who turned what on or off, or changed what, and when
 ```
 
-Everything is plain text or JSON (UTF-8), so it can be read without the app. Switches are named by their address; the switch list's Name is shown beside it. **Kept:** `status` and `macs` for 90 days (the nightly run deletes older ones); `nightly`, `inactive`, `runs.jsonl` and `settings-log.jsonl` are kept for good.
+Everything is plain text or JSON (UTF-8), so it can be read without the app. Switches are named by their address; the switch list's Name is shown beside it. **Kept:** `status` and `macs` for 90 days (the day's first run of any collection deletes older ones, so this works with `nightly` off too); `nightly`, `inactive`, `runs.jsonl` and `settings-log.jsonl` are kept for good.
 
 ### Reading it
 
@@ -320,7 +327,7 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 - **The website:** `http://<vm-name>/`. It signs you in with your Windows login, and only the group gets in. Pages:
   - **Days**: each day's changes and runs (ok, failed, skipped).
   - **Switch**: one switch's nightly snapshots, its changes over time and its last 7 days of status. **Compare** a switch between two dates: the ports, stack members, neighbors and the config diff.
-  - **Collections**: each collection's on/off switch, its interval (or time, or weekday), its last run, how long a run takes, disk used per day and overlap skips in the last 7 days. If skips pile up, the interval is too short. Every change is written to `settings-log.jsonl` with your name.
+  - **Collections**: each collection's on/off switch, its interval (or time, or weekday), its time limit per switch, its last run, how long a run takes, disk used per day and overlap skips in the last 7 days. If skips pile up, the interval is too short. Every change is written to `settings-log.jsonl` with your name. If Task Scheduler refuses a change (the task isn't set up, or the service account isn't allowed to change it), the page says so and the setting stays as it was.
   - **Settings**: the server's switch list (same columns as the PC's), the log folder, and whether each login is saved. It never shows a login.
 
 ### Updating and removing
