@@ -374,36 +374,36 @@
 
     .stack.has-gutter .members { margin-left: 0; }
     .members { gap: 8px; }
-    .member { background: #fff !important; color: #000 !important; border: 1.5px solid #000; border-radius: 4px;
+    body:not(.print-color) .member { background: #fff !important; color: #000 !important; border: 1.5px solid #000; border-radius: 4px;
               padding: 5px 8px 6px; overflow: visible; break-inside: avoid; page-break-inside: avoid; }
     .member-head { margin-bottom: 3px; }
-    .member-head h2, .member-head, .member-counts, .member-counts b, .member-meta { color: #000 !important; }
+    body:not(.print-color) .member-head h2, body:not(.print-color) .member-head, body:not(.print-color) .member-counts, body:not(.print-color) .member-counts b, body:not(.print-color) .member-meta { color: #000 !important; }
     .member-head h2 { font-size: 13px; }
-    .role { border-color: #000 !important; color: #000 !important; }
+    body:not(.print-color) .role { border-color: #000 !important; color: #000 !important; }
     .member-stack { font-size: 10.5px; }
     .plate { gap: 8px; }
     .pgroup { column-gap: 3px; row-gap: 2px; }
-    .plabel { color: #000; height: 13px; line-height: 13px; font-size: 10px; }
+    body:not(.print-color) .plabel { color: #000; height: 13px; line-height: 13px; font-size: 10px; }
 
-    .port, .ph-legend .port {
+    body:not(.print-color) .port, .ph-legend .port {
       -webkit-print-color-adjust: exact; print-color-adjust: exact;
       background: #fff !important; color: #000 !important; opacity: 1 !important;
       box-shadow: inset 0 0 0 1.5px #000 !important; border-radius: 2px;
       font-size: 13px; font-weight: 700; letter-spacing: 0;
       text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 1px #fff;
     }
-    .port[data-act="active"] { background: #000 !important; color: #fff !important; text-shadow: 0 0 2px #000, 0 0 1px #000; }
-    .port[data-act="unsure"] { background-image: linear-gradient(135deg, #000 0 9px, transparent 9px) !important; }
+    body:not(.print-color) .port[data-act="active"] { background: #000 !important; color: #fff !important; text-shadow: 0 0 2px #000, 0 0 1px #000; }
+    body:not(.print-color) .port[data-act="unsure"] { background-image: linear-gradient(135deg, #000 0 9px, transparent 9px) !important; }
     /* Shut down = dashed box on paper, so no line crosses the VLAN number */
-    .port.shut::after { display: none; }
-    .port.shut { box-shadow: none !important; outline: 1.5px dashed #000; outline-offset: -1.5px; }
-    .port.shut[data-act="active"] { outline-color: #fff; outline-offset: -4px; }
-    .port.err { box-shadow: inset 0 0 0 1.5px #000 !important; }
-    .port.absent { box-shadow: inset 0 0 0 1px #999 !important; background: none !important; }
-    .led { -webkit-print-color-adjust: exact; print-color-adjust: exact; width: 6px; height: 6px;
+    body:not(.print-color) .port.shut::after { display: none; }
+    body:not(.print-color) .port.shut { box-shadow: none !important; outline: 1.5px dashed #000; outline-offset: -1.5px; }
+    body:not(.print-color) .port.shut[data-act="active"] { outline-color: #fff; outline-offset: -4px; }
+    body:not(.print-color) .port.err { box-shadow: inset 0 0 0 1.5px #000 !important; }
+    body:not(.print-color) .port.absent { box-shadow: inset 0 0 0 1px #999 !important; background: none !important; }
+    body:not(.print-color) .led { -webkit-print-color-adjust: exact; print-color-adjust: exact; width: 6px; height: 6px;
            background: #fff !important; box-shadow: inset 0 0 0 1px #000 !important; }
-    .led-up { background: #000 !important; }
-    .led-err { background: #000 !important; border-radius: 0; transform: rotate(45deg); width: 6px; height: 6px; }
+    body:not(.print-color) .led-up { background: #000 !important; }
+    body:not(.print-color) .led-err { background: #000 !important; border-radius: 0; transform: rotate(45deg); width: 6px; height: 6px; }
     .led-none { visibility: hidden; }
     .flag { display: none !important; }      /* problems are for the screen; the sheet is for organizing */
 
@@ -422,6 +422,44 @@
     .plist .tick { display: inline-block; width: 11px; height: 11px; border: 1.2px solid #000; }
     .plist .notes { width: 34%; }
     body.print-no-notes .plist .notes { display: none; }
+
+    /* ---------- Color for sharing: the VLAN colors, made to be read on screen by a vendor ----------
+       No tick boxes, notes or problem flags. The VLAN number stays in every box, so it still reads in grey. */
+    body:not(.print-color) .print-color-head, body:not(.print-color) #print-desc-list { display: none !important; }
+    body.print-color .print-head, body.print-color #print-list { display: none !important; }
+    body.print-color #plate-view { display: block !important; }
+    body.print-color {
+      --ink: #1C2833; --ink-2: #44525F; --ink-3: #66737F; --bg: #fff; --surface: #fff; --line: #CDD5DD;
+      background: #fff !important; color: #1C2833 !important;
+    }
+    body.print-color .member, body.print-color .port, body.print-color .led, body.print-color .pc-swatch {
+      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
+    body.print-color .member { break-inside: avoid; page-break-inside: avoid; padding: 7px 10px 9px; }
+    body.print-color .port { opacity: 1 !important; font-size: 12px; }
+    body.print-color .port.err { box-shadow: none !important; }
+    body.print-color .port.err[data-act="inactive"] { box-shadow: inset 0 0 0 2px var(--fill) !important; }
+    body.print-color .member-stack { font-size: 11px; }
+
+    .print-color-head { margin-bottom: 10px; }
+    .pc-title { font-size: 18px; font-weight: 700; }
+    .pc-title span { font-weight: 400; font-size: 13px; color: #44525F; }
+    .pc-line { margin-top: 2px; font-size: 12px; }
+    .pc-key { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; padding: 7px 10px;
+              border: 1px solid #CDD5DD; border-radius: 4px; font-size: 12px; }
+    .pc-item { display: inline-flex; align-items: center; gap: 6px; }
+    .pc-item b { font-weight: 700; color: #44525F; }
+    .pc-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; flex: none; }
+
+    body.print-color.print-desc #print-desc-list { break-before: page; page-break-before: always; }
+    #print-desc-list h2 { font-size: 14px; margin: 0 0 6px; }
+    .pdesc { border-collapse: collapse; width: 100%; font-size: 11px; }
+    .pdesc th, .pdesc td { border: 1px solid #CDD5DD; padding: 4px 6px; text-align: left; white-space: nowrap; position: static; }
+    .pdesc th { background: #F5F7F9; font-weight: 700; }
+    .pdesc td.vlan .pc-swatch { width: 11px; height: 11px; vertical-align: -1px; margin-right: 6px; }
+    .pdesc td.vlan span { color: #44525F; margin-left: 6px; }
+    .pdesc td.desc { white-space: normal; width: 60%; }
+    .pdesc tr { break-inside: avoid; page-break-inside: avoid; }
   }
   @media (max-width: 760px) { main { padding: 16px; } .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } .search { width: 100%; } }
 </style>

@@ -214,6 +214,10 @@ end
     head = ip_html.split('class="print-only print-color-head"', 1)[-1].split("<!-- /print-color-head -->", 1)[0]
     ok &= check("color PDF header leaves out the management IP",
                 "print-color-head" in ip_html and "10.0.99.7" not in head)
+    css = html.split("@media print", 1)[1]
+    ok &= check("color PDF: its own print rules, white page, full-strength ports, exact colors",
+                "body.print-color" in css and "body:not(.print-color) .port" in css
+                and "opacity: 1" in css and "print-color-adjust: exact" in css)
     d, _ = T.build_stack(demo_outputs(), "x", 6)
     ok &= check("VLAN names go to the page, only for VLANs on these ports",
                 d["vlan_names"].get("20") == "STAFF-DATA" and "1002" not in d["vlan_names"]
