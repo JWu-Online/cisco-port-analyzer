@@ -193,6 +193,7 @@
   .po-row label { display: inline-flex; align-items: center; gap: 7px; font-size: 0.9rem; }
   .po-row select { font: inherit; font-size: 0.9rem; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px;
                    background: var(--surface); color: var(--ink); }
+  .po-bw, .po-color { display: contents; }
   .po-hint { color: var(--ink-3); font-size: 0.82rem; margin: 8px 0 0; }
   .print-only { display: none; }
 
@@ -373,36 +374,36 @@
 
     .stack.has-gutter .members { margin-left: 0; }
     .members { gap: 8px; }
-    .member { background: #fff !important; color: #000 !important; border: 1.5px solid #000; border-radius: 4px;
+    body:not(.print-color) .member { background: #fff !important; color: #000 !important; border: 1.5px solid #000; border-radius: 4px;
               padding: 5px 8px 6px; overflow: visible; break-inside: avoid; page-break-inside: avoid; }
     .member-head { margin-bottom: 3px; }
-    .member-head h2, .member-head, .member-counts, .member-counts b, .member-meta { color: #000 !important; }
+    body:not(.print-color) .member-head h2, body:not(.print-color) .member-head, body:not(.print-color) .member-counts, body:not(.print-color) .member-counts b, body:not(.print-color) .member-meta { color: #000 !important; }
     .member-head h2 { font-size: 13px; }
-    .role { border-color: #000 !important; color: #000 !important; }
+    body:not(.print-color) .role { border-color: #000 !important; color: #000 !important; }
     .member-stack { font-size: 10.5px; }
     .plate { gap: 8px; }
     .pgroup { column-gap: 3px; row-gap: 2px; }
-    .plabel { color: #000; height: 13px; line-height: 13px; font-size: 10px; }
+    body:not(.print-color) .plabel { color: #000; height: 13px; line-height: 13px; font-size: 10px; }
 
-    .port, .ph-legend .port {
+    body:not(.print-color) .port, .ph-legend .port {
       -webkit-print-color-adjust: exact; print-color-adjust: exact;
       background: #fff !important; color: #000 !important; opacity: 1 !important;
       box-shadow: inset 0 0 0 1.5px #000 !important; border-radius: 2px;
       font-size: 13px; font-weight: 700; letter-spacing: 0;
       text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 1px #fff;
     }
-    .port[data-act="active"] { background: #000 !important; color: #fff !important; text-shadow: 0 0 2px #000, 0 0 1px #000; }
-    .port[data-act="unsure"] { background-image: linear-gradient(135deg, #000 0 9px, transparent 9px) !important; }
+    body:not(.print-color) .port[data-act="active"] { background: #000 !important; color: #fff !important; text-shadow: 0 0 2px #000, 0 0 1px #000; }
+    body:not(.print-color) .port[data-act="unsure"] { background-image: linear-gradient(135deg, #000 0 9px, transparent 9px) !important; }
     /* Shut down = dashed box on paper, so no line crosses the VLAN number */
-    .port.shut::after { display: none; }
-    .port.shut { box-shadow: none !important; outline: 1.5px dashed #000; outline-offset: -1.5px; }
-    .port.shut[data-act="active"] { outline-color: #fff; outline-offset: -4px; }
-    .port.err { box-shadow: inset 0 0 0 1.5px #000 !important; }
-    .port.absent { box-shadow: inset 0 0 0 1px #999 !important; background: none !important; }
-    .led { -webkit-print-color-adjust: exact; print-color-adjust: exact; width: 6px; height: 6px;
+    body:not(.print-color) .port.shut::after { display: none; }
+    body:not(.print-color) .port.shut { box-shadow: none !important; outline: 1.5px dashed #000; outline-offset: -1.5px; }
+    body:not(.print-color) .port.shut[data-act="active"] { outline-color: #fff; outline-offset: -4px; }
+    body:not(.print-color) .port.err { box-shadow: inset 0 0 0 1.5px #000 !important; }
+    body:not(.print-color) .port.absent { box-shadow: inset 0 0 0 1px #999 !important; background: none !important; }
+    body:not(.print-color) .led { -webkit-print-color-adjust: exact; print-color-adjust: exact; width: 6px; height: 6px;
            background: #fff !important; box-shadow: inset 0 0 0 1px #000 !important; }
-    .led-up { background: #000 !important; }
-    .led-err { background: #000 !important; border-radius: 0; transform: rotate(45deg); width: 6px; height: 6px; }
+    body:not(.print-color) .led-up { background: #000 !important; }
+    body:not(.print-color) .led-err { background: #000 !important; border-radius: 0; transform: rotate(45deg); width: 6px; height: 6px; }
     .led-none { visibility: hidden; }
     .flag { display: none !important; }      /* problems are for the screen; the sheet is for organizing */
 
@@ -421,6 +422,46 @@
     .plist .tick { display: inline-block; width: 11px; height: 11px; border: 1.2px solid #000; }
     .plist .notes { width: 34%; }
     body.print-no-notes .plist .notes { display: none; }
+
+    /* ---------- Color for sharing: the VLAN colors, made to be read on screen by a vendor ----------
+       No tick boxes, notes or problem flags. The VLAN number stays in every box, so it still reads in grey. */
+    body:not(.print-color) .print-color-head, body:not(.print-color) #print-desc-list { display: none !important; }
+    body.print-color .print-head, body.print-color #print-list { display: none !important; }
+    body.print-color #plate-view { display: block !important; }
+    body.print-color {
+      --ink: #1C2833; --ink-2: #44525F; --ink-3: #66737F; --bg: #fff; --surface: #fff; --line: #CDD5DD;
+      background: #fff !important; color: #1C2833 !important;
+    }
+    body.print-color .member, body.print-color .port, body.print-color .led, body.print-color .pc-swatch {
+      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
+    body.print-color .member { break-inside: avoid; page-break-inside: avoid; padding: 7px 10px 9px; }
+    body.print-color .port { opacity: 1 !important; font-size: 12px; }
+    body.print-color .port.err { box-shadow: none !important; }
+    body.print-color .port.err[data-act="inactive"] { box-shadow: inset 0 0 0 2px var(--fill) !important; }
+    body.print-color .member-stack { font-size: 11px; }
+
+    .print-color-head { margin-bottom: 10px; }
+    .pc-title { font-size: 18px; font-weight: 700; }
+    .pc-title span { font-weight: 400; font-size: 13px; color: #44525F; }
+    .pc-line { margin-top: 2px; font-size: 12px; }
+    .pc-key { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; padding: 7px 10px;
+              border: 1px solid #CDD5DD; border-radius: 4px; font-size: 12px; }
+    .pc-item { display: inline-flex; align-items: center; gap: 6px; }
+    .pc-item b { font-weight: 700; color: #44525F; }
+    .pc-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; flex: none; }
+
+    body.print-color .led { visibility: hidden !important; }   /* link and err-disabled dots are for the screen */
+    body.print-color.print-desc #print-desc-list { break-before: page; page-break-before: always; }
+    #print-desc-list:empty { display: none !important; }       /* no descriptions: no blank page */
+    #print-desc-list h2 { font-size: 14px; margin: 0 0 6px; }
+    .pdesc { border-collapse: collapse; width: 100%; font-size: 11px; }
+    .pdesc th, .pdesc td { border: 1px solid #CDD5DD; padding: 4px 6px; text-align: left; white-space: nowrap; position: static; }
+    .pdesc th { background: #F5F7F9; font-weight: 700; }
+    .pdesc td.vlan .pc-swatch { width: 11px; height: 11px; vertical-align: -1px; margin-right: 6px; }
+    .pdesc td.vlan span { color: #44525F; margin-left: 6px; }
+    .pdesc td.desc { white-space: normal; width: 60%; }
+    .pdesc tr { break-inside: avoid; page-break-inside: avoid; }
   }
   @media (max-width: 760px) { main { padding: 16px; } .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } .search { width: 100%; } }
 </style>
@@ -465,10 +506,17 @@
     <span class="shown" id="shown"></span>
     <button type="button" class="btn" id="csv">Download CSV</button>
     <button type="button" class="btn" id="move-btn" title="Plan moving many ports to a new switch">Move list</button>
-    <button type="button" class="btn" id="print" title="Black-and-white sheet to print or save as a PDF">Print / Save PDF</button>
+    <button type="button" class="btn" id="print" title="Print or save as a PDF: black and white for paper, or color for sharing">Print / Save PDF</button>
   </div>
   <div class="print-opts" id="print-opts" hidden>
     <div class="po-row">
+      <label>Style
+        <select id="po-style">
+          <option value="bw" selected>Black and white for paper</option>
+          <option value="color">Color for sharing</option>
+        </select>
+      </label>
+      <span class="po-bw">
       <label><input type="checkbox" id="po-panels" checked> Front panels</label>
       <label>Port list
         <select id="po-list">
@@ -479,10 +527,14 @@
         </select>
       </label>
       <label><input type="checkbox" id="po-notes" checked> Notes column</label>
+      </span>
+      <span class="po-color" hidden>
+      <label><input type="checkbox" id="po-desc"> Include port descriptions</label>
+      </span>
       <button type="button" class="btn primary" id="po-go">Print…</button>
       <button type="button" class="link" id="po-cancel">Cancel</button>
     </div>
-    <p class="po-hint">Prints in black and white, landscape. To get a PDF, choose “Save as PDF” as the printer.
+    <p class="po-hint" id="po-hint">Prints in black and white, landscape. To get a PDF, choose “Save as PDF” as the printer.
       Solid black = active, empty box = inactive, black corner = unsure.</p>
   </div>
   <div class="legend" id="legend"></div>
@@ -506,6 +558,15 @@
     {% if data.warnings %}<ul>{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
   </div>
 
+  {# Color PDF for vendors: no management IP here, it leaves the college #}
+  <div class="print-only print-color-head">
+    <div class="pc-title">{{ data.hostname if data.hostname != data.host else 'Switch stack' }}
+      <span>{% if data.where %}· {{ data.where }} {% endif %}· checked {{ data.generated }}</span></div>
+    <div class="pc-line">Each port is colored by its VLAN. Filled = in use · Outline = not in use in the last
+      {{ '%g'|format(data.months) }} months · Striped = unsure · Diagonal line = shut down · Number in each box = VLAN.</div>
+    <div class="pc-key" id="pc-key"></div>
+  </div><!-- /print-color-head -->
+
   <div id="plate-view">
     <div class="stack" id="stack">
       <svg id="cables" aria-hidden="true"></svg>
@@ -526,6 +587,7 @@
   </div>
 
   <section id="print-list" class="print-only"></section>
+  <section id="print-desc-list" class="print-only"></section>
 
   <details class="how">
     <summary>How this page decides Active, Inactive and Unsure</summary>
@@ -1828,10 +1890,89 @@
     table.appendChild(tb);
     box.appendChild(table);
   }
+  // ---- color PDF for vendors ----
+  var poStyle = document.getElementById("po-style"), poHint = document.getElementById("po-hint");
+  var BW_HINT = poHint.textContent;
+  var COLOR_HINT = "Color layout for sending, landscape. To get a PDF, choose “Save as PDF” as the printer. " +
+    "Check it before it leaves the college.";
+  var savedColor = null;          // the screen's color mode, put back after a color print
+  function vlanSwatch(v) {
+    var s = slot(v);
+    var color = s === "trunk" || s === "routed" ? "var(--v-trunk)" : s === "other" ? "var(--v-other)" : "var(--v" + s + ")";
+    var sw = el("span", "pc-swatch");
+    sw.style.background = color;
+    return sw;
+  }
+  function keyItem(swatchVlan, label, count) {
+    var it = el("span", "pc-item");
+    it.appendChild(vlanSwatch(swatchVlan));
+    it.appendChild(el("span", null, label));
+    it.appendChild(el("b", null, String(count)));
+    return it;
+  }
+  function buildColorPrint() {
+    var key = document.getElementById("pc-key");
+    key.textContent = "";
+    var other = [], otherCount = 0;
+    D.vlans.forEach(function (v) {
+      if (String(v.slot) === "other") { other.push(v.vlan); otherCount += v.count; return; }
+      key.appendChild(keyItem(v.vlan, vlanFull(v.vlan), v.count));
+    });
+    if (other.length) key.appendChild(keyItem(other[0], "Other (" + other.join(", ") + ")", otherCount));
+    var box = document.getElementById("print-desc-list");
+    box.textContent = "";
+    if (!document.body.classList.contains("print-desc")) return;
+    var rows = all.filter(function (i) { return i.p.desc; });
+    if (!rows.length) return;
+    var name = D.hostname !== D.host ? D.hostname : "Switch stack";   // never the management IP
+    box.appendChild(el("h2", null, "Port descriptions · " + name + " · " + rows.length + " port" + (rows.length === 1 ? "" : "s")));
+    var table = el("table", "pdesc");
+    var hr = el("tr");
+    [UNIT, "Port", "VLAN", "Description"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+    var thead = el("thead"); thead.appendChild(hr); table.appendChild(thead);
+    var tb = el("tbody");
+    rows.forEach(function (i) {
+      var tr = el("tr");
+      tr.appendChild(el("td", null, String(i.m.number)));
+      tr.appendChild(el("td", null, i.p.name));
+      var vt = el("td", "vlan");
+      vt.appendChild(vlanSwatch(i.p.vlan));
+      vt.appendChild(el("b", null, vlanLong(i.p.vlan).replace("VLAN ", "")));
+      if (vlanName(i.p.vlan)) vt.appendChild(el("span", null, vlanName(i.p.vlan)));
+      tr.appendChild(vt);
+      tr.appendChild(el("td", "desc", i.p.desc));
+      tb.appendChild(tr);
+    });
+    table.appendChild(tb);
+    box.appendChild(table);
+  }
+  function preparePrint() {
+    if (document.body.classList.contains("print-moves")) return;   // the move sheet prints on its own
+    var color = poStyle.value === "color";
+    document.body.classList.toggle("print-color", color);
+    document.body.classList.toggle("print-desc", color && document.getElementById("po-desc").checked);
+    if (!color) { buildPrintList(); return; }
+    if (savedColor === null) savedColor = root.dataset.color;
+    root.dataset.color = "vlan";
+    buildColorPrint();
+  }
+  window.addEventListener("afterprint", function () {
+    document.body.classList.remove("print-color", "print-desc");
+    if (savedColor !== null) { root.dataset.color = savedColor; savedColor = null; }
+  });
+  function syncStyle() {
+    var color = poStyle.value === "color";
+    Array.prototype.forEach.call(document.querySelectorAll(".po-bw"), function (n) { n.hidden = color; });
+    Array.prototype.forEach.call(document.querySelectorAll(".po-color"), function (n) { n.hidden = !color; });
+    poHint.textContent = color ? COLOR_HINT : BW_HINT;
+  }
+  poStyle.addEventListener("change", syncStyle);
+  syncStyle();   // the browser may restore the last choice on reload; show the matching options
+
   document.getElementById("print").addEventListener("click", function () { printOpts.hidden = !printOpts.hidden; });
   document.getElementById("po-cancel").addEventListener("click", function () { printOpts.hidden = true; });
-  document.getElementById("po-go").addEventListener("click", function () { buildPrintList(); window.print(); });
-  window.addEventListener("beforeprint", buildPrintList);   // Ctrl+P gets the same sheet
+  document.getElementById("po-go").addEventListener("click", function () { preparePrint(); window.print(); });
+  window.addEventListener("beforeprint", preparePrint);   // Ctrl+P gets the same sheet
 
   if (!ISSUES.ports) document.querySelector(".issue-key").hidden = true;
   var issuesBtn = document.getElementById("issues-toggle");
