@@ -97,6 +97,13 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
     `data/tracker/scans/<YYYYMMDD-HHMMSS>/`.
 - **Design docs and plans:** `docs/superpowers/`.
 
+## Planned next: a network monitor (idea only, nothing built)
+
+A 24/7 system that collects syslog and SNMP from every switch, finds issues with rules, and writes a report a person
+can hand to an AI. The notes so far, the decisions made and the open questions are in
+`docs/superpowers/specs/2026-12-08-network-monitor-notes.md`. Read that before any work on it. The first open
+question for Jackie is whether it runs on a Windows server/VM or a Linux VM.
+
 ## Not yet proven on real equipment
 
 - **Device tracker SNMP** is tested only against made-up tables and the `snmpsim` simulator. On SNMPv3, reading a
