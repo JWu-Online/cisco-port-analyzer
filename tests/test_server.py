@@ -593,8 +593,15 @@ def commands():
     ok &= check("inactive weekly on its day at its time", w[w.index("/SC"):w.index("/SC") + 4] == ["/SC", "WEEKLY", "/D", "SUN"]
                 and w[w.index("/ST") + 1] == "03:00")
     tr = defn[defn.index("/TR") + 1]
-    ok &= check("/TR runs python -m server collect from the app folder, both paths quoted for their spaces",
-                tr == f'cmd /c "cd /d "{app}" && "{py}" -m server collect status"', tr)
+    ok &= check("/TR runs ServerTask.bat <name>: one quoted path (it has spaces) plus the name",
+                tr == f'"{app}\\ServerTask.bat" status', tr)
+    deep = "C:\\" + "\\".join(["a long folder name"] * 8)[:150]
+    ok &= check("/TR stays under Task Scheduler's 261 character limit for a 150-character path",
+                len(deep) == 153 and len(tasks.definition("inactive", cfg, deep, py)[-3]) < 261)
+    bat = (ROOT / "ServerTask.bat").read_bytes()
+    ok &= check("ServerTask.bat has CRLF line endings and runs the collection",
+                b"\r\n" in bat and b"\n" not in bat.replace(b"\r\n", b"")
+                and b'-m server collect %1' in bat and b"exit /b %errorlevel%" in bat)
     ok &= check("no /RU when no account is set", "/RU" not in tasks.definition("status", {**cfg, "run_as": ""}, app, py))
     code, text = run_cli(["tasks", "definitions"])
     shown = json.loads(text)
@@ -608,19 +615,28 @@ def commands():
         calls.append(list(args))
         return 0, "SUCCESS"
 
-    cfg["collections"]["status"]["every"] = 10
+    old = st.settings()
     cfg["collections"]["macs"]["on"] = False
+    st.save_settings(cfg)
+    tasks.sync(st, run=rec, old_settings=old)
+    ok &= check("turning a collection off disables its task, nothing else",
+                calls == [["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"]], str(calls))
+    del calls[:]
+    old = st.settings()
+    cfg["collections"]["status"]["every"] = 10
     cfg["collections"]["nightly"]["at"] = "01:30"
     st.save_settings(cfg)
+    tasks.sync(st, run=rec, old_settings=old)
+    ok &= check("interval change -> /RI, time change -> /ST, nothing else",
+                calls == [["/Change", "/TN", "Port Analyzer server - status", "/RI", "10"],
+                          ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "01:30"]], str(calls))
+    del calls[:]
     said = tasks.sync(st, run=rec)
-    ok &= check("sync only changes tasks, never creates them or passes a password",
-                calls and all(c[0] == "/Change" for c in calls) and not any("/RP" in c or "/RU" in c for c in calls))
-    ok &= check("interval change -> /RI", ["/Change", "/TN", "Port Analyzer server - status", "/RI", "10"] in calls)
-    ok &= check("turning a collection off disables its task",
-                ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in calls
-                and ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"] in calls)
-    ok &= check("time change -> /ST", ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "01:30"] in calls)
-    ok &= check("sync says what it did, one line per collection", len(said) == 4 and "macs: off" in said[1], str(said))
+    ok &= check("sync with no old settings applies every collection, /Change only, no password",
+                len(said) == 4 and all(c[0] == "/Change" for c in calls) and not any("/RP" in c or "/RU" in c for c in calls)
+                and ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"] in calls
+                and ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in calls, str(calls))
+    ok &= check("sync says what it did, one line per collection", "macs: off" in said[1], str(said))
     missing = lambda args: (1, "ERROR: The system cannot find the file specified.")
     ok &= check("missing task reported, not created",
                 "not set up" in " ".join(tasks.sync(st, run=missing)) and len(tasks.sync(st, run=missing)) == 4)

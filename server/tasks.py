@@ -9,6 +9,7 @@ on or off and moves their times, and never needs or touches the stored password.
 import csv
 import io
 import subprocess
+from pathlib import Path
 
 from .store import COLLECTIONS
 
@@ -28,13 +29,13 @@ def task_name(collection):
     return TASK_PREFIX + collection
 
 
-def command_line(collection, app_dir, python):
-    """What the task runs: from the app folder (Task Scheduler starts in System32), with both paths quoted so
-    spaces in them are fine. cmd /c strips the outermost pair of quotes, hence the doubled ones."""
-    return f'cmd /c "cd /d "{app_dir}" && "{python}" -m server collect {collection}"'
+def command_line(collection, app_dir):
+    """What the task runs: ServerTask.bat in the app folder (it sets the folder and finds the app's Python), so the
+    only path in it is the one quoted bat path, short enough for Task Scheduler's 261 character limit."""
+    return f'"{Path(app_dir) / "ServerTask.bat"}" {collection}'
 
 
-def definition(collection, settings, app_dir, python):
+def definition(collection, settings, app_dir, python=None):
     """The `schtasks /Create /F` arguments for one collection (setup.ps1 adds /RP)."""
     c = settings["collections"][collection]
     if collection in ("status", "macs"):
@@ -43,7 +44,7 @@ def definition(collection, settings, app_dir, python):
         when = ["/SC", "DAILY", "/ST", c["at"]]
     else:
         when = ["/SC", "WEEKLY", "/D", c["day"], "/ST", c["at"]]
-    args = ["/Create", "/F", "/TN", task_name(collection), *when, "/TR", command_line(collection, app_dir, python)]
+    args = ["/Create", "/F", "/TN", task_name(collection), *when, "/TR", command_line(collection, app_dir)]
     if settings.get("run_as"):
         args += ["/RU", settings["run_as"]]
     return args
@@ -74,17 +75,29 @@ def _missing(text):
     return "cannot find" in t or "does not exist" in t
 
 
-def sync(store, run=_schtasks):
-    """Make the existing tasks match the settings. Returns a line per collection saying what was done."""
+def _differs(name, old, new):
+    keys = ("on", "every") if name in ("status", "macs") else ("on", "at")
+    return any(old.get(k) != new.get(k) for k in keys)
+
+
+def sync(store, run=_schtasks, old_settings=None):
+    """Make the existing tasks match the settings. With old_settings (what they were before this save) only the
+    collections that changed are touched; without, every collection is. Returns a line per collection touched."""
     settings = store.settings()
     done = []
     for name in COLLECTIONS:
         c = settings["collections"][name]
+        old = (old_settings or {}).get("collections", {}).get(name)
+        if old is not None and not _differs(name, old, c):
+            continue
         tn = task_name(name)
-        steps = [["/Change", "/TN", tn, "/ENABLE" if c["on"] else "/DISABLE"]]
+        steps = []
+        if old is None or old.get("on") != c["on"]:
+            steps.append(["/Change", "/TN", tn, "/ENABLE" if c["on"] else "/DISABLE"])
         if name in ("status", "macs"):
-            steps.append(["/Change", "/TN", tn, "/RI", str(c["every"])])
-        else:
+            if old is None or old.get("every") != c["every"]:
+                steps.append(["/Change", "/TN", tn, "/RI", str(c["every"])])
+        elif old is None or old.get("at") != c["at"]:
             steps.append(["/Change", "/TN", tn, "/ST", c["at"]])
         for args in steps:
             try:
