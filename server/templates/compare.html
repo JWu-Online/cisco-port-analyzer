@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Compare {{ sw.name or sw.address }}{% endblock %}
 {% block heading %}Compare <a href="/switch/{{ sw.address|urlencode }}">{{ sw.name or sw.address }}</a>{% endblock %}
-{% block subtitle %}<span class="mono">{{ sw.address }}</span>: what differs between two nightly snapshots.{% endblock %}
+{% block subtitle %}<span class="mono">{{ sw.address }}</span>: what differs between two daily snapshots.{% endblock %}
 {% block style %}
     .pick { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
     .pick .field { min-width: 170px; }
@@ -25,7 +25,7 @@
         </label>
         <button class="btn primary" type="submit" {% if not days %}disabled{% endif %}>Compare</button>
       </form>
-      {% if not days %}<p class="empty">No nightly snapshot of this switch yet.</p>{% endif %}
+      {% if not days %}<p class="empty">No daily snapshot of this switch yet.</p>{% endif %}
     </section>
 
     {% if d %}
@@ -55,7 +55,7 @@
 
       <h3>Configuration</h3>
       {% if d.config.added or d.config.removed %}
-      <p class="hint">Secrets are removed. Lines that change every night by themselves are left out.</p>
+      <p class="hint">Secrets are removed. Lines that change by themselves are left out.</p>
       <ul class="diff">
         {% for l in d.config.removed %}<li class="del"><span class="sign" aria-label="removed">&minus;</span>{{ l }}</li>{% endfor %}
         {% for l in d.config.added %}<li class="add"><span class="sign" aria-label="added">+</span>{{ l }}</li>{% endfor %}

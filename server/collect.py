@@ -1,6 +1,7 @@
 """
-The four collections: status (SNMP, every few minutes), macs (SNMP, hourly), nightly (CLI) and inactive (CLI,
-weekly). Each reads every switch on the server's list with the PC app's own readers and saves the dated record.
+The four collections: status (SNMP), macs (SNMP), nightly (CLI; the daily snapshot) and inactive (CLI, weekly).
+Each runs at most once a day, on business days, inside business hours (settings "hours"). Each reads every switch
+on the server's list with the PC app's own readers and saves the dated record.
 
     run("nightly", Store(data_dir))
 
@@ -25,8 +26,8 @@ import topology
 import tracker
 
 from . import changes, logins
-from .store import (_atomic_write, append_jsonl, day_dir, mask_secrets, prune_once_a_day, record_run, run_lock,
-                    switch_dir_name)
+from .store import (_atomic_write, append_jsonl, day_dir, mask_secrets, prune_once_a_day, ran_today, record_run,
+                    run_lock, switch_dir_name, why_not_now)
 
 CONNECT_TIMEOUT = 20          # seconds to log in (each collection's per-switch time limit covers the whole read)
 SNMP = {"timeout": 3, "retries": 1}
@@ -322,6 +323,12 @@ def run(collection, store, now=None, readers=None):
     root = store.log_root()
     if not settings["collections"][collection]["on"]:
         return record_run(root, collection, now, now, [], note="turned off")
+    # The campus rule holds whatever started the run (its task, an old task, or schtasks /Run by hand).
+    why = why_not_now(settings["hours"], now)
+    if why:
+        return record_run(root, collection, now, now, [], note="skipped: " + why)
+    if ran_today(root, collection, now):
+        return record_run(root, collection, now, now, [], note="skipped: already ran today (once a day only)")
     with run_lock(store.dir.parent, collection) as got:
         if not got:
             rec = record_run(root, collection, now, now, [], note="skipped: previous run still going")

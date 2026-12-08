@@ -24,21 +24,22 @@ from flask import Flask, abort, g, jsonify, render_template, request
 import switches as sw
 
 from . import changes, logins, tasks
-from .store import COLLECTIONS, SWITCH_FIELDS, log_setting_change, switch_dir_name, valid_address
+from .store import (COLLECTIONS, SWITCH_FIELDS, hours_text, log_setting_change, start_allowed, switch_dir_name,
+                    valid_address)
 
 APP_DIR = Path(__file__).resolve().parent.parent
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 DAYS_PER_PAGE = 30
-SKIPPED = "skipped"                 # collect.run's note for an overlap starts with this
+SKIPPED = "skipped: previous run"   # collect.run's note for an overlap starts with this
 LOGIN_LABELS = [("cli_username", "Switch login username"), ("cli_password", "Switch login password"),
                 ("cli_secret", "Enable secret"), ("snmp_community", "SNMP community"),
                 ("snmp_auth_password", "SNMPv3 authentication password"),
                 ("snmp_priv_password", "SNMPv3 privacy password")]
 COLLECTION_INFO = {"status": "Port states, errors, uptime and CPU over SNMP",
                    "macs": "MAC tables, ARP and neighbors over SNMP",
-                   "nightly": "Config, port docs, neighbors and VLANs over the CLI; then what changed",
+                   "nightly": "The daily snapshot: config, port docs, neighbors and VLANs over the CLI; then what changed",
                    "inactive": "The Port Analyzer's inactive-ports check over the CLI"}
 
 
@@ -193,10 +194,12 @@ def _snapshot(root, day, address):
 
 
 def _timeline(root, address, days):
-    """Per day (newest first): 24 hour cells from the status runs, and the checks in words."""
+    """Per day (newest first): 24 hour cells from the status runs, and the checks in words. Status runs once a
+    business day, so the error counters are compared with the switch's previous sample, from an earlier day."""
     out = []
     marker = '"address": ' + json.dumps(address, ensure_ascii=False)
-    for day in days:
+    last = None
+    for day in reversed(days):
         folder = _inside(root, Path(root) / day)
         hours = [{"hour": h, "answered": 0, "missed": 0, "errors": 0} for h in range(24)]
         checks = answered = rose = 0
@@ -216,7 +219,6 @@ def _timeline(root, address, days):
                 hours[hour]["answered"] += 1
             else:
                 hours[hour]["missed"] += 1
-        last = None
         try:
             with open(folder / "status" / "status.jsonl", encoding="utf-8") as f:
                 for line in f:
@@ -254,7 +256,7 @@ def _timeline(root, address, days):
                 words += f", errors rose by {rose}"
         else:
             words = "no status checks"
-        out.append({"day": day, "hours": hours, "words": words})
+        out.insert(0, {"day": day, "hours": hours, "words": words})
     return out
 
 
@@ -270,15 +272,16 @@ def _bad(why):
     return jsonify({"ok": False, "error": why}), 400
 
 
-def _clean_collection_change(payload, current):
-    """The new settings for one collection from the POST, or an error string."""
+def _clean_collection_change(payload, settings):
+    """The new settings for one collection from the POST, or an error string. Every start time must fall inside the
+    business hours, and inactive's day must be a business day: the campus allows one run a day, weekdays, 9 to 5."""
+    current, hours = settings["collections"], settings["hours"]
     if not isinstance(payload, dict):
-        return None, None, "Send {name, on, every|at|day}."
+        return None, None, "Send {name, on, at, day}."
     name = payload.get("name")
     if name not in COLLECTIONS:
         return None, None, "Unknown collection."
-    allowed = {"name", "on"} | ({"every"} if name in ("status", "macs") else {"at"}) \
-        | ({"day"} if name == "inactive" else set())
+    allowed = {"name", "on", "at"} | ({"day"} if name == "inactive" else set())
     extra = set(payload) - allowed
     if extra:
         return None, None, f"{name} has no {', '.join(sorted(extra))}."
@@ -287,18 +290,15 @@ def _clean_collection_change(payload, current):
         if not isinstance(payload["on"], bool):
             return None, None, "on must be true or false."
         new["on"] = payload["on"]
-    if "every" in payload:
-        every = payload["every"]
-        if isinstance(every, bool) or not isinstance(every, int) or not 1 <= every <= 1439:
-            return None, None, "Every must be a whole number of minutes, 1 to 1439."
-        new["every"] = every
     if "at" in payload:
         if not isinstance(payload["at"], str) or not TIME.match(payload["at"]):
-            return None, None, "The time must be HH:MM, 00:00 to 23:59."
+            return None, None, "The time must be HH:MM."
+        if not start_allowed(hours, payload["at"]):
+            return None, None, f"The time must be inside business hours ({hours_text(hours)})."
         new["at"] = payload["at"]
     if "day" in payload:
-        if payload["day"] not in WEEKDAYS:
-            return None, None, "The day must be one of " + ", ".join(WEEKDAYS) + "."
+        if payload["day"] not in hours["days"]:
+            return None, None, "The day must be a business day: " + ", ".join(hours["days"]) + "."
         new["day"] = payload["day"]
     return name, new, None
 
@@ -467,12 +467,14 @@ def create_app(store, run_tasks=tasks._schtasks, user_fn=None):
 
     @app.get("/collections")
     def collections_page():
-        return render_template("collections.html", rows=collections_view(), weekdays=list(WEEKDAYS))
+        hours = store.settings()["hours"]
+        return render_template("collections.html", rows=collections_view(), weekdays=list(hours["days"]),
+                               hours=hours, hours_words=hours_text(hours))
 
     @app.post("/api/collections")
     def set_collection():
         old = copy.deepcopy(store.settings())
-        name, new, why = _clean_collection_change(request.get_json(silent=True), old["collections"])
+        name, new, why = _clean_collection_change(request.get_json(silent=True), old)
         if why:
             return _bad(why)
         settings = copy.deepcopy(old)

@@ -77,6 +77,11 @@ and keeps the record, but has no rules, alerts or syslog yet.
 
 ### Collections and intervals (Claude's call, accepted)
 
+> **Changed 2026-12-08 (campus rule, from Jackie):** each collection may run at most once a day, only Monday to
+> Friday, only 09:00-17:00. The table below is the original design. The defaults are now status 09:30, macs 10:30,
+> nightly (the daily snapshot) 11:30, each business day, and inactive Monday 14:00. The pages set start times only (no
+> intervals), and the server refuses any run outside those rules. The README is the current description.
+
 | Collection | Interval | How | What's saved per switch |
 |---|---|---|---|
 | `status` | every 5 min | SNMP (read-only) | port oper/admin status, speed, error and discard counters, uptime, CPU, temperature/fans/PSU where available |

@@ -254,22 +254,28 @@ Each type of switch keeps track differently:
 
 ## Server (background documentation)
 
-This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, around the clock, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app is unchanged**: you still use `RunAnalyzer.bat` for reports and troubleshooting, with a login you type. The server is read-only too: SNMP reads (GETBULK) and CLI `show` commands only.
+This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app is unchanged**: you still use `RunAnalyzer.bat` for reports and troubleshooting, with a login you type. The server is read-only too: SNMP reads (GETBULK) and CLI `show` commands only.
 
 Both live in this same folder. A work PC just never runs `SetupServer.bat`.
 
-**What it collects** (each one can be turned on or off, and its time changed, on the website):
+**The campus rule: once a day, weekdays, business hours.** Each collection runs **at most once a day**, only **Monday to Friday**, and only between **09:00 and 17:00**. The scheduled tasks are set up that way, and the website refuses a start time outside those hours or a weekend day. The server itself also refuses any other run, however it was started (by hand, or a second time the same day). It reads nothing and writes the reason in the run log, for example "skipped: outside business hours" or "skipped: already ran today". A run that crashed or was skipped doesn't use up the day.
+
+**What it collects** (each one can be turned on or off, and its start time changed, on the website):
 
 | Collection | When (to start with) | How | What it saves for each switch |
 |---|---|---|---|
-| `status` | every 5 minutes | SNMP | port up/down and admin state, speed, errors and discards, the switch's uptime, and its CPU (Cisco only) |
-| `macs` | every hour | SNMP | the MAC table per port and VLAN, ARP, LLDP and CDP neighbors |
-| `nightly` | every day, 02:00 | CLI | the running config (secrets masked), stack topology, VLANs, port documentation data, neighbors, version |
-| `inactive` | every Sunday, 03:00 | CLI | the same result as Check ports (inactive ports) |
+| `status` | Monday to Friday, 09:30 | SNMP | port up/down and admin state, speed, errors and discards, the switch's uptime, and its CPU (Cisco only) |
+| `macs` | Monday to Friday, 10:30 | SNMP | the MAC table per port and VLAN, ARP, LLDP and CDP neighbors |
+| `nightly` (the daily snapshot) | Monday to Friday, 11:30 | CLI | the running config (secrets masked), stack topology, VLANs, port documentation data, neighbors, version |
+| `inactive` | every Monday, 14:00 | CLI | the same result as Check ports (inactive ports) |
+
+The times are spread out so two collections don't log in to the switches at once; keep them apart when you change them. `nightly` keeps its name in the folders and settings, but it now runs during the day.
+
+**Changing the business hours.** If the rule changes, edit `data\server\settings.json` on the VM: `"hours": {"start": "09:00", "end": "17:00", "days": ["MON", "TUE", "WED", "THU", "FRI"]}`. A start time must be at or after `start` and before `end`. Then run `SetupServer.bat` again so the scheduled tasks use the new days.
 
 All four start **off**. Turn them on once the access check passes. A run never overlaps itself: if the last run of that collection is still going, the new one stops at once and writes "skipped: previous run still going" in the run log (the Collections page counts these). A switch that can't be reached is skipped and noted; it never stops the whole run.
 
-**Time limit per switch.** Each collection gives one switch a set time before it's recorded as "timed out after N s" and the run moves on: `status` 120 s, `macs` 600 s, `nightly` 900 s, `inactive` 900 s. A big stack over telnet needs minutes for the nightly read. To change one, edit `data\server\settings.json` on the VM: `collections.<name>.limit`, in seconds (for example `"nightly": {"on": true, "at": "02:00", "limit": 1200}`). The Collections page shows each limit but doesn't change it.
+**Time limit per switch.** Each collection gives one switch a set time before it's recorded as "timed out after N s" and the run moves on: `status` 120 s, `macs` 600 s, `nightly` 900 s, `inactive` 900 s. A big stack over telnet needs minutes for the nightly read. To change one, edit `data\server\settings.json` on the VM: `collections.<name>.limit`, in seconds (for example `"nightly": {"on": true, "at": "11:30", "limit": 1200}`). The Collections page shows each limit but doesn't change it.
 
 ### Set it up (once, on the VM)
 
@@ -293,7 +299,7 @@ Where the logins live: **only in the service account's Windows Credential Manage
 
 **Good to know:**
 - **The account must be allowed to log on interactively** for the `runas` window to open. Group Policy often forbids that for service accounts. If the window won't open, ask whoever manages Group Policy to allow it for that account (the "Allow log on locally" right on the VM) while you type the logins. You can take the right away afterward; the scheduled tasks don't need it.
-- **Re-running `SetupServer.bat` is safe.** It keeps the logs, the settings and the switch list, and makes the scheduled tasks again from the settings. That is how a changed **weekly day** for the `inactive` collection reaches Task Scheduler. (Changing an on/off, an interval or a time on the Collections page updates Task Scheduler right away.)
+- **Re-running `SetupServer.bat` is safe.** It keeps the logs, the settings and the switch list, and makes the scheduled tasks again from the settings. That is how a changed **weekly day** for the `inactive` collection reaches Task Scheduler. (Changing an on/off or a start time on the Collections page updates Task Scheduler right away.)
 - **If you change the group** on a re-run, the new group gets the rights, but the old group keeps its rights on the share and the folders. Take those away by hand (the share's permissions and the folders' Security tab).
 - **Update the same way as a PC**, but see below: `update.bat` must be run as administrator on the server.
 
@@ -301,7 +307,7 @@ Where the logins live: **only in the service account's Windows Credential Manage
 
 - **The server has no start button.** Windows runs it: Task Scheduler collects, and IIS serves the website, even after a reboot or sign-out. To pause, turn collections off on the website.
 - **The PC app** still starts with `RunAnalyzer.bat`, on a work PC or on the VM itself. On the VM both run side by side from the same folder: the PC app on `127.0.0.1:5000` with typed logins and its own `data` files, the server with its saved logins and `data\server`. Neither touches the other's settings or saved runs.
-- To run one collection by hand, start its task: `schtasks /Run /TN "Port Analyzer server - status"` (or `macs`, `nightly`, `inactive`). That runs it as the service account, with its saved logins. Don't run `ServerTask.bat status` as yourself: it would read *your* Credential Manager, which has no switch logins, so every switch would fail at the login.
+- To run one collection by hand, start its task: `schtasks /Run /TN "Port Analyzer server - status"` (or `macs`, `nightly`, `inactive`). That runs it as the service account, with its saved logins. It only reads the switches on a weekday during business hours, and only if that collection hasn't already run today; otherwise it writes why in the run log. Don't run `ServerTask.bat status` as yourself: it would read *your* Credential Manager, which has no switch logins, so every switch would fail at the login.
 
 ### The folders
 
@@ -310,10 +316,10 @@ Under the log folder, one folder per day:
 ```
 2026-12-08\
   nightly\<switch address>\   config.txt, topology.json, vlans.json, portdocs.json, neighbors.json, version.txt
-  nightly\changes.md          what changed since the last night, switch by switch, in plain words
+  nightly\changes.md          what changed since the last snapshot, switch by switch, in plain words
   nightly\changes.json        the same, for a program
-  macs\0900\<address>.json    one file per switch per hourly run
-  status\status.jsonl         one line per switch per 5-minute run
+  macs\1030\<address>.json    one file per switch, in a folder named for the run's start time
+  status\status.jsonl         one line per switch from that day's status run
   inactive\<address>.json     the weekly inactive-ports result
   runs.jsonl                  every run: what, when, switches ok / failed / skipped, and why
 settings-log.jsonl            who turned what on or off, or changed what, and when
@@ -326,8 +332,8 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 - **The share:** `\\<vm-name>\PortAnalyzerLogs`, read-only, for the domain group.
 - **The website:** `http://<vm-name>/`. It signs you in with your Windows login, and only the group gets in. Pages:
   - **Days**: each day's changes and runs (ok, failed, skipped).
-  - **Switch**: one switch's nightly snapshots, its changes over time and its last 7 days of status. **Compare** a switch between two dates: the ports, stack members, neighbors and the config diff.
-  - **Collections**: each collection's on/off switch, its interval (or time, or weekday), its time limit per switch, its last run, how long a run takes, disk used per day and overlap skips in the last 7 days. If skips pile up, the interval is too short. Every change is written to `settings-log.jsonl` with your name. If Task Scheduler refuses a change (the task isn't set up, or the service account isn't allowed to change it), the page says so and the setting stays as it was.
+  - **Switch**: one switch's daily snapshots, its changes over time and its last 7 days of status (one check each business day: did it answer, and did its error counters go up since the check before). **Compare** a switch between two dates: the ports, stack members, neighbors and the config diff.
+  - **Collections**: each collection's on/off switch, its start time (and, for `inactive`, its weekday), its time limit per switch, its last run, how long a run takes, disk used per day and overlap skips in the last 7 days. It shows the business hours and refuses a time outside them or a weekend day. Every change is written to `settings-log.jsonl` with your name. If Task Scheduler refuses a change (the task isn't set up, or the service account isn't allowed to change it), the page says so and the setting stays as it was.
   - **Settings**: the server's switch list (same columns as the PC's), the log folder, and whether each login is saved. It never shows a login.
 
 ### Updating and removing

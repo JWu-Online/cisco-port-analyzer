@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-server-test-")
 
+import server.store as store_mod  # noqa: E402
 from server.store import (Store, COLLECTIONS, SWITCH_FIELDS, append_jsonl, day_dir, log_setting_change,  # noqa: E402
                           mask_secrets, prune, record_run, run_lock, switch_dir_name)
 
@@ -65,19 +66,23 @@ def storage():
     st.save_settings(s)
     ok &= check("a saved limit sticks and merges like the other keys",
                 st.settings()["collections"]["nightly"]["limit"] == 1800
-                and st.settings()["collections"]["nightly"]["at"] == "02:00"
+                and st.settings()["collections"]["nightly"]["at"] == "11:30"
                 and st.settings()["collections"]["macs"]["limit"] == 600)
     s["collections"]["nightly"]["limit"] = 900
     st.save_settings(s)
-    ok &= check("defaults: every collection off, intervals from the design",
-                st.settings()["collections"]["status"] == {"on": False, "every": 5, "limit": 120}
-                and st.settings()["collections"]["nightly"]["at"] == "02:00"
+    ok &= check("defaults: every collection off, once a day at its own time inside business hours",
+                st.settings()["collections"]["status"] == {"on": False, "at": "09:30", "limit": 120}
+                and {n: c["at"] for n, c in st.settings()["collections"].items()}
+                == {"status": "09:30", "macs": "10:30", "nightly": "11:30", "inactive": "14:00"}
+                and st.settings()["collections"]["inactive"]["day"] == "MON"
+                and st.settings()["hours"] == {"start": "09:00", "end": "17:00",
+                                               "days": ["MON", "TUE", "WED", "THU", "FRI"]}
                 and set(st.settings()["collections"]) == set(COLLECTIONS))
     s = st.settings()
     s["collections"]["status"]["on"] = True
     st.save_settings(s)
     ok &= check("a saved setting sticks and the rest stay default",
-                st.settings()["collections"]["status"] == {"on": True, "every": 5, "limit": 120}
+                st.settings()["collections"]["status"] == {"on": True, "at": "09:30", "limit": 120}
                 and st.settings()["collections"]["inactive"]["months"] == 6
                 and st.settings()["snmp"]["version"] == "2c")
     ok &= check("settings are in data/server", (data_dir / "server" / "settings.json").exists())
@@ -522,8 +527,14 @@ def collections():
     st.save_settings(s)
     st.save_switches([{"address": a, "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "",
                        "name": n} for a, n in (("10.0.0.1", "sw1"), ("10.0.0.2", ""), ("10.0.0.3", "sw3"))])
-    NOW = datetime(2026, 12, 8, 9, 5)
+    NOW = datetime(2026, 12, 8, 9, 5)                                       # a Tuesday, inside business hours
     (root / "2026-07-01" / "status").mkdir(parents=True)                    # older than 90 days: pruned
+
+    def new_day():
+        """Each collection runs once a day; these checks run several on one date, so forget today's real runs."""
+        runs = root / "2026-12-08" / "runs.jsonl"
+        if runs.exists():
+            runs.unlink()
 
     # status ----------------------------------------------------------------
     fake = {"status": lambda sw, creds, s: {"uptime": 100, "ports": {"Gi1/0/1": {"oper": "up"}}}}
@@ -543,6 +554,7 @@ def collections():
     s = st.settings()
     s["collections"]["status"]["limit"] = 1
     st.save_settings(s)
+    new_day()
     started = time.monotonic()
     rec = collect.run("status", st, now=NOW, readers=slow)
     ok &= check("slow switch: the others finish, it's recorded as timed out",
@@ -581,6 +593,7 @@ def collections():
         if sw["address"] == "10.0.0.3":
             raise RuntimeError("bad answer\nsecond line")
         return {"ports": {}}
+    new_day()
     rec = collect.run("status", st, now=NOW, readers={"status": broken})
     ok &= check("a reader that raises fails only that switch, with a short why",
                 rec["ok"] == 2 and rec["failed"] == 1 and rec["switches"][2]["why"] == "bad answer", str(rec))
@@ -592,10 +605,46 @@ def collections():
     st.save_settings(s)
     off = collect.run("macs", st, now=NOW, readers={"macs": boom})
     ok &= check("turned off: no switch is read", off["note"] == "turned off" and off["switches"] == [])
+    new_day()
     with run_lock(data_dir, "status") as got:
         rec = collect.run("status", st, now=NOW, readers={"status": boom})
     ok &= check("overlap: second run skips", got and rec.get("skipped_overlap") is True
                 and rec["note"] == "skipped: previous run still going" and rec["switches"] == [])
+
+    # the campus rule: once a day, weekdays, business hours, whatever started the run
+    new_day()
+    first = collect.run("status", st, now=NOW, readers={"status": lambda sw, c, s: {"ports": {}}})
+    again = collect.run("status", st, now=NOW + timedelta(hours=2), readers={"status": boom})
+    ok &= check("once a day: a second run the same day reads nothing and says why",
+                first["ok"] == 3 and again["switches"] == [] and again["note"] == "skipped: already ran today (once a day only)",
+                str(again))
+    for when, why in ((datetime(2026, 12, 12, 10, 0), "not a business day"),          # Saturday
+                      (datetime(2026, 12, 13, 10, 0), "not a business day"),          # Sunday
+                      (datetime(2026, 12, 9, 8, 59), "outside business hours"),
+                      (datetime(2026, 12, 9, 17, 0), "outside business hours"),
+                      (datetime(2026, 12, 9, 2, 0), "outside business hours")):
+        rec = collect.run("status", st, now=when, readers={"status": boom})
+        ok &= check(f"no run at {when:%a %H:%M}: {why}", rec["switches"] == [] and rec["note"].startswith("skipped: " + why)
+                    and "Monday to Friday, 09:00 to 17:00" in rec["note"], rec["note"])
+    rec = collect.run("status", st, now=datetime(2026, 12, 9, 16, 59), readers={"status": lambda sw, c, s: {"ports": {}}})
+    ok &= check("a run at 16:59 on a weekday goes ahead", rec["ok"] == 3 and not rec["note"], str(rec))
+    errored = root / "2026-12-10" / "runs.jsonl"
+    errored.parent.mkdir(parents=True, exist_ok=True)
+    errored.write_text(json.dumps({"collection": "status", "error": "crashed"}) + "\n" + json.dumps(
+        {"collection": "status", "note": "skipped: previous run still going"}) + "\n", encoding="utf-8")
+    ok &= check("a crashed or skipped run doesn't use up the day", not store_mod.ran_today(
+        root, "status", datetime(2026, 12, 10, 12, 0)))
+    s = st.settings()
+    s["hours"] = {"start": "08:00", "end": "16:00", "days": ["MON", "TUE", "WED", "THU", "FRI", "SAT"]}
+    st.save_settings(s)
+    ok &= check("business hours can be set in settings.json", st.settings()["hours"]["start"] == "08:00"
+                and store_mod.why_not_now(st.settings()["hours"], datetime(2026, 12, 12, 8, 30)) == "")
+    for bad in ({"start": "9am"}, {"start": "18:00", "end": "09:00"}, {"days": ["FUNDAY"]}, {"days": []}, "x"):
+        s["hours"] = bad
+        st.save_settings(s)
+        ok &= check(f"bad business hours fall back to the defaults: {bad}", st.settings()["hours"] == store_mod.HOURS)
+    del s["hours"]
+    st.save_settings(s)
 
     # the status reader itself, on made-up tables
     tables = {
@@ -617,6 +666,7 @@ def collections():
     s = st.settings()
     s["collections"]["macs"]["on"] = True
     st.save_settings(s)
+    new_day()
     rec = collect.run("macs", st, now=NOW, readers={"macs": lambda sw, c, s: {
         "name": sw["name"] or "learned-" + sw["address"][-1], "hostname": "", "macs": [{"mac": "aaaa.bbbb.cccc"}]}})
     mac_file = root / "2026-12-08" / "macs" / "0905" / "10.0.0.1.json"
@@ -677,7 +727,7 @@ def collections():
     save("cli_username", "netops"); save("cli_password", "sw-pass"); save("cli_secret", "en-secret")
     old_day = root / "2026-11-01" / "nightly"
     old_day.mkdir(parents=True)
-    night = datetime(2026, 12, 8, 2, 0)
+    night = datetime(2026, 12, 8, 11, 30)
     rec = collect.run("nightly", st, now=night)
     ok &= check("nightly: three switches read, the unreachable one failed",
                 rec["ok"] == 3 and rec["failed"] == 1 and rec["switches"][3]["status"] == "failed", str(rec))
@@ -696,7 +746,7 @@ def collections():
     ok &= check("nightly: meta.json in the agreed format",
                 set(meta) == {"address", "name", "type", "when", "uptime_seconds", "members"}
                 and meta["name"] == "DEMO-IDF-E3" and meta["type"] == "cisco_ios"
-                and meta["when"] == "2026-12-08T02:00:00"
+                and meta["when"] == "2026-12-08T11:30:00"
                 and isinstance(meta["uptime_seconds"], int) and meta["uptime_seconds"] > 365 * 86400
                 and meta["members"]["1"]["model"] == "C9300-48P", str(meta))
     rows = json.loads((sw_dir / "portdocs.json").read_text("utf-8"))
@@ -762,7 +812,7 @@ def daily_prune():
     collect.run("status", st, now=datetime(2026, 12, 8, 9, 5), readers=reader)
     ok &= check("pruning runs once a day: a later run the same day doesn't prune again",
                 (root / "2026-07-02" / "status").exists())
-    collect.run("status", st, now=datetime(2026, 12, 9, 0, 0), readers=reader)
+    collect.run("status", st, now=datetime(2026, 12, 9, 9, 0), readers=reader)
     ok &= check("the next day's first run prunes again", not (root / "2026-07-02" / "status").exists())
     ok &= check("the once-a-day marker lives in data/server, not in the logs",
                 any(p.name.startswith("pruned") for p in (data_dir / "server").iterdir())
@@ -771,7 +821,7 @@ def daily_prune():
     s["collections"]["status"]["on"] = False
     st.save_settings(s)
     (root / "2026-07-03" / "status").mkdir(parents=True)
-    collect.run("status", st, now=datetime(2026, 12, 10, 0, 0), readers=reader)
+    collect.run("status", st, now=datetime(2026, 12, 10, 9, 0), readers=reader)
     ok &= check("a turned-off collection doesn't run, so it doesn't prune", (root / "2026-07-03" / "status").exists())
 
 
@@ -808,15 +858,18 @@ def commands():
     app, py = r"C:\Program Files\Port Analyzer", r"C:\Program Files\Port Analyzer\venv\Scripts\python.exe"
     cfg = st.settings()
     defn = tasks.definition("status", cfg, app, py)
-    ok &= check("status task every 5 min", ["/SC", "MINUTE", "/MO", "5"] == defn[defn.index("/SC"):defn.index("/SC") + 4])
+    ok &= check("status task: once each business day at its time, never a weekend",
+                defn[defn.index("/SC"):defn.index("/SC") + 6] == ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:30"]
+                and "MINUTE" not in defn and "/RI" not in defn and "/MO" not in defn, str(defn))
     ok &= check("create is forced, named with the prefix, runs as the service account",
                 defn[:4] == ["/Create", "/F", "/TN", "Port Analyzer server - status"]
                 and defn[defn.index("/RU") + 1] == r"PCNAME\\svc-ports" and "/RP" not in defn)
     n = tasks.definition("nightly", cfg, app, py)
-    ok &= check("nightly at 02:00", "/ST" in n and n[n.index("/ST") + 1] == "02:00" and "DAILY" in n)
+    ok &= check("nightly (the daily snapshot) at 11:30 on business days", n[n.index("/ST") + 1] == "11:30"
+                and n[n.index("/D") + 1] == "MON,TUE,WED,THU,FRI" and "DAILY" not in n)
     w = tasks.definition("inactive", cfg, app, py)
-    ok &= check("inactive weekly on its day at its time", w[w.index("/SC"):w.index("/SC") + 4] == ["/SC", "WEEKLY", "/D", "SUN"]
-                and w[w.index("/ST") + 1] == "03:00")
+    ok &= check("inactive weekly on its day at its time", w[w.index("/SC"):w.index("/SC") + 4] == ["/SC", "WEEKLY", "/D", "MON"]
+                and w[w.index("/ST") + 1] == "14:00")
     tr = defn[defn.index("/TR") + 1]
     ok &= check("/TR runs ServerTask.bat <name>: one quoted path (it has spaces) plus the name",
                 tr == f'"{app}\\ServerTask.bat" status', tr)
@@ -848,13 +901,13 @@ def commands():
                 calls == [["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"]], str(calls))
     del calls[:]
     old = st.settings()
-    cfg["collections"]["status"]["every"] = 10
-    cfg["collections"]["nightly"]["at"] = "01:30"
+    cfg["collections"]["status"]["at"] = "09:45"
+    cfg["collections"]["nightly"]["at"] = "12:30"
     st.save_settings(cfg)
     tasks.sync(st, run=rec, old_settings=old)
-    ok &= check("interval change -> /RI, time change -> /ST, nothing else",
-                calls == [["/Change", "/TN", "Port Analyzer server - status", "/RI", "10"],
-                          ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "01:30"]], str(calls))
+    ok &= check("time changes -> /ST on just those tasks, nothing else",
+                calls == [["/Change", "/TN", "Port Analyzer server - status", "/ST", "09:45"],
+                          ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "12:30"]], str(calls))
     del calls[:]
     said = tasks.sync(st, run=rec)
     ok &= check("sync with no old settings applies every collection, /Change only, no password",
@@ -1139,19 +1192,26 @@ def pages():
     ok &= check("settings log says what changed, old and new", log[-1]["what"] == "macs.on"
                 and log[-1]["old"] is True and log[-1]["new"] is False, str(log))
     del task_calls[:]
-    r = c.post("/api/collections", json={"name": "status", "every": 10})
-    ok &= check("interval change -> /RI only", r.status_code == 200 and st.settings()["collections"]["status"]["every"] == 10
+    r = c.post("/api/collections", json={"name": "status", "at": "10:00"})
+    ok &= check("status time change -> /ST only", r.status_code == 200 and st.settings()["collections"]["status"]["at"] == "10:00"
                 and [a for a in task_calls if a[0] == "/Change"] == [["/Change", "/TN", "Port Analyzer server - status",
-                                                                      "/RI", "10"]], str(task_calls))
-    r = c.post("/api/collections", json={"name": "nightly", "at": "01:30"})
-    ok &= check("time change -> /ST", ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "01:30"] in task_calls
-                and st.settings()["collections"]["nightly"]["at"] == "01:30")
-    for bad in ({"name": "nope", "on": True}, {"name": "status", "every": 0}, {"name": "status", "every": "5; rm"},
+                                                                      "/ST", "10:00"]], str(task_calls))
+    r = c.post("/api/collections", json={"name": "nightly", "at": "13:30"})
+    ok &= check("time change -> /ST", ["/Change", "/TN", "Port Analyzer server - nightly", "/ST", "13:30"] in task_calls
+                and st.settings()["collections"]["nightly"]["at"] == "13:30")
+    for bad in ({"name": "nope", "on": True}, {"name": "status", "every": 5}, {"name": "status", "at": "5; rm"},
                 {"name": "nightly", "at": "25:00"}, {"name": "inactive", "day": "FUNDAY"}, {"name": "macs", "on": "yes"},
-                {"name": "status", "at": "02:00"}, [1, 2]):
+                {"name": "status", "at": "02:00"}, {"name": "status", "at": "08:59"}, {"name": "macs", "at": "17:00"},
+                {"name": "nightly", "at": "23:30"}, {"name": "inactive", "day": "SAT"}, {"name": "inactive", "day": "SUN"},
+                [1, 2]):
         ok &= check(f"bad collections change refused: {bad}", c.post("/api/collections", json=bad).status_code == 400)
-    ok &= check("refused changes saved nothing", st.settings()["collections"]["status"]["every"] == 10
-                and st.settings()["collections"]["inactive"]["day"] == "SUN")
+    ok &= check("refused changes saved nothing", st.settings()["collections"]["status"]["at"] == "10:00"
+                and st.settings()["collections"]["inactive"]["day"] == "MON")
+    r = c.post("/api/collections", json={"name": "status", "at": "17:30"})
+    ok &= check("a time outside business hours says why", "business hours" in (r.get_json() or {}).get("error", ""),
+                str(r.get_json()))
+    r = c.post("/api/collections", json={"name": "macs", "at": "16:59"})
+    ok &= check("16:59 is the last allowed start", r.status_code == 200, str(r.get_json()))
     ok &= check("the per-switch limit can't be changed from the page", c.post(
         "/api/collections", json={"name": "status", "limit": 5}).status_code == 400)
 
@@ -1175,7 +1235,7 @@ def pages():
                 r.status_code != 200 and body.get("ok") is False and "Access is denied" in body.get("error", "")
                 and "macs" in body.get("error", ""), str(body))
     del denied_calls[:]
-    r = denied_client.post("/api/collections", json={"name": "status", "on": True, "every": 15})
+    r = denied_client.post("/api/collections", json={"name": "status", "on": True, "at": "15:00"})
     ok &= check("a refused first step: settings put back, and nothing to undo",
                 st.settings() == before_settings and r.status_code != 200
                 and [a for a in denied_calls if a[0] == "/Change"] == [["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"]],
@@ -1186,9 +1246,9 @@ def pages():
         applied_then_denied.append(list(args))
         if args[0] == "/Query":
             return fake_run(args)
-        return (1, "ERROR: Access is denied.") if "/RI" in args else (0, "SUCCESS")
+        return (1, "ERROR: Access is denied.") if "/ST" in args else (0, "SUCCESS")
     half_client = web.create_app(st, run_tasks=half_run, user_fn=lambda req: "DOMAIN\\tester").test_client()
-    r = half_client.post("/api/collections", json={"name": "status", "on": True, "every": 15})
+    r = half_client.post("/api/collections", json={"name": "status", "on": True, "at": "15:00"})
     changes_made = [a for a in applied_then_denied if a[0] == "/Change"]
     ok &= check("when the first step went through and the second didn't, the first is undone",
                 st.settings() == before_settings and r.status_code != 200
@@ -1323,9 +1383,10 @@ def install_files():
                 and any("Register-ScheduledTask" in ln and "-Password $plainPassword" in ln for ln in secret_lines)
                 and "ProcessModel.Password = $plainPassword" in ps1
                 and not any(re.search(r"Invoke-Exe|Start-Process|&\s*\$", ln) for ln in secret_lines))
-    ok &= check("tasks: same names, overlaps start (the run lock records the skip), minute tasks repeat for ever, local clock times",
-                "-MultipleInstances Parallel" in ps1 and "IgnoreNew" not in ps1 and "-RepetitionInterval" in ps1
-                and "Repetition.Duration = ''" in ps1 and "StartBoundary" in ps1
+    ok &= check("tasks: same names, weekly on the listed weekdays only (no minute repeats), local clock times",
+                "-MultipleInstances Parallel" in ps1 and "IgnoreNew" not in ps1 and "-RepetitionInterval" not in ps1
+                and "MINUTE" not in ps1 and "-Weekly" in ps1 and "-split ','" in ps1 and "-DaysOfWeek $days" in ps1
+                and "StartBoundary" in ps1
                 and "-TaskName $task.Name" in ps1 and "-TaskPath '\\'" in ps1)
     at = ps1.find("function Grant-TaskAccess(")
     grant = ps1[at:ps1.find("\n}", at)] if at >= 0 else ""

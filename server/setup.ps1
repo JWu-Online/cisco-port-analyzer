@@ -194,24 +194,17 @@ function New-ServerTaskDefinition([string]$name, [string[]]$taskArgs) {
     if (-not $opt['RU']) { Stop-Setup "The settings have no run_as account, so '$name' can't be made." }
     if ($opt['TR'] -notmatch '^"([^"]+)"\s*(.*)$') { Stop-Setup "Unexpected command for '$name': $($opt['TR'])" }
     $action = New-ScheduledTaskAction -Execute $Matches[1] -Argument $Matches[2] -WorkingDirectory $App
-    switch ($opt['SC']) {
-        'MINUTE' {
-            $start = Get-Date
-            $trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes ([int]$opt['MO']))
-            $trigger.Repetition.Duration = ''               # empty: repeat for ever
-        }
-        'DAILY' {
-            $start = Get-Date $opt['ST']
-            $trigger = New-ScheduledTaskTrigger -Daily -At $start
-        }
-        'WEEKLY' {
-            $start = Get-Date $opt['ST']
-            $day = $WeekDays[$opt['D']]
-            if (-not $day) { Stop-Setup "Unexpected weekday for '$name': $($opt['D'])" }
-            $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $day -At $start
-        }
-        default { Stop-Setup "Unexpected schedule for '$name': $($opt['SC'])" }
+    # Every task is weekly: once on each business day (MON,TUE,WED,THU,FRI) or, for inactive, on its one day.
+    # The campus allows one run a day, weekdays, inside business hours; the server refuses any other run too.
+    if ($opt['SC'] -ne 'WEEKLY') { Stop-Setup "Unexpected schedule for '$name': $($opt['SC'])" }
+    $start = Get-Date $opt['ST']
+    $days = @()
+    foreach ($d in ($opt['D'] -split ',')) {
+        $day = $WeekDays[$d.Trim()]
+        if (-not $day) { Stop-Setup "Unexpected weekday for '$name': $d" }
+        $days += $day
     }
+    $trigger = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek $days -At $start
     # Local time with no zone (as schtasks does), so the task keeps its clock time across daylight saving.
     $trigger.StartBoundary = $start.ToString('yyyy-MM-ddTHH:mm:ss')
     # Parallel: a run that starts while the last one is still going exits at once and records "skipped: previous

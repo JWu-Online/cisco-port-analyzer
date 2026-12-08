@@ -28,8 +28,8 @@
     <section class="panel">
       <div class="panel-head">
         <h2>Status, last 7 days</h2>
-        <p>One box per hour from the status checks (every few minutes): did the switch answer, and did its port error
-           counters go up.</p>
+        <p>The status check runs once each business day. Its box shows the hour it ran: did the switch answer, and
+           did its port error counters go up since the check before.</p>
       </div>
       <div class="legend" aria-hidden="true">
         <span><span class="cell up"></span>answered</span>
@@ -56,8 +56,8 @@
 
     <section class="panel">
       <div class="panel-head">
-        <h2>Nightly snapshots</h2>
-        <p>Config, ports, neighbors and VLANs as they were that night. Compare any two.</p>
+        <h2>Daily snapshots</h2>
+        <p>Config, ports, neighbors and VLANs as they were that day. Compare any two.</p>
       </div>
       {% if snaps %}
       <div class="tbl-wrap">
@@ -76,16 +76,16 @@
           </tbody>
         </table>
       </div>
-      <p><a href="/compare/{{ sw.address|urlencode }}">Compare two other nights &rarr;</a></p>
+      <p><a href="/compare/{{ sw.address|urlencode }}">Compare two other days &rarr;</a></p>
       {% else %}
-      <p class="empty">No nightly snapshot of this switch yet.</p>
+      <p class="empty">No daily snapshot of this switch yet.</p>
       {% endif %}
     </section>
 
     <section class="panel">
       <div class="panel-head">
         <h2>Changes over time</h2>
-        <p>What the nightly comparison found for this switch, newest first.</p>
+        <p>What the daily snapshot comparison found for this switch, newest first.</p>
       </div>
       {% if history %}
       <div class="history">

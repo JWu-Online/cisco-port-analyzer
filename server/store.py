@@ -22,12 +22,17 @@ COLLECTIONS = ("status", "macs", "nightly", "inactive")
 # "limit": seconds one switch may take in that collection before it's recorded as "timed out" (set it in
 # settings.json, collections.<name>.limit). A nightly login runs the whole Stack topology read plus the full
 # running-config, so a big stack over telnet needs minutes; macs walks the core's whole ARP table.
+# The campus rule: each collection runs at most once a day, on weekdays, inside business hours (HOURS). So every
+# collection has a start time ("at"), spread out so two never log in to the switches at once; inactive also has
+# its weekday. collect.run refuses a run outside the hours or a second run the same day, whatever started it.
 DEFAULTS = {
-    "status": {"on": False, "every": 5, "limit": 120},
-    "macs": {"on": False, "every": 60, "limit": 600},
-    "nightly": {"on": False, "at": "02:00", "limit": 900},
-    "inactive": {"on": False, "at": "03:00", "day": "SUN", "months": 6, "limit": 900},
+    "status": {"on": False, "at": "09:30", "limit": 120},
+    "macs": {"on": False, "at": "10:30", "limit": 600},
+    "nightly": {"on": False, "at": "11:30", "limit": 900},
+    "inactive": {"on": False, "at": "14:00", "day": "MON", "months": 6, "limit": 900},
 }
+HOURS = {"start": "09:00", "end": "17:00", "days": ["MON", "TUE", "WED", "THU", "FRI"]}
+WEEKDAY_NAMES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")      # datetime.weekday() order
 SWITCH_FIELDS = ["address", "type", "protocol", "building", "location", "name"]   # same as app.SWITCH_FIELDS
 DEFAULT_LOG_ROOT = r"D:\PortAnalyzerLogs"
 DEFAULT_SETTINGS = {
@@ -37,6 +42,7 @@ DEFAULT_SETTINGS = {
     "snmp_timeout": 30,
     "run_as": "",                       # Windows account the scheduled tasks run as (setup.ps1 sets it)
     "snmp": {"version": "2c", "username": "", "auth_protocol": "SHA", "priv_protocol": "AES"},
+    "hours": HOURS,
 }
 KEEP_DAYS = 90
 REMOVED = "<removed>"
@@ -77,6 +83,7 @@ class Store:
             if key in saved:
                 out[key] = saved[key]
         out["snmp"].update({k: v for k, v in (saved.get("snmp") or {}).items() if k in out["snmp"]})
+        out["hours"] = _clean_hours(saved.get("hours"))
         out["collections"] = {name: {**DEFAULTS[name], **{k: v for k, v in
                                                           ((saved.get("collections") or {}).get(name) or {}).items()
                                                           if k in DEFAULTS[name]}}
@@ -125,6 +132,72 @@ class Store:
 # ---------------------------------------------------------------------------
 # Folders and the logs
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Business hours: when a collection may run
+# ---------------------------------------------------------------------------
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _clean_hours(saved):
+    """The business hours from settings.json, or the defaults for anything missing or malformed."""
+    out = {"start": HOURS["start"], "end": HOURS["end"], "days": list(HOURS["days"])}
+    if isinstance(saved, dict):
+        for key in ("start", "end"):
+            if isinstance(saved.get(key), str) and _HHMM.match(saved[key]):
+                out[key] = saved[key]
+        days = saved.get("days")
+        if isinstance(days, list) and days and all(d in WEEKDAY_NAMES for d in days):
+            out["days"] = [d for d in WEEKDAY_NAMES if d in days]
+    if out["start"] >= out["end"]:
+        out["start"], out["end"] = HOURS["start"], HOURS["end"]
+    return out
+
+
+def start_allowed(hours, at):
+    """May a collection be scheduled to start at "HH:MM"? Inside the hours: start <= at < end."""
+    return bool(isinstance(at, str) and _HHMM.match(at)) and hours["start"] <= at < hours["end"]
+
+
+def hours_text(hours):
+    days = hours["days"]
+    if days == ["MON", "TUE", "WED", "THU", "FRI"]:
+        span = "Monday to Friday"
+    else:
+        span = ", ".join(days)
+    return f"{span}, {hours['start']} to {hours['end']}"
+
+
+def why_not_now(hours, now):
+    """"" if a run may happen at `now`, else the reason in words."""
+    if WEEKDAY_NAMES[now.weekday()] not in hours["days"]:
+        return f"not a business day (runs only {hours_text(hours)})"
+    hhmm = now.strftime("%H:%M")
+    if not hours["start"] <= hhmm < hours["end"]:
+        return f"outside business hours (runs only {hours_text(hours)})"
+    return ""
+
+
+def ran_today(root, collection, now):
+    """Did this collection already do a real run today (not one skipped or turned off)?"""
+    path = day_dir(root, now) / "runs.jsonl"
+    if not path.exists():
+        return False
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        if f'"{collection}"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("collection") == collection and not rec.get("note") and "error" not in rec:
+            return True
+    return False
+
+
 def day_dir(root, when):
     return Path(root) / when.strftime("%Y-%m-%d")
 

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ day }}{% endblock %}
 {% block heading %}{{ day }}{% endblock %}
-{% block subtitle %}What changed since the night before, and every run that day.{% endblock %}
+{% block subtitle %}What changed since the snapshot before, and every run that day.{% endblock %}
 {% block style %}
     .why { margin: 4px 0 0; padding-left: 18px; font-size: 0.84rem; color: var(--ink-2); }
 {% endblock %}
@@ -17,7 +17,7 @@
       {% if changes_md %}
       <pre class="text">{{ changes_md }}</pre>
       {% else %}
-      <p class="empty">No nightly comparison this day.</p>
+      <p class="empty">No snapshot comparison this day.</p>
       {% endif %}
     </section>
 

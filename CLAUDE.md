@@ -109,7 +109,7 @@ piece (the collecting and keeping, with no rules, alerts or syslog yet).
 ## Server collector (built; the first piece of the network monitor)
 
 Runs on the department's Windows Server VM: scheduled SNMP and CLI collections into dated folders, what changed each
-night, and web pages (IIS) to read it. The PC app is unchanged. The user guide is README's "Server (background
+day, and web pages (IIS) to read it. The PC app is unchanged. The user guide is README's "Server (background
 documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collector-design.md`.
 
 - **Where:** `server/` (`store.py` settings, switch list, folders, run lock, secret masking, pruning; `collect.py`;
@@ -122,6 +122,10 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
     No file, log, page or URL ever has one. The pages never take a password; logins are typed on the VM through
     `set-logins`.
   - SNMP is read-only (GETBULK). CLI sessions run `show` commands only.
+  - **Campus rule: each collection runs at most once a day, on weekdays, inside business hours** (settings `hours`,
+    default MON-FRI 09:00-17:00). Tasks are weekly triggers on those days at each collection's `at`; the page refuses
+    other times and weekend days; `collect.run` itself skips a run outside the hours or a second real run that day
+    (`store.why_not_now`, `store.ran_today`). Never add an interval or a night-time default.
   - Every settings change goes through `store.log_setting_change` into `settings-log.jsonl` with the signed-in name.
   - A run never overlaps itself (a lock per collection); an overlap is recorded as a skip in `runs.jsonl`. The tasks
     use `-MultipleInstances Parallel` so the overlapping run starts and records that skip. A lock from before the

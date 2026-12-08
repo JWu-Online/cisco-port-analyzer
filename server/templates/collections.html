@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Collections{% endblock %}
-{% block subtitle %}What the server collects, how often, and what it costs.{% endblock %}
+{% block subtitle %}What the server collects, when (once a day, weekdays, business hours), and what it costs.{% endblock %}
 {% block style %}
     .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
     .col { border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 12px;
@@ -23,9 +23,11 @@
     <section class="panel">
       <div class="panel-head">
         <h2>Collections</h2>
-        <p>Turn a collection on or off, or change how often it runs. Each change is saved with your name in
-           <span class="mono">settings-log.jsonl</span>, and its scheduled task is changed to match.
-           If runs often take longer than the interval, they get skipped: make the interval longer.</p>
+        <p>Turn a collection on or off, or change its start time. Each collection runs at most once a day, only on
+           business days, and only inside business hours: <strong>{{ hours_words }}</strong>. Start times outside
+           those hours are refused, and a run started any other way (by hand, or a second time the same day) is
+           skipped and noted. Each change is saved with your name in <span class="mono">settings-log.jsonl</span>,
+           and its scheduled task is changed to match. Give each collection its own time so they don't overlap.</p>
       </div>
       <div class="cols">
         {% for r in rows %}
@@ -36,17 +38,12 @@
           <p class="info">{{ r.info }}</p>
           <div class="controls">
             <label class="check"><input type="checkbox" data-key="on" {% if r.settings.on %}checked{% endif %}> On</label>
-            {% if r.name in ("status", "macs") %}
-            <label class="field compact"><span>Every (minutes)</span>
-              <input type="number" min="1" max="1439" step="1" data-key="every" value="{{ r.settings.every }}"></label>
-            {% else %}
             {% if r.name == "inactive" %}
             <label class="field compact"><span>Day</span>
               <select data-key="day">{% for w in weekdays %}<option value="{{ w }}" {% if w == r.settings.day %}selected{% endif %}>{{ w }}</option>{% endfor %}</select></label>
             {% endif %}
             <label class="field compact"><span>At</span>
-              <input type="time" data-key="at" value="{{ r.settings.at }}"></label>
-            {% endif %}
+              <input type="time" data-key="at" min="{{ hours.start }}" max="{{ hours.end }}" value="{{ r.settings.at }}"></label>
             <button class="btn primary small" type="button" data-save>Save</button>
           </div>
           <p class="said" data-said aria-live="polite"></p>
@@ -98,7 +95,6 @@
         for (var j = 0; j < inputs.length; j++) {
           var el = inputs[j], key = el.getAttribute("data-key");
           if (key === "on") { body.on = el.checked; }
-          else if (key === "every") { body.every = parseInt(el.value, 10); }
           else { body[key] = el.value; }
         }
         said.className = "said";

@@ -41,12 +41,9 @@ def command_line(collection, app_dir):
 def definition(collection, settings, app_dir, python=None):
     """The `schtasks /Create /F` arguments for one collection (setup.ps1 adds /RP)."""
     c = settings["collections"][collection]
-    if collection in ("status", "macs"):
-        when = ["/SC", "MINUTE", "/MO", str(c["every"])]
-    elif collection == "nightly":
-        when = ["/SC", "DAILY", "/ST", c["at"]]
-    else:
-        when = ["/SC", "WEEKLY", "/D", c["day"], "/ST", c["at"]]
+    # Once a day on the business days only (inactive: once a week, on its day), at its start time.
+    days = c["day"] if collection == "inactive" else ",".join(settings["hours"]["days"])
+    when = ["/SC", "WEEKLY", "/D", days, "/ST", c["at"]]
     args = ["/Create", "/F", "/TN", task_name(collection), *when, "/TR", command_line(collection, app_dir)]
     if settings.get("run_as"):
         args += ["/RU", settings["run_as"]]
@@ -79,8 +76,7 @@ def _missing(text):
 
 
 def _differs(name, old, new):
-    keys = ("on", "every") if name in ("status", "macs") else ("on", "at")
-    return any(old.get(k) != new.get(k) for k in keys)
+    return any(old.get(k) != new.get(k) for k in ("on", "at"))
 
 
 def sync_report(store, run=_schtasks, old_settings=None):
@@ -98,10 +94,7 @@ def sync_report(store, run=_schtasks, old_settings=None):
         steps = []
         if old is None or old.get("on") != c["on"]:
             steps.append(["/Change", "/TN", tn, "/ENABLE" if c["on"] else "/DISABLE"])
-        if name in ("status", "macs"):
-            if old is None or old.get("every") != c["every"]:
-                steps.append(["/Change", "/TN", tn, "/RI", str(c["every"])])
-        elif old is None or old.get("at") != c["at"]:
+        if old is None or old.get("at") != c["at"]:
             steps.append(["/Change", "/TN", tn, "/ST", c["at"]])
         entry = {"collection": name, "ok": True, "applied": 0, "text": ""}
         for args in steps:
@@ -116,7 +109,7 @@ def sync_report(store, run=_schtasks, old_settings=None):
                 break
             entry["applied"] += 1
         else:
-            when = f"every {c['every']} min" if name in ("status", "macs") else f"at {c['at']}"
+            when = f"at {c['at']}" + (f" on {c['day']}" if name == "inactive" else " on business days")
             entry["text"] = f"{name}: {'on' if c['on'] else 'off'}, {when}"
         report.append(entry)
     return report
