@@ -1331,8 +1331,8 @@ def install_files():
     grant = ps1[at:ps1.find("\n}", at)] if at >= 0 else ""
     ok &= check("setup gives the service account full access to each task (so the website can /Change it)",
                 grant != "" and "Schedule.Service" in grant and "GetFolder('\\')" in grant and "GetTask(" in grant
-                and "GetSecurityDescriptor(0xF)" in grant and "(A;;FA;;;" in grant
-                and "SetSecurityDescriptor(" in grant and "NTAccount" in grant and "Translate(" in grant
+                and "GetSecurityDescriptor(4)" in grant and "0xF" not in grant and "(A;;FA;;;" in grant
+                and "SetSecurityDescriptor($sd, 0)" in grant and "NTAccount" in grant and "Translate(" in grant
                 and "SecurityIdentifier" in grant
                 and re.search(r"Register-ScheduledTask[^\n]*\n(?:.*\n){0,6}?.*Grant-TaskAccess", ps1) is not None)
     ok &= check("setup makes the log folder absolute and stops if its drive doesn't exist",

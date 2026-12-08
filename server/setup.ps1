@@ -233,12 +233,11 @@ function Grant-TaskAccess([string]$taskName, [string]$account) {
         $service = New-Object -ComObject Schedule.Service
         $service.Connect()
         $task = $service.GetFolder('\').GetTask($taskName)
-        $sd = $task.GetSecurityDescriptor(0xF)
+        # DACL only (4): reading the SACL needs SeSecurityPrivilege, which an elevated PowerShell doesn't turn on.
+        $sd = $task.GetSecurityDescriptor(4)
         if ($sd.Contains($ace)) { return }
-        # The new entry goes at the end of the DACL (D:...), before the SACL (S:...) if there is one.
-        $saclAt = $sd.IndexOf('S:')
-        if ($saclAt -ge 0) { $sd = $sd.Insert($saclAt, $ace) } else { $sd = $sd + $ace }
-        $task.SetSecurityDescriptor($sd, 0)
+        $sd = $sd + $ace                                    # the new entry goes at the end of the DACL
+        $task.SetSecurityDescriptor($sd, 0)                 # 0: not TASK_DONT_ADD_PRINCIPAL_ACE (0x10)
     } catch {
         Write-Warn "Couldn't let $account change '$taskName': $($_.Exception.Message)"
         Write-Warn 'The Collections page will say Task Scheduler refused when it turns that collection on or off.'
