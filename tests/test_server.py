@@ -3,13 +3,17 @@ Server collector: storage, logins, changes, collections, commands and pages.
 
     python tests/test_server.py
 
-No switch is asked anything, and everything is written to temp folders.
+No real switch is asked anything (the nightly run talks to pretend switches from tests/mock_switch.py), and
+everything is written to temp folders.
 """
 
 import json
+import logging
 import os
+import socket
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -333,10 +337,224 @@ def changes():
                 and json.loads((nd / "changes.json").read_text(encoding="utf-8")) == [])
 
 
+def _status_walk(tables):
+    """A made-up SNMP walk for the status reader: {oid: [(index, value)]}."""
+    return lambda oid, vlan=None: tables.get(oid, [])
+
+
+def _closed_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def collections():
+    global ok
+    print("collections")
+    from server import collect
+    keyring.set_keyring(FakeKeyring())
+    data_dir = Path(tempfile.mkdtemp(prefix="pa-server-data-"))
+    root = Path(tempfile.mkdtemp(prefix="pa-server-logs-"))
+    st = Store(data_dir)
+    s = st.settings()
+    s["log_root"] = str(root)
+    for name in COLLECTIONS:
+        s["collections"][name]["on"] = True
+    st.save_settings(s)
+    st.save_switches([{"address": a, "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "",
+                       "name": n} for a, n in (("10.0.0.1", "sw1"), ("10.0.0.2", ""), ("10.0.0.3", "sw3"))])
+    NOW = datetime(2026, 12, 8, 9, 5)
+
+    # status ----------------------------------------------------------------
+    fake = {"status": lambda sw, creds, s: {"uptime": 100, "ports": {"Gi1/0/1": {"oper": "up"}}}}
+    rec = collect.run("status", st, now=NOW, readers=fake)
+    lines = (root / "2026-12-08/status/status.jsonl").read_text("utf-8").splitlines()
+    ok &= check("status: one line per switch", len(lines) == len(st.switches()), str(lines))
+    first = json.loads(lines[0])
+    ok &= check("status line holds time, address, name, uptime, cpu and ports",
+                set(first) == {"time", "address", "name", "uptime", "cpu", "ports"} and first["address"] == "10.0.0.1"
+                and first["name"] == "sw1" and first["uptime"] == 100 and first["ports"]["Gi1/0/1"]["oper"] == "up",
+                str(first))
+    ok &= check("status: the run is recorded", rec["ok"] == 3 and rec["collection"] == "status" and json.loads(
+        (root / "2026-12-08/runs.jsonl").read_text("utf-8").splitlines()[-1]) == rec)
+
+    slow = {"status": lambda sw, c, s: time.sleep(5) if sw["address"] == "10.0.0.2" else {"ports": {}}}
+    st.save_settings({**st.settings(), "snmp_timeout": 1})
+    started = time.monotonic()
+    rec = collect.run("status", st, now=NOW, readers=slow)
+    ok &= check("slow switch: the others finish, it's recorded as timed out",
+                rec["ok"] == len(st.switches()) - 1 and any("timed out" in s["why"] for s in rec["switches"]), str(rec))
+    ok &= check("slow switch: the run doesn't wait for it", time.monotonic() - started < 4)
+    ok &= check("timed out says after how long",
+                [s["why"] for s in rec["switches"] if s["address"] == "10.0.0.2"] == ["timed out after 1 s"])
+
+    def broken(sw, c, s):
+        if sw["address"] == "10.0.0.3":
+            raise RuntimeError("bad answer\nsecond line")
+        return {"ports": {}}
+    rec = collect.run("status", st, now=NOW, readers={"status": broken})
+    ok &= check("a reader that raises fails only that switch, with a short why",
+                rec["ok"] == 2 and rec["failed"] == 1 and rec["switches"][2]["why"] == "bad answer", str(rec))
+
+    def boom(*a):
+        raise AssertionError("a switch was read")
+    s = st.settings()
+    s["collections"]["macs"]["on"] = False
+    st.save_settings(s)
+    off = collect.run("macs", st, now=NOW, readers={"macs": boom})
+    ok &= check("turned off: no switch is read", off["note"] == "turned off" and off["switches"] == [])
+    with run_lock(data_dir, "status") as got:
+        rec = collect.run("status", st, now=NOW, readers={"status": boom})
+    ok &= check("overlap: second run skips", got and rec.get("skipped_overlap") is True
+                and rec["note"] == "skipped: previous run still going" and rec["switches"] == [])
+
+    # the status reader itself, on made-up tables
+    tables = {
+        collect.SYS_UPTIME: [((0,), 123456)],
+        collect.IF_NAME: [((1,), b"Gi1/0/1"), ((2,), b"Gi1/0/2")],
+        collect.IF_ADMIN: [((1,), 1), ((2,), 2)], collect.IF_OPER: [((1,), 1), ((2,), 2)],
+        collect.IF_SPEED: [((1,), 1000), ((2,), 0)], collect.IF_IN_ERR: [((1,), 5)], collect.IF_OUT_ERR: [((1,), 6)],
+        collect.IF_IN_DISC: [((1,), 7)], collect.IF_OUT_DISC: [((1,), 8)], collect.CISCO_CPU_5MIN: [((1,), 12)],
+    }
+    r = collect.read_status(_status_walk(tables))
+    ok &= check("status reader: uptime in seconds, CPU, each port's state and counters",
+                r["uptime"] == 1234 and r["cpu"] == 12 and r["ports"]["Gi1/0/1"] == {
+                    "admin": "up", "oper": "up", "speed": 1000, "in_err": 5, "out_err": 6, "in_disc": 7,
+                    "out_disc": 8} and r["ports"]["Gi1/0/2"]["admin"] == "down", str(r))
+    ok &= check("status reader: no CPU table gives None", collect.read_status(_status_walk(
+        {k: v for k, v in tables.items() if k != collect.CISCO_CPU_5MIN}))["cpu"] is None)
+
+    # macs and inactive (readers injected) ----------------------------------
+    s = st.settings()
+    s["collections"]["macs"]["on"] = True
+    st.save_settings(s)
+    rec = collect.run("macs", st, now=NOW, readers={"macs": lambda sw, c, s: {
+        "name": sw["name"] or "learned-" + sw["address"][-1], "hostname": "", "macs": [{"mac": "aaaa.bbbb.cccc"}]}})
+    mac_file = root / "2026-12-08" / "macs" / "0905" / "10.0.0.1.json"
+    ok &= check("macs: one file per switch under the hour and minute",
+                rec["ok"] == 3 and mac_file.exists()
+                and json.loads(mac_file.read_text("utf-8"))["macs"] == [{"mac": "aaaa.bbbb.cccc"}])
+    seen = {}
+    rec = collect.run("inactive", st, now=NOW, readers={"inactive": lambda sw, lg, s: seen.setdefault(
+        "months", s["collections"]["inactive"]["months"]) and {"hostname": "", "ports": [{"port": "Gi1/0/1"}]}})
+    inactive_file = root / "2026-12-08" / "inactive" / "10.0.0.2.json"
+    ok &= check("inactive: one file per switch, months from the settings",
+                rec["ok"] == 3 and inactive_file.exists() and seen["months"] == 6)
+
+    # nightly, end to end against pretend switches --------------------------
+    import topology as T
+    from mock_switch import MockCLI, SSHSwitch, TelnetSwitch
+    from topology_demo import demo_outputs, dell_demo_outputs
+    from test_network import IOS_CDP, NXOS_CDP
+    logging.getLogger("paramiko").setLevel(logging.CRITICAL)    # the pretend SSH server's hang-up isn't news
+    demo, cmds = demo_outputs(), {}
+    for key, cmd in T.COMMANDS.items():
+        if isinstance(cmd, tuple):
+            cmds[cmd[-1]] = ("Building configuration...\n!\nhostname DEMO-IDF-E3\n"
+                             "username netops privilege 15 secret 9 $9$FAKE-SECRET-HASH\n!\n" + demo[key] +
+                             "\nsnmp-server community FAKE-COMMUNITY RO\nend\n")
+        elif key in demo:
+            cmds[cmd] = demo[key]
+    cmds["show cdp neighbors detail"] = IOS_CDP
+    cisco = TelnetSwitch(MockCLI("DEMO-IDF-E3", cmds, start_enabled=False, enable_secret="en-secret"),
+                         "netops", "sw-pass")
+    ddemo, dcmds = dell_demo_outputs(), {}
+    for key, cmd in T.DELL_COMMANDS.items():
+        dcmds[cmd[0] if isinstance(cmd, tuple) else cmd] = ddemo[key]
+    dell = TelnetSwitch(MockCLI("DEMO-B2-DELL", dcmds, start_enabled=False, enable_secret="en-secret"),
+                        "netops", "sw-pass", user_prompt="User Name:")
+    nexus = SSHSwitch(MockCLI("CORE-1", {
+        "show running-config": "!Command: show running-config\nhostname CORE-1\n"
+                               "username admin password 5 $5$NX-FAKE-SECRET role network-admin\n"
+                               "interface Ethernet1/1\n  description to CORE-2\n",
+        "show version": "Cisco Nexus Operating System (NX-OS) Software\nKernel uptime is 120 day(s), 3 hour(s), "
+                        "4 minute(s), 5 second(s)\n",
+        "show vlan brief": "VLAN Name                             Status    Ports\n"
+                           "---- -------------------------------- --------- -------------------------------\n"
+                           "1    default                          active    Eth1/2\n"
+                           "20   STAFF-DATA                       active    Eth1/3\n",
+        "show cdp neighbors detail": NXOS_CDP}), "netops", "sw-pass")
+    switches = [
+        {"address": f"127.0.0.1:{cisco.port}", "type": "cisco_ios", "protocol": "telnet", "building": "E",
+         "location": "", "name": ""},
+        {"address": f"127.0.0.1:{dell.port}", "type": "dell_powerconnect", "protocol": "telnet", "building": "B",
+         "location": "", "name": "keep-me"},
+        {"address": f"127.0.0.1:{nexus.port}", "type": "cisco_nxos", "protocol": "ssh", "building": "M",
+         "location": "", "name": ""},
+        {"address": f"127.0.0.1:{_closed_port()}", "type": "cisco_ios", "protocol": "telnet", "building": "",
+         "location": "", "name": "dead"},
+    ]
+    st.save_switches(switches)
+    save("cli_username", "netops"); save("cli_password", "sw-pass"); save("cli_secret", "en-secret")
+    old_day = root / "2026-11-01" / "nightly"
+    old_day.mkdir(parents=True)
+    (root / "2026-07-01" / "status").mkdir(parents=True)                    # older than 90 days: pruned
+    night = datetime(2026, 12, 8, 2, 0)
+    rec = collect.run("nightly", st, now=night)
+    ok &= check("nightly: three switches read, the unreachable one failed",
+                rec["ok"] == 3 and rec["failed"] == 1 and rec["switches"][3]["status"] == "failed", str(rec))
+    sw_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[0]["address"])
+    config_txt = (sw_dir / "config.txt").read_text("utf-8")
+    ok &= check("nightly: config saved with secrets removed", "FAKE-SECRET-HASH" not in config_txt
+                and "<removed>" in config_txt and "FAKE-COMMUNITY" not in config_txt
+                and "hostname DEMO-IDF-E3" in config_txt)
+    ok &= check("nightly: topology, vlans, portdocs, neighbors, meta written", all((sw_dir / f).exists() for f in
+                ("topology.json", "vlans.json", "portdocs.json", "neighbors.json", "meta.json", "config.txt",
+                 "version.txt")))
+    ok &= check("nightly: no secret in any saved file", not any(
+        "FAKE-SECRET-HASH" in p.read_text("utf-8") or "FAKE-COMMUNITY" in p.read_text("utf-8")
+        for p in sw_dir.iterdir()))
+    meta = json.loads((sw_dir / "meta.json").read_text("utf-8"))
+    ok &= check("nightly: meta.json in the agreed format",
+                set(meta) == {"address", "name", "type", "when", "uptime_seconds", "members"}
+                and meta["name"] == "DEMO-IDF-E3" and meta["type"] == "cisco_ios"
+                and meta["when"] == "2026-12-08T02:00:00"
+                and isinstance(meta["uptime_seconds"], int) and meta["uptime_seconds"] > 365 * 86400
+                and meta["members"]["1"]["model"] == "C9300-48P", str(meta))
+    rows = json.loads((sw_dir / "portdocs.json").read_text("utf-8"))
+    ok &= check("nightly: port docs rows keyed by interface",
+                rows and all("interface" in r and "vlan" in r and "status" in r for r in rows)
+                and not any(k.startswith("_") for r in rows for k in r))
+    nbs = json.loads((sw_dir / "neighbors.json").read_text("utf-8"))
+    ok &= check("nightly: neighbors from CDP", {n["name"] for n in nbs} >= {"C4-DIST-1", "SEP001122334455"}, str(nbs))
+    ok &= check("nightly: VLAN names", json.loads((sw_dir / "vlans.json").read_text("utf-8")).get("20") is not None)
+    dell_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[1]["address"])
+    dmeta = json.loads((dell_dir / "meta.json").read_text("utf-8"))
+    ok &= check("nightly: Dell snapshot with its uptime and members",
+                (dell_dir / "portdocs.json").exists()
+                and dmeta["uptime_seconds"] == 412 * 86400 + 3 * 3600 + 24 * 60 + 11
+                and set(dmeta["members"]) == {"1", "2"} and "show version" in dell.cli.commands
+                and "show running-config" in dell.cli.commands, str(dmeta))
+    nx_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[2]["address"])
+    nmeta = json.loads((nx_dir / "meta.json").read_text("utf-8"))
+    ok &= check("nightly: Nexus gets config, version, VLANs, neighbors and meta (no stack files)",
+                "NX-FAKE-SECRET" not in (nx_dir / "config.txt").read_text("utf-8")
+                and json.loads((nx_dir / "vlans.json").read_text("utf-8")) == {"1": "default", "20": "STAFF-DATA"}
+                and [n["name"] for n in json.loads((nx_dir / "neighbors.json").read_text("utf-8"))] == ["CORE-2"]
+                and not (nx_dir / "topology.json").exists() and not (nx_dir / "portdocs.json").exists()
+                and nmeta["name"] == "CORE-1" and nmeta["uptime_seconds"] == 120 * 86400 + 3 * 3600 + 4 * 60 + 5,
+                str(nmeta))
+    ok &= check("nightly: nothing saved for the unreachable switch",
+                not (root / "2026-12-08" / "nightly" / switch_dir_name(switches[3]["address"])).exists())
+    md = (root / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
+    ok &= check("nightly: changes.md written, the unreachable switch named with tonight's date",
+                "unreachable since 2026-12-08" in md and "## dead" in md and "First snapshot" in md, md)
+    ok &= check("nightly: old status/macs pruned", not (root / "2026-07-01" / "status").exists())
+    names = {r["address"]: r["name"] for r in st.switches()}
+    ok &= check("nightly: names learned fill only empty names",
+                names[switches[0]["address"]] == "DEMO-IDF-E3" and names[switches[1]["address"]] == "keep-me"
+                and names[switches[2]["address"]] == "CORE-1" and names[switches[3]["address"]] == "dead", str(names))
+    for server in (cisco, dell, nexus):
+        server.stop()
+
+
 def main():
     storage()
     logins()
     changes()
+    collections()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 
