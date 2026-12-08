@@ -21,6 +21,12 @@ os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-server-test-")
 from server.store import (Store, COLLECTIONS, SWITCH_FIELDS, append_jsonl, day_dir, log_setting_change,  # noqa: E402
                           mask_secrets, prune, record_run, run_lock, switch_dir_name)
 
+import keyring  # noqa: E402
+import keyring.backend  # noqa: E402
+import keyring.errors  # noqa: E402
+from server.logins import (NAMES, cli_login, forget_all, prompt_and_save, save, saved,  # noqa: E402
+                           snmp_creds)
+
 ok = True
 
 
@@ -174,8 +180,71 @@ def storage():
                 all((recent / s).exists() for s in ("status", "macs", "nightly", "inactive")))
 
 
+class FakeKeyring(keyring.backend.KeyringBackend):
+    """In-memory backend: nothing touches the real Credential Manager."""
+    priority = 1
+
+    def __init__(self):
+        self.items = {}
+
+    def get_password(self, service, username):
+        return self.items.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.items[(service, username)] = password
+
+    def delete_password(self, service, username):
+        if (service, username) not in self.items:
+            raise keyring.errors.PasswordDeleteError("not saved")
+        del self.items[(service, username)]
+
+
+def logins():
+    global ok
+    print("logins")
+    fake = FakeKeyring()
+    keyring.set_keyring(fake)
+    st = Store(Path(tempfile.mkdtemp(prefix="pa-server-data-")))
+    ok &= check("nothing saved at first", not any(saved().values()) and set(saved()) == set(NAMES))
+    save("cli_username", "netops"); save("cli_password", "pw")
+    ok &= check("saved says which, never the values", saved()["cli_password"] is True
+                and "pw" not in json.dumps(saved()))
+    ok &= check("stored under the server's own service name", ("Port Analyzer server", "cli_password") in fake.items)
+    ok &= check("blank enable secret = the password", cli_login().secret in ("", "pw"))
+    save("cli_secret", "en")
+    lg = cli_login()
+    ok &= check("CLI login read back", (lg.username, lg.password, lg.secret) == ("netops", "pw", "en"))
+    ok &= check("SNMP creds in tracker's shape", set(snmp_creds(st.settings()["snmp"])) ==
+                {"version", "username", "auth_protocol", "priv_protocol", "community", "auth_password", "priv_password"})
+    save("snmp_community", "public")
+    save("snmp_auth_password", "authpw")
+    c = snmp_creds(st.settings()["snmp"])
+    ok &= check("v2c needs only the community", c["community"] == "public" and c["auth_password"] == ""
+                and c["priv_password"] == "")
+    v3 = dict(st.settings()["snmp"], version="3", username="mon", auth_protocol="SHA", priv_protocol="none")
+    c = snmp_creds(v3)
+    ok &= check("v3 reads the auth password, skips the unneeded ones",
+                c["auth_password"] == "authpw" and c["priv_password"] == "" and c["community"] == "")
+
+    typed, hidden, shown = iter(["newuser"]), iter(["", "newen", "", "", ""]), []
+    changed = prompt_and_save(input_fn=lambda p: shown.append(p) or next(typed),
+                              getpass_fn=lambda p: next(hidden))
+    ok &= check("prompt: Enter keeps the saved one, returns what changed", changed == ["cli_username", "cli_secret"],
+                str(changed))
+    ok &= check("prompt saved the new values", fake.items[("Port Analyzer server", "cli_username")] == "newuser"
+                and fake.items[("Port Analyzer server", "cli_secret")] == "newen"
+                and fake.items[("Port Analyzer server", "cli_password")] == "pw")
+    ok &= check("prompt never prints a secret", not any("pw" in p or "newen" in p for p in shown))
+
+    forget_all()
+    ok &= check("forget_all clears everything", not any(saved().values()))
+    forget_all()
+    ok &= check("forget_all with nothing saved is fine", True)
+
+
 def main():
     storage()
+    logins()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 
