@@ -26,6 +26,7 @@ import keyring.backend  # noqa: E402
 import keyring.errors  # noqa: E402
 from server.logins import (NAMES, cli_login, forget_all, prompt_and_save, save, saved,  # noqa: E402
                            snmp_creds)
+from server.changes import diff_switch, failed_since, previous_snapshot, write_changes  # noqa: E402
 
 ok = True
 
@@ -242,9 +243,100 @@ def logins():
     ok &= check("forget_all with nothing saved is fine", True)
 
 
+def _snap(root, day, address, name, config, rows, uptime, members=None, neighbors=()):
+    """Build one nightly snapshot folder by hand, in the agreed format (meta.json last)."""
+    d = day_dir(root, datetime.strptime(day, "%Y-%m-%d")) / "nightly" / switch_dir_name(address)
+    d.mkdir(parents=True)
+    (d / "config.txt").write_text(config, encoding="utf-8")
+    (d / "portdocs.json").write_text(json.dumps(rows), encoding="utf-8")
+    (d / "neighbors.json").write_text(json.dumps(list(neighbors)), encoding="utf-8")
+    meta = {"address": address, "name": name, "type": "cisco_ios", "when": day + "T02:00:00",
+            "uptime_seconds": uptime, "members": members or {}}
+    (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return d
+
+
+def changes():
+    global ok
+    print("changes")
+    root = Path(tempfile.mkdtemp(prefix="pa-server-changes-"))
+    row = lambda port, vlan, desc="", status="connected", tagged="": {
+        "interface": port, "vlan": vlan, "description": desc, "status": status, "tagged": tagged}
+    cfg_old = ("Current configuration : 1000 bytes\n! Last configuration change at 01:00\ninterface Gi1/0/5\n"
+               " switchport access vlan 20\nntp clock-period 111\n")
+    cfg_new = ("Current configuration : 1010 bytes\n! Last configuration change at 02:00\ninterface Gi1/0/5\n"
+               " switchport access vlan 30\nntp clock-period 222\n")
+    nb = lambda local, name, port: {"local": local, "name": name, "port": port, "ip": "", "source": "CDP"}
+    two = {"1": {"model": "A", "uptime_seconds": 90000}, "2": {"model": "A", "uptime_seconds": 90000}}
+    old = _snap(root, "2026-12-06", "10.0.5.1", "sw1", cfg_old,
+                [row("Gi1/0/5", "20", "desk"), row("Gi1/0/6", "10"), row("Gi1/0/7", "10"), row("Gi1/0/8", "10")],
+                90000, two, [nb("Gi1/0/48", "core", "Te1/1"), nb("Gi1/0/47", "ap1", "Gi0")])
+    # a bad snapshot (no meta.json) must be skipped
+    (day_dir(root, datetime(2026, 12, 7)) / "nightly" / "10.0.5.9").mkdir(parents=True)
+    _snap(root, "2026-12-07", "10.0.5.1", "sw1", cfg_old, [row("Gi1/0/5", "20")], 100000)
+    _snap(root, "2026-12-06", "10.0.5.2", "sw2", cfg_old, [], 5000)
+    new = _snap(root, "2026-12-08", "10.0.5.1", "sw1", cfg_new,
+                [row("Gi1/0/5", "30", "desk 2"), row("Gi1/0/6", "10", status="disabled"),
+                 row("Gi1/0/7", "trunk", tagged="10, 20"), row("Gi1/0/8", "10")],
+                300, {"1": {"model": "A", "uptime_seconds": 300}},
+                [nb("Gi1/0/48", "core", "Te1/1"), nb("Gi1/0/46", "phone", "Port 1")])
+    d = diff_switch(old, new)
+    ok &= check("config lines added/removed", d["config"]["added"] == [" switchport access vlan 30"]
+                and d["config"]["removed"] == [" switchport access vlan 20"], str(d["config"]))
+    ok &= check("port VLAN change named", {"port": "Gi1/0/5", "what": "vlan", "old": "20", "new": "30"} in d["ports"])
+    ok &= check("description change named", {"port": "Gi1/0/5", "what": "description", "old": "desk", "new": "desk 2"} in d["ports"])
+    ok &= check("shut port named as admin", {"port": "Gi1/0/6", "what": "admin", "old": "connected", "new": "disabled"} in d["ports"])
+    ok &= check("trunk change named as mode", {"port": "Gi1/0/7", "what": "mode", "old": "10", "new": "trunk"} in d["ports"])
+    ok &= check("untouched port not listed", not any(p["port"] == "Gi1/0/8" for p in d["ports"]))
+    ok &= check("reboot noticed from uptime going down", d["rebooted"])
+    ok &= check("a lost stack member is listed", len(d["members"]) == 1 and "2" in d["members"][0], str(d["members"]))
+    ok &= check("neighbors appeared and gone", d["neighbors"]["appeared"] == ["Gi1/0/46 phone (Port 1)"]
+                and d["neighbors"]["gone"] == ["Gi1/0/47 ap1 (Gi0)"], str(d["neighbors"]))
+    ok &= check("first snapshot isn't a wall of changes", diff_switch(None, new)["first_snapshot"]
+                and not diff_switch(None, new)["config"]["added"])
+    ok &= check("same-day re-run compares with an earlier day", previous_snapshot(root, "10.0.5.1", "2026-12-08")
+                .parent.parent.name == "2026-12-07")
+    ok &= check("no earlier snapshot gives None", previous_snapshot(root, "10.0.5.1", "2026-12-06") is None)
+    ok &= check("a folder without meta.json is not a good snapshot", previous_snapshot(root, "10.0.5.9", "2026-12-08") is None)
+    q = diff_switch(old, old)
+    ok &= check("quiet switch has no changes", not q["ports"] and not q["rebooted"] and not q["config"]["added"])
+
+    # unreachable streak: sw2 good on 12-06, failed 12-07 and 12-08; sw1 ok throughout
+    for day, st2 in (("2026-12-06", "ok"), ("2026-12-07", "failed"), ("2026-12-08", "failed")):
+        t = datetime.strptime(day, "%Y-%m-%d") + timedelta(hours=2)
+        record_run(root, "nightly", t, t + timedelta(minutes=5),
+                   [{"address": "10.0.5.1", "name": "sw1", "status": "ok", "why": ""},
+                    {"address": "10.0.5.2", "name": "sw2", "status": st2, "why": "timeout" if st2 == "failed" else ""}])
+    since = failed_since(root, "10.0.5.2", "2026-12-08")
+    ok &= check("unreachable streak: since the first failed night", since == "2026-12-07", since)
+    ok &= check("a switch that was fine tonight has no streak", failed_since(root, "10.0.5.1", "2026-12-08") == "")
+    u = diff_switch(previous_snapshot(root, "10.0.5.2", "2026-12-08"), None, since)
+    ok &= check("unreachable diff carries the date", u["unreachable_since"] == "2026-12-07" and not u["first_snapshot"])
+
+    switches = [{"address": "10.0.5.1", "name": "sw1"}, {"address": "10.0.5.2", "name": "sw2"},
+                {"address": "10.0.5.3", "name": "sw3"}]
+    _snap(root, "2026-12-08", "10.0.5.3", "sw3", cfg_new, [], 10)
+    write_changes(root, "2026-12-08", switches, {"10.0.5.2": since})
+    nd = day_dir(root, datetime(2026, 12, 8)) / "nightly"
+    md = (nd / "changes.md").read_text(encoding="utf-8")
+    js = json.loads((nd / "changes.json").read_text(encoding="utf-8"))
+    ok &= check("changes.md names the unreachable switch first with its date",
+                "## sw2 (10.0.5.2)" in md and "## sw1 (10.0.5.1)" in md
+                and md.index("## sw2 (10.0.5.2)") < md.index("## sw1 (10.0.5.1)")
+                and "unreachable since 2026-12-07" in md, md)
+    ok &= check("changes.md lists the VLAN change in words", "Gi1/0/5" in md and "20" in md and "30" in md)
+    ok &= check("a first snapshot says so, not a wall", "sw3" in md and "first snapshot" in md.lower())
+    ok &= check("changes.json lists switches with something to say",
+                sorted(x["address"] for x in js) == ["10.0.5.1", "10.0.5.2", "10.0.5.3"], str([x["address"] for x in js]))
+    write_changes(root, "2026-12-08", [], {})
+    ok &= check("nothing changed says so", "No changes." in (nd / "changes.md").read_text(encoding="utf-8")
+                and json.loads((nd / "changes.json").read_text(encoding="utf-8")) == [])
+
+
 def main():
     storage()
     logins()
+    changes()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 
