@@ -207,6 +207,13 @@ end
                 "print-color-adjust: exact" in html)
     ok &= check("move list: button, dock, script/CSV/print outputs",
                 all(f'id="{i}"' in html for i in ("move-btn", "dock", "mv-start", "mv-copy", "mv-csv", "mv-print", "move-print")))
+    ok &= check("color PDF: style choice, description option, color header, description list",
+                all(f'id="{i}"' in html for i in ("po-style", "po-desc", "pc-key", "print-desc-list"))
+                and 'value="color"' in html and "print-color-head" in html)
+    ip_html = T.render_html(T.build_stack(demo_outputs(), "10.0.99.7", 6)[0])
+    head = ip_html.split('class="print-only print-color-head"', 1)[-1].split("<!-- /print-color-head -->", 1)[0]
+    ok &= check("color PDF header leaves out the management IP",
+                "print-color-head" in ip_html and "10.0.99.7" not in head)
     d, _ = T.build_stack(demo_outputs(), "x", 6)
     ok &= check("VLAN names go to the page, only for VLANs on these ports",
                 d["vlan_names"].get("20") == "STAFF-DATA" and "1002" not in d["vlan_names"]
