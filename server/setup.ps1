@@ -6,7 +6,8 @@
 #                             Keeps the log folder (log_root in the settings) and everything else in data\server.
 #
 # The service account's password is typed once, hidden. It becomes plain text only in memory, for the scheduled tasks
-# (/RP) and the website's app pool, and is cleared right after. It is never shown, logged or saved by this script.
+# (Register-ScheduledTask, in this process) and the website's app pool, and is cleared right after. It is never shown,
+# logged, saved or put on any program's command line by this script.
 
 $ErrorActionPreference = 'Stop'
 
@@ -175,6 +176,46 @@ function Test-HttpPlatformHandler {
         if ($m['name'] -eq 'httpPlatformHandler') { return $true }
     }
     return $false
+}
+
+$WeekDays = @{ MON = 'Monday'; TUE = 'Tuesday'; WED = 'Wednesday'; THU = 'Thursday'; FRI = 'Friday';
+               SAT = 'Saturday'; SUN = 'Sunday' }
+
+function New-ServerTaskDefinition([string]$name, [string[]]$taskArgs) {
+    # One task from its `python -m server tasks definitions` entry (the schtasks /Create arguments), built in this
+    # process so it can be registered with Register-ScheduledTask: the password never goes on a command line.
+    $opt = @{}
+    for ($i = 0; $i -lt $taskArgs.Count; $i++) {
+        if ($taskArgs[$i] -match '^/(SC|MO|ST|D|TR|RU)$' -and $i + 1 -lt $taskArgs.Count) {
+            $opt[$Matches[1]] = $taskArgs[$i + 1]
+            $i++
+        }
+    }
+    if (-not $opt['RU']) { Stop-Setup "The settings have no run_as account, so '$name' can't be made." }
+    if ($opt['TR'] -notmatch '^"([^"]+)"\s*(.*)$') { Stop-Setup "Unexpected command for '$name': $($opt['TR'])" }
+    $action = New-ScheduledTaskAction -Execute $Matches[1] -Argument $Matches[2] -WorkingDirectory $App
+    switch ($opt['SC']) {
+        'MINUTE' {
+            $start = Get-Date
+            $trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes ([int]$opt['MO']))
+            $trigger.Repetition.Duration = ''               # empty: repeat for ever
+        }
+        'DAILY' {
+            $start = Get-Date $opt['ST']
+            $trigger = New-ScheduledTaskTrigger -Daily -At $start
+        }
+        'WEEKLY' {
+            $start = Get-Date $opt['ST']
+            $day = $WeekDays[$opt['D']]
+            if (-not $day) { Stop-Setup "Unexpected weekday for '$name': $($opt['D'])" }
+            $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $day -At $start
+        }
+        default { Stop-Setup "Unexpected schedule for '$name': $($opt['SC'])" }
+    }
+    # Local time with no zone (as schtasks does), so the task keeps its clock time across daylight saving.
+    $trigger.StartBoundary = $start.ToString('yyyy-MM-ddTHH:mm:ss')
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    return @{ User = $opt['RU']; Task = (New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings) }
 }
 
 
@@ -349,16 +390,16 @@ try {
 }
 try {
     Write-Step 'Scheduled tasks'
-    Write-Note 'Re-creating them from the settings (schtasks /Create /F), so a re-run always brings them up to date.'
+    Write-Note 'Re-creating them from the settings (replacing any that exist), so a re-run always brings them up to date.'
     $json = (& $Py -m server tasks definitions) -join "`n"
     if ($LASTEXITCODE -ne 0) { Stop-Setup "Couldn't read the task definitions (see the messages above)." }
     $definitions = $json | ConvertFrom-Json
     foreach ($task in $definitions.PSObject.Properties) {
-        $taskArgs = @($task.Value)
-        if ($taskArgs -notcontains '/RU') { Stop-Setup "The settings have no run_as account, so '$($task.Name)' can't be made." }
-        $r = Invoke-Exe $Schtasks ($taskArgs + @("/RP", $plainPassword))
-        if ($r.Code -ne 0) {
-            Stop-Setup "Task Scheduler couldn't make '$($task.Name)': $($r.Output) (Is the password right?)"
+        $made = New-ServerTaskDefinition $task.Name @($task.Value)
+        try {
+            Register-ScheduledTask -TaskName $task.Name -TaskPath '\' -InputObject $made.Task -User $made.User -Password $plainPassword -Force | Out-Null
+        } catch {
+            Stop-Setup "Task Scheduler couldn't make '$($task.Name)': $($_.Exception.Message) (Is the password right?)"
         }
         Write-Note "Made: $($task.Name)"
     }

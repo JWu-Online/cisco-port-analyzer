@@ -987,8 +987,13 @@ def install_files():
                 '".venv\\Scripts\\python.exe" -m pip install' in upd and "-r requirements.txt pywin32" in upd)
     ok &= check("setup never writes a password to disk or the screen", "Read-Host -AsSecureString" in ps1
                 and "ConvertFrom-SecureString" not in ps1)
-    ok &= check("/remove keeps the logs", "/remove" in ps1 and "Remove-Item" not in ps1.split("/remove", 1)[1].split("log_root")[0])
     remove = _function_body(ps1, "Remove-Server")
+    remove_items = [ln for ln in remove.splitlines() if "Remove-Item" in ln]
+    ok &= check("/remove keeps the logs", "/remove" in ps1 and remove != ""
+                and not any(v in ln for ln in remove_items
+                            for v in ("$LogRoot", "$logs", "log_root", "$DataServer", "$DataDir", "$SettingsFile",
+                                      "$SiteDir", "$WebLogs"))
+                and all("$InstalledFile" in ln for ln in remove_items))
     removals = [ln for ln in remove.splitlines() if "Remove-Item" in ln or re.search(r"\b(rmdir|rd|del|erase)\b", ln)]
     ok &= check("/remove deletes only installed.json from the disk (never the log root or data\\server)",
                 remove != "" and removals != [] and all("$InstalledFile" in ln and "Remove-Item" in ln for ln in removals))
@@ -1001,8 +1006,15 @@ def install_files():
                 and secret_lines != []
                 and not any(re.search(r"Write-|Out-File|Set-Content|Add-Content|Export-|ConvertTo-Json|echo", ln)
                             for ln in secret_lines))
-    ok &= check("the password goes to the tasks (/RP) and the app pool, nowhere else",
-                '"/RP"' in ps1 and "ProcessModel.Password = $plainPassword" in ps1)
+    ok &= check("the password goes to the tasks (in-process, never /RP on a command line) and the app pool",
+                "/RP" not in ps1 and "Register-ScheduledTask" in ps1
+                and any("Register-ScheduledTask" in ln and "-Password $plainPassword" in ln for ln in secret_lines)
+                and "ProcessModel.Password = $plainPassword" in ps1
+                and not any(re.search(r"Invoke-Exe|Start-Process|&\s*\$", ln) for ln in secret_lines))
+    ok &= check("tasks: same names, no overlapping runs, minute tasks repeat for ever, local clock times",
+                "-MultipleInstances IgnoreNew" in ps1 and "-RepetitionInterval" in ps1
+                and "Repetition.Duration = ''" in ps1 and "StartBoundary" in ps1
+                and "-TaskName $task.Name" in ps1 and "-TaskPath '\\'" in ps1)
     ok &= check("setup saves the service account as run_as, and the log root, through Store",
                 "run_as" in ps1 and "log_root" in ps1 and "save_settings" in ps1 and "PortAnalyzerLogs" in ps1)
     ok &= check("setup re-creates the tasks from `tasks definitions`, then syncs on/off, and says re-running is safe",
