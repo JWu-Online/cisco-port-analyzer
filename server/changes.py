@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from .store import mask_secrets, switch_dir_name
+from .store import _atomic_write, mask_secrets, switch_dir_name
 
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}$")
 # Lines that change every night without anyone touching the switch.
@@ -216,5 +216,6 @@ def write_changes(root, day, switches, failed):
             lines += _section(d)
     else:
         lines += ["No changes.", ""]
-    (nightly / "changes.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
-    (nightly / "changes.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write(nightly / "changes.md", "
+".join(lines))
+    _atomic_write(nightly / "changes.json", json.dumps(results, indent=2, ensure_ascii=False))
