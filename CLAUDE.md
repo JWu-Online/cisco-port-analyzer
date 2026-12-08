@@ -59,7 +59,7 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
   (tests only).
 - **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
-  `test_lldp.py`, `test_saved.py`, `test_tracker.py`.
+  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -102,7 +102,34 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
 A 24/7 system that collects syslog and SNMP from every switch, finds issues with rules, and writes a report a person
 can hand to an AI. The notes so far, the decisions made and the open questions are in
 `docs/superpowers/specs/2026-12-08-network-monitor-notes.md`. Read that before any work on it. The first open
-question for Jackie is whether it runs on a Windows server/VM or a Linux VM.
+question for Jackie is whether it runs on a Windows server/VM or a Linux VM. The server collector below is its first
+piece (the collecting and keeping, with no rules, alerts or syslog yet).
+
+## Server collector (built; the first piece of the network monitor)
+
+Runs on the department's Windows Server VM: scheduled SNMP and CLI collections into dated folders, what changed each
+night, and web pages (IIS) to read it. The PC app is unchanged. The user guide is README's "Server (background
+documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collector-design.md`.
+
+- **Where:** `server/` (`store.py` settings, switch list, folders, run lock, secret masking, pruning; `collect.py`;
+  `changes.py`; `logins.py`; `tasks.py`; `web.py` + `templates/`; `setup.ps1`; `web.config.template`),
+  `SetupServer.bat`, `ServerTask.bat` (what the tasks run), `python -m server <collect|check-access|set-logins|
+  import-switches|tasks|web>`. Its own files are in `data/server/`; the logs go to `log_root` (outside the repo).
+  `update.bat` also updates the server when `data\server\installed.json` exists (it must be run as administrator).
+- **Rules:**
+  - Logins are saved only in the service account's Credential Manager (`keyring`, service "Port Analyzer server").
+    No file, log, page or URL ever has one. The pages never take a password; logins are typed on the VM through
+    `set-logins`.
+  - SNMP is read-only (GETBULK). CLI sessions run `show` commands only.
+  - Every settings change goes through `store.log_setting_change` into `settings-log.jsonl` with the signed-in name.
+  - A run never overlaps itself (a lock per collection); an overlap is recorded as a skip in `runs.jsonl`.
+  - Saved configs go through `store.mask_secrets`.
+  - `tasks.sync(store, run, old_settings=...)` touches only the collections that changed. Pass the settings from
+    before the save. Without `old_settings` it re-makes every task.
+  - `web.py` guards every request: no signed-in user (the `X-IIS-WindowsAuthToken` header from IIS, turned into a
+    name with pywin32) means 403; a POST that isn't JSON means 415. `<day>` must be a real date and `<address>` must
+    be on the switch list, and any folder opened must resolve inside the log root. `--dev` uses a fixed test user.
+- **Tests:** `python tests/test_server.py`.
 
 ## Not yet proven on real equipment
 
@@ -110,6 +137,12 @@ question for Jackie is whether it runs on a Windows server/VM or a Linux VM.
   Cisco Catalyst's per-VLAN MAC tables needs `context vlan- match prefix` on the switch's SNMP group.
 - **DHCP names:** the PowerShell script has only been checked by reading it. Its first real run is the Test button on
   the work PC.
+- **The server collector** is tested only with pretend switches and a fake Task Scheduler. These run only on the VM:
+  IIS hosting (HttpPlatformHandler, the app pool, the `web.config` authorization that lets only the group in),
+  the Windows sign-in (`iis_user` reading the IIS token), the share, the scheduled tasks (`Register-ScheduledTask`
+  with the account's password, then `schtasks /Change` from `tasks sync`), the `runas` logins window (the account
+  needs the right to log on interactively), and a real switch over each protocol. The first real check is
+  `SetupServer.bat` on the VM, then `check-access`.
 
 ## Known small issues (left for later)
 

@@ -252,6 +252,82 @@ Each type of switch keeps track differently:
 
 "Never used" only reaches back to when the switch last restarted (or its counters were cleared). So a never-used port is only **Inactive** if the switch has been up longer than the months you picked. Otherwise it's **Unsure**, and the reason says how long the switch has been up. The old version called these inactive no matter what.
 
+## Server (background documentation)
+
+This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, around the clock, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app is unchanged**: you still use `RunAnalyzer.bat` for reports and troubleshooting, with a login you type. The server is read-only too: SNMP reads (GETBULK) and CLI `show` commands only.
+
+Both live in this same folder. A work PC just never runs `SetupServer.bat`.
+
+**What it collects** (each one can be turned on or off, and its time changed, on the website):
+
+| Collection | When (to start with) | How | What it saves for each switch |
+|---|---|---|---|
+| `status` | every 5 minutes | SNMP | port up/down and admin state, speed, errors and discards, uptime, CPU, temperature, fans, power |
+| `macs` | every hour | SNMP | the MAC table per port and VLAN, ARP, LLDP and CDP neighbors |
+| `nightly` | every day, 02:00 | CLI | the running config (secrets masked), stack topology, VLANs, port documentation data, neighbors, version |
+| `inactive` | every Sunday, 03:00 | CLI | the same result as Check ports (inactive ports) |
+
+All four start **off**. Turn them on once the access check passes. A run never overlaps itself: if the last run of that collection is still going, the new one stops at once and writes "skipped: previous run still going" in the run log. A switch that can't be reached is skipped and noted; it never stops the whole run.
+
+### Set it up (once, on the VM)
+
+1. Install Python 3.9 or newer **for all users** (not just you), and Git. Clone the repo on the VM like on a work PC.
+2. Right-click `SetupServer.bat` and choose **Run as administrator**. It asks:
+   - the **service account** the collections and the website run as (`DOMAIN\name`),
+   - the **domain group** allowed to open the website and the share (`DOMAIN\group`),
+   - the **folder for the logs** (`D:\PortAnalyzerLogs` to start with),
+   - the service account's **password** (hidden; used for the scheduled tasks and the website, and not saved by setup).
+3. It then installs the libraries, makes the scheduled tasks, the website in IIS (port 80, Windows sign-in, only the group), and the read-only share `\\<vm-name>\PortAnalyzerLogs`. IIS needs the HttpPlatformHandler module; if it's missing, setup gives the download link. If this PC's `data\switches.csv` exists, the server's switch list starts as a copy of it.
+4. Last, Windows asks for the service account's password again (`runas`) and a new window opens **as that account**. It asks for the switch login (username, password, enable secret) and the SNMP login, saves them, and then runs the **access check**.
+
+**The access check** (`check-access`) tries the CLI login and an SNMP read on every switch and prints one line each: CLI ok or failed, SNMP ok or failed, and why. Run it before you turn the collections on, and any time later. The setup prints the `runas` command to use for that, or to type the logins again.
+
+Where the logins live: **only in the service account's Windows Credential Manager** on the VM. They are never in a file, a folder, a log or a web page, and the website never asks for or shows one. The website only says which logins are saved.
+
+**Good to know:**
+- **The account must be allowed to log on interactively** for the `runas` window to open. Group Policy often forbids that for service accounts. If the window won't open, ask whoever manages Group Policy to allow it for that account (the "Allow log on locally" right on the VM) while you type the logins. You can take the right away afterward; the scheduled tasks don't need it.
+- **Re-running `SetupServer.bat` is safe.** It keeps the logs, the settings and the switch list, and makes the scheduled tasks again from the settings. That is how a changed **weekly day** for the `inactive` collection reaches Task Scheduler. (Changing an on/off, an interval or a time on the Collections page updates Task Scheduler right away.)
+- **If you change the group** on a re-run, the new group gets the rights, but the old group keeps its rights on the share and the folders. Take those away by hand (the share's permissions and the folders' Security tab).
+- **Update the same way as a PC**, but see below: `update.bat` must be run as administrator on the server.
+
+### Running it
+
+- **The server has no start button.** Windows runs it: Task Scheduler collects, and IIS serves the website, even after a reboot or sign-out. To pause, turn collections off on the website.
+- **The PC app** still starts with `RunAnalyzer.bat`, on a work PC or on the VM itself. On the VM both run side by side from the same folder: the PC app on `127.0.0.1:5000` with typed logins and its own `data` files, the server with its saved logins and `data\server`. Neither touches the other's settings or saved runs.
+- To run one collection by hand: `ServerTask.bat status` (or `macs`, `nightly`, `inactive`). The tasks use the same file.
+
+### The folders
+
+Under the log folder, one folder per day:
+
+```
+2026-12-08\
+  nightly\<switch address>\   config.txt, topology.json, vlans.json, portdocs.json, neighbors.json, version.txt
+  nightly\changes.md          what changed since the last night, switch by switch, in plain words
+  nightly\changes.json        the same, for a program
+  macs\0900\<address>.json    one file per switch per hourly run
+  status\status.jsonl         one line per switch per 5-minute run
+  inactive\<address>.json     the weekly inactive-ports result
+  runs.jsonl                  every run: what, when, switches ok / failed / skipped, and why
+settings-log.jsonl            who turned what on or off, or changed what, and when
+```
+
+Everything is plain text or JSON (UTF-8), so it can be read without the app. Switches are named by their address; the switch list's Name is shown beside it. **Kept:** `status` and `macs` for 90 days (the nightly run deletes older ones); `nightly`, `inactive`, `runs.jsonl` and `settings-log.jsonl` are kept for good.
+
+### Reading it
+
+- **The share:** `\\<vm-name>\PortAnalyzerLogs`, read-only, for the domain group.
+- **The website:** `http://<vm-name>/`. It signs you in with your Windows login, and only the group gets in. Pages:
+  - **Days**: each day's changes and runs (ok, failed, skipped).
+  - **Switch**: one switch's nightly snapshots, its changes over time and its last 7 days of status. **Compare** a switch between two dates: the ports, stack members, neighbors and the config diff.
+  - **Collections**: each collection's on/off switch, its interval (or time, or weekday), its last run, how long a run takes, disk used per day and overlap skips in the last 7 days. If skips pile up, the interval is too short. Every change is written to `settings-log.jsonl` with your name.
+  - **Settings**: the server's switch list (same columns as the PC's), the log folder, and whether each login is saved. It never shows a login.
+
+### Updating and removing
+
+- **Update:** right-click `update.bat` and choose **Run as administrator**. On the server it pulls the new version, installs new libraries, restarts the website and brings the scheduled tasks in line. Collections use the new code on their next run. Without administrator rights it tells you so, and the server isn't updated.
+- **Remove:** `SetupServer.bat /remove` (as administrator) deletes the scheduled tasks, the website and the share. It keeps the logs, `data\server` and the saved logins.
+
 ## Your data
 
 Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
@@ -271,6 +347,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 ## Updating
 
 - Cloned with Git: double-click `update.bat` (or run `git pull`).
+- On the server VM, run `update.bat` as administrator (see **Server**).
 - Downloaded as a ZIP: download the new ZIP and copy your old `data` folder into it.
 
 ## Troubleshooting
@@ -320,6 +397,8 @@ lldp_demo.py        the made-up building (switch outputs) for the sample page an
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
 tracker_demo.py     the made-up campus (five daily scans) for the sample page
+server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
+SetupServer.bat     sets up or removes the server on the VM (server/setup.ps1); ServerTask.bat is what the scheduled tasks run
 network.py          Network map: CDP/LLDP from the switches on the list, plus unlisted switches in an address range, Nexus = core
 network_demo.py     the made-up campus (switch outputs) for the sample map and the tests
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
@@ -338,6 +417,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_lldp.py
 .venv\Scripts\python tests\test_saved.py
 .venv\Scripts\python tests\test_tracker.py
+.venv\Scripts\python tests\test_server.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.
