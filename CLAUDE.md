@@ -23,8 +23,9 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
 ## Rules that always hold
 
 - **No stored passwords.** Switch logins are typed for each run. Saved pages, CSVs, logs and debug files never
-  contain a secret. The one exception is the Device tracker's SNMP login: it's saved in Windows Credential Manager
-  (`keyring`), never in `data/`. The DHCP lookup uses the Windows login, so nothing is saved for it.
+  contain a secret. The exceptions are the Device tracker's SNMP login and the server collector's logins: they're saved in Windows
+  Credential Manager (`keyring`), never in `data/`. The server's are saved only in the service account's Credential
+  Manager (`server/logins.py`) and typed only by the setup script on the VM, never on the web. The DHCP lookup uses the Windows login, so nothing is saved for it.
 - **SNMP is read-only** (GETBULK only).
 - **`data/` belongs to each user** (`PA_DATA_DIR`): the switch list (`switches.csv`), settings and saved runs. It's
   gitignored. Never commit a `.csv` or `.xlsx` other than `examples/`.

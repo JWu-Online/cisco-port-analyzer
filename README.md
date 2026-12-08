@@ -262,7 +262,7 @@ Both live in this same folder. A work PC just never runs `SetupServer.bat`.
 
 | Collection | When (to start with) | How | What it saves for each switch |
 |---|---|---|---|
-| `status` | every 5 minutes | SNMP | port up/down and admin state, speed, errors and discards, uptime, CPU, temperature, fans, power |
+| `status` | every 5 minutes | SNMP | port up/down and admin state, speed, errors and discards, the switch's uptime, and its CPU (Cisco only) |
 | `macs` | every hour | SNMP | the MAC table per port and VLAN, ARP, LLDP and CDP neighbors |
 | `nightly` | every day, 02:00 | CLI | the running config (secrets masked), stack topology, VLANs, port documentation data, neighbors, version |
 | `inactive` | every Sunday, 03:00 | CLI | the same result as Check ports (inactive ports) |
