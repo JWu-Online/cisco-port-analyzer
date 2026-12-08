@@ -30,8 +30,8 @@ DEFAULT_LOG_ROOT = r"D:\PortAnalyzerLogs"
 DEFAULT_SETTINGS = {
     "log_root": DEFAULT_LOG_ROOT,
     "parallel": 8,
-    "cli_timeout": 60,
-    "snmp_timeout": 3,
+    "cli_timeout": 120,
+    "snmp_timeout": 30,
     "snmp": {"version": "2c", "username": "", "auth_protocol": "SHA", "priv_protocol": "AES"},
 }
 KEEP_DAYS = 90

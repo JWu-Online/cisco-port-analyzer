@@ -38,6 +38,8 @@ def storage():
     root = Path(tempfile.mkdtemp(prefix="pa-server-logs-"))
     st = Store(data_dir)
     ok &= check("log root defaults to D:\\PortAnalyzerLogs", str(st.log_root()) == r"D:\PortAnalyzerLogs")
+    ok &= check("default limits: 8 in parallel, 120 s CLI and 30 s SNMP per switch",
+                (st.settings()["parallel"], st.settings()["cli_timeout"], st.settings()["snmp_timeout"]) == (8, 120, 30))
     s = st.settings()
     s["log_root"] = str(root)
     st.save_settings(s)
