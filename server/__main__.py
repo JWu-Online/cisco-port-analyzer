@@ -3,7 +3,8 @@ The server's command line.
 
     python -m server collect <status|macs|nightly|inactive>
     python -m server check-access           per switch: can the saved logins get in (CLI and SNMP)?
-    python -m server set-logins             type the logins once; they go in Windows Credential Manager
+    python -m server set-logins             the SNMP version (v3: username, protocols) into settings.json, then
+                                            the logins once; they go in Windows Credential Manager
     python -m server import-switches <csv>  replace the switch list
     python -m server tasks sync|definitions
     python -m server web [--dev]            the web pages (IIS starts them; --dev: on 127.0.0.1 for trying out)
@@ -92,7 +93,7 @@ def cmd_check_access(args, readers):
 
 
 def cmd_set_logins(args, readers):
-    changed = logins.prompt_and_save()
+    changed = logins.prompt_and_save(store=_store())
     print("Saved: " + (", ".join(changed) if changed else "nothing changed"))
     return 0
 
@@ -100,8 +101,11 @@ def cmd_set_logins(args, readers):
 def cmd_import(args, readers):
     try:
         n = _store().import_switches(args.csv)
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         print(f"Couldn't read {args.csv}: {exc}")
+        return 1
+    except ValueError as exc:                       # no switches in it, or a bad address: the list is unchanged
+        print(f"Not imported: {exc}")
         return 1
     print(f"Imported {n} switches")
     return 0

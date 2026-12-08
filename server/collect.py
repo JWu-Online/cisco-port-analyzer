@@ -25,7 +25,8 @@ import topology
 import tracker
 
 from . import changes, logins
-from .store import _atomic_write, append_jsonl, day_dir, mask_secrets, prune, record_run, run_lock, switch_dir_name
+from .store import (_atomic_write, append_jsonl, day_dir, mask_secrets, prune_once_a_day, record_run, run_lock,
+                    switch_dir_name)
 
 CONNECT_TIMEOUT = 20          # seconds to log in (each collection's per-switch time limit covers the whole read)
 SNMP = {"timeout": 3, "retries": 1}
@@ -327,10 +328,8 @@ def run(collection, store, now=None, readers=None):
             return {**rec, "skipped_overlap": True}
         switches = store.switches()
         reader = (readers or {}).get(collection) or READERS[collection]
-        if collection in SNMP_COLLECTIONS:
-            login, limit = logins.snmp_creds(settings["snmp"]), settings["snmp_timeout"]
-        else:
-            login, limit = logins.cli_login(), settings["cli_timeout"]
+        login = logins.snmp_creds(settings["snmp"]) if collection in SNMP_COLLECTIONS else logins.cli_login()
+        limit = settings["collections"][collection]["limit"]        # per switch, seconds (settings.json)
 
         def one(switch):
             data = reader(switch, login, settings)
@@ -350,6 +349,6 @@ def run(collection, store, now=None, readers=None):
             failed = {r["address"]: changes.failed_since(root, r["address"], day) or day
                       for r in results if r["status"] == "failed"}
             changes.write_changes(root, day, switches, failed)
-            prune(root, now)
         learn_names(store, results)
+        prune_once_a_day(store.dir, root, now)
         return rec

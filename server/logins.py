@@ -2,6 +2,7 @@
 
 import getpass
 
+import snmpwalk
 import switches
 import tracker
 
@@ -50,11 +51,60 @@ def snmp_creds(settings):
     return creds
 
 
-def prompt_and_save(input_fn=input, getpass_fn=getpass.getpass):
-    """Ask for each login; Enter keeps the saved one. Returns the names that changed. Never prints a secret."""
-    have = saved()
+def _choose(input_fn, question, current, choices):
+    """Ask until the answer is one of the choices (any case); Enter keeps the current one."""
+    by_lower = {c.lower(): c for c in choices}
+    while True:
+        answer = input_fn(f"{question} ({', '.join(choices)}) [{current}]: ").strip()
+        if not answer:
+            return current
+        if answer.lower() in by_lower:
+            return by_lower[answer.lower()]
+        print(f"  Pick one of: {', '.join(choices)}")
+
+
+def ask_snmp(store, input_fn=input):
+    """Ask the SNMP version, and for v3 the username and the protocols (none of them secret). Saves them in
+    settings.json through the store. Returns the SNMP settings."""
+    settings = store.settings()
+    snmp = dict(settings["snmp"])
+    version = _choose(input_fn, "SNMP version", snmp["version"], ["2c", "3"])
+    snmp["version"] = version
+    if version == snmpwalk.V3:
+        while True:
+            name = input_fn(f"SNMPv3 username [{snmp['username']}]: ").strip() or snmp["username"]
+            if name:
+                break
+            print("  SNMPv3 needs a username.")
+        snmp["username"] = name
+        snmp["auth_protocol"] = _choose(input_fn, "SNMPv3 authentication protocol", snmp["auth_protocol"],
+                                        list(snmpwalk.AUTH))
+        if snmp["auth_protocol"] == "none":
+            snmp["priv_protocol"] = "none"          # SNMPv3 has no privacy without authentication
+        else:
+            snmp["priv_protocol"] = _choose(input_fn, "SNMPv3 privacy protocol", snmp["priv_protocol"],
+                                            list(snmpwalk.PRIV))
+    if snmp != settings["snmp"]:
+        settings["snmp"] = snmp
+        store.save_settings(settings)
+    return snmp
+
+
+def prompt_and_save(input_fn=input, getpass_fn=getpass.getpass, store=None):
+    """Ask for each login; Enter keeps the saved one. Returns the names that changed. Never prints a secret.
+    With the store, the SNMP version (and for v3 the username and protocols) comes first and is saved in
+    settings.json; then only the SNMP secrets that version needs are asked."""
     changed = []
+    snmp = None
+    if store is not None:
+        before = dict(store.settings()["snmp"])
+        snmp = ask_snmp(store, input_fn)
+        if snmp != before:
+            changed.append("snmp settings")
+    have = saved()
     for name in NAMES:
+        if snmp is not None and name.startswith("snmp_") and not tracker._needed(snmp, name[len("snmp_"):]):
+            continue
         label = _LABELS[name] + (" [saved, Enter keeps it]" if have[name] else "") + ": "
         value = (input_fn if name == "cli_username" else getpass_fn)(label).strip()
         if value:

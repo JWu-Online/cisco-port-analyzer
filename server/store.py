@@ -19,18 +19,21 @@ from datetime import datetime
 from pathlib import Path
 
 COLLECTIONS = ("status", "macs", "nightly", "inactive")
+# "limit": seconds one switch may take in that collection before it's recorded as "timed out" (set it in
+# settings.json, collections.<name>.limit). A nightly login runs the whole Stack topology read plus the full
+# running-config, so a big stack over telnet needs minutes; macs walks the core's whole ARP table.
 DEFAULTS = {
-    "status": {"on": False, "every": 5},
-    "macs": {"on": False, "every": 60},
-    "nightly": {"on": False, "at": "02:00"},
-    "inactive": {"on": False, "at": "03:00", "day": "SUN", "months": 6},
+    "status": {"on": False, "every": 5, "limit": 120},
+    "macs": {"on": False, "every": 60, "limit": 600},
+    "nightly": {"on": False, "at": "02:00", "limit": 900},
+    "inactive": {"on": False, "at": "03:00", "day": "SUN", "months": 6, "limit": 900},
 }
 SWITCH_FIELDS = ["address", "type", "protocol", "building", "location", "name"]   # same as app.SWITCH_FIELDS
 DEFAULT_LOG_ROOT = r"D:\PortAnalyzerLogs"
 DEFAULT_SETTINGS = {
     "log_root": DEFAULT_LOG_ROOT,
     "parallel": 8,
-    "cli_timeout": 120,
+    "cli_timeout": 120,                 # check-access only; a collection uses its own "limit"
     "snmp_timeout": 30,
     "run_as": "",                       # Windows account the scheduled tasks run as (setup.ps1 sets it)
     "snmp": {"version": "2c", "username": "", "auth_protocol": "SHA", "priv_protocol": "AES"},
@@ -101,12 +104,22 @@ class Store:
         _atomic_write(self.switches_file, buf.getvalue(), encoding="utf-8-sig")
 
     def import_switches(self, csv_path):
-        """Replace the list with a CSV (the PC app's export works). Returns how many switches were read."""
+        """Replace the list with a CSV (the PC app's export works). Returns how many switches were read.
+        Raises ValueError, and leaves the list as it was, if the CSV gives no switches or has a bad address."""
         with open(csv_path, newline="", encoding="utf-8-sig") as f:
             rows = [{k: (r.get(k) or "").strip() for k in SWITCH_FIELDS} for r in csv.DictReader(f)]
-        rows = [r for r in rows if r["address"]]
-        self.save_switches(rows)
-        return len(rows)
+        kept = []
+        for n, row in enumerate(rows, 1):
+            if not row["address"]:
+                continue
+            if not valid_address(row["address"]):
+                raise ValueError(f"Row {n}: {row['address']!r} isn't an address or host name. Nothing was imported.")
+            kept.append(row)
+        if not kept:
+            raise ValueError(f"No switches in {csv_path}: it needs an 'address' column with at least one address "
+                             "(the PC app's switch list has one). Nothing was imported.")
+        self.save_switches(kept)
+        return len(kept)
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +132,17 @@ def day_dir(root, when):
 def switch_dir_name(address):
     """The folder (or file) name for a switch: its address, with anything a path can't hold turned into _."""
     return re.sub(r"[^A-Za-z0-9._-]", "_", address.strip())
+
+
+ADDRESS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_-]*$")
+
+
+def valid_address(address):
+    """Can this be a switch on the list? An IP address or host name (a :port is fine), and never something whose
+    folder name would be empty, "." or ".." (the import and the website's switch list both check with this)."""
+    address = address if isinstance(address, str) else ""
+    return (bool(ADDRESS.match(address)) and ".." not in address
+            and switch_dir_name(address) not in ("", ".", ".."))
 
 
 def append_jsonl(path, record):
@@ -182,11 +206,29 @@ def pid_running(pid):
     return True
 
 
+def boot_time():
+    """When this computer last started (seconds since the epoch), or None where we don't check (not Windows)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+    return time.time() - kernel32.GetTickCount64() / 1000.0
+
+
+LOCK_MAX_AGE = 24 * 3600                   # no run takes a day; an older lock is left over
+
+
 def _lock_holder_alive(path):
     try:
         text = path.read_text(encoding="utf-8").strip()
+        mtime = path.stat().st_mtime
     except OSError:
         return False                       # gone already
+    # Windows reuses PIDs soon after a restart, so a lock from before the last boot is stale whatever its PID says.
+    booted = boot_time()
+    if time.time() - mtime > LOCK_MAX_AGE or (booted is not None and mtime < booted - 5):
+        return False
     if text.isdigit():
         return pid_running(int(text))
     # Empty or unreadable: maybe its owner is between creating and writing the PID. Give it a minute.
@@ -238,14 +280,29 @@ _ID_WORDS = ("key", "authentication-key", "message-digest-key")      # these tak
 _DIGEST = re.compile(r"^(md5|sha\S*|hmac-sha\S*)$", re.I)
 _KEY_STRUCTURE = ("chain", "generate", "zeroize", "config-key", "pubkey-chain", "storage", "import", "export",
                   "decrypt", "encrypt", "label", "move", "update", "refresh")
-_WORD = re.compile(r"\S+")
+_WORD = re.compile(r'"[^"]*"\S*|\S+')                 # a quoted value ("DELL COMM2") is one word
+_TOKEN = r'(?:"[^"]*"\S*|\S+)'
+_HSRP_LIKE = ("standby", "glbp", "vrrp")
+_PROT = re.compile(r"^(auth|priv)-prot$", re.I)              # Aruba: auth-prot sha SECRET, priv-prot AES SECRET
+_PROTO_KEY = re.compile(r"^(auth|priv)-(md5|sha|des|3des|aes)\S*$", re.I)   # Dell: auth-sha-key SECRET, priv-des X
+_MGMT_USER = re.compile(r"^(\s*mgmt-user\s+\S+\s+\S+\s+)(?!<removed>)\S.*$", re.I)   # Aruba: mgmt-user NAME ROLE HASH
 _SNMP_HOST = re.compile(r"(\bsnmp-server\s+host\s+\S+\s+(?:(?:informs|traps)\s+)?(?:version\s+\S+\s+)?"
-                        r"(?:(?:auth|noauth|priv)\s+)?)(?!<removed>)\S+", re.I)
+                        r"(?:(?:auth|noauth|priv)\s+)?)(?!<removed>)" + _TOKEN, re.I)
 _SNMP_USER = re.compile(r"^\s*snmp-server\s+user\b", re.I)
 _SNMP_USER_RULES = [
-    (re.compile(r"\b(auth\s+\S+\s+)(?!<removed>)\S+", re.I), r"\1" + REMOVED),
-    (re.compile(r"\b(priv\s+\S+\s+(?:\d+\s+)?)(?!<removed>)\S+", re.I), r"\1" + REMOVED),
+    (re.compile(r"(?<!\S)0x[0-9a-f]+(?!\S)", re.I), REMOVED),              # NX-OS localized keys: any 0x... value
+    (re.compile(r"\b(auth\s+(?!<removed>)\S+\s+)(?!<removed>)" + _TOKEN, re.I), r"\1" + REMOVED),
+    (re.compile(r"\b(priv\s+(?!<removed>)\S+\s+(?:\d+\s+)?)(?!<removed>)" + _TOKEN, re.I), r"\1" + REMOVED),
 ]
+
+
+def _hsrp_authentication(texts, i):
+    """Is texts[i] ("authentication") HSRP/GLBP/VRRP's, whose next word (or the word after "text") is the key?
+    IOS: standby [N] authentication [text] KEY. NX-OS, inside hsrp N / vrrp N: authentication text KEY. The md5
+    forms (authentication md5 key-string KEY) are handled by md5 and key-string themselves."""
+    before = [t.lower() for t in texts[max(0, i - 2):i]]
+    return (bool(before) and before[-1] in _HSRP_LIKE) or (len(before) == 2 and before[0] in _HSRP_LIKE
+                                                           and before[1].isdigit())
 
 
 def _mask_line(line):
@@ -254,14 +311,32 @@ def _mask_line(line):
     n = len(texts)
     masked = {}                                         # secret word index -> first word index to replace
     for i, word in enumerate(texts):
-        if not _SECRET_WORDS.match(word) or i in masked:
+        if i in masked:
             continue
         lower = word.lower()
         j = i + 1
-        keep_type = False
-        first = None
         if j >= n:
             continue
+        if lower == "authentication":
+            nxt = texts[j].lower()
+            if nxt == "text" and j + 1 < n:
+                masked.setdefault(j + 1, j + 1)        # authentication text KEY (IOS and NX-OS)
+            elif nxt != "md5" and _hsrp_authentication(texts, i):
+                masked.setdefault(j, j)                 # standby 1 authentication KEY
+            continue
+        if _PROT.match(word):
+            if j + 1 < n:
+                masked.setdefault(j + 1, j + 1)        # auth-prot sha KEY
+            continue
+        if _PROTO_KEY.match(word):
+            masked.setdefault(j, j)                     # auth-sha-key KEY, priv-des KEY
+            continue
+        if not _SECRET_WORDS.match(word):
+            continue
+        keep_type = False
+        first = None
+        if _SECRET_WORDS.match(texts[j]) and j + 1 < n:
+            continue                                    # md5 key-string 7 KEY: key-string names the secret
         if lower == "key" and texts[j].lower() in _KEY_STRUCTURE:
             continue
         if lower == "key" and i == 0 and n == 2 and texts[j].isdigit():
@@ -285,9 +360,12 @@ def _mask_line(line):
 
 
 def mask_secrets(config_text):
+    """Every secret in a running-config (Cisco IOS and NX-OS, Dell PowerConnect, Aruba) becomes <removed>. Errs on
+    the side of masking: after a secret word the next word goes, unless it's a known structural word."""
     lines = []
     for line in config_text.split("\n"):
         line = _mask_line(line)
+        line = _MGMT_USER.sub(lambda m: m.group(1) + REMOVED, line)
         line = _SNMP_HOST.sub(lambda m: m.group(1) + REMOVED, line)
         if _SNMP_USER.match(line):
             for pattern, repl in _SNMP_USER_RULES:
@@ -320,3 +398,17 @@ def prune(root, now, keep_days=KEEP_DAYS):
                 shutil.rmtree(str(folder))
                 removed.append(str(folder))
     return removed
+
+
+def prune_once_a_day(server_dir, root, now):
+    """Prune, but only in the first run of the day (whichever collection that is), so it still happens with nightly
+    turned off. The day it last ran is kept in <data>/server/pruned.txt. Returns what prune removed, or None."""
+    marker = Path(server_dir) / "pruned.txt"
+    today = now.strftime("%Y-%m-%d")
+    try:
+        if marker.read_text(encoding="utf-8").strip() == today:
+            return None
+    except OSError:
+        pass
+    _atomic_write(marker, today)            # first, so a prune that fails isn't retried by every run today
+    return prune(root, now)

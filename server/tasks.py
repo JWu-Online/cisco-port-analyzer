@@ -21,7 +21,10 @@ def _schtasks(args):
     """Run schtasks with these arguments. Returns (exit code, its output)."""
     import os
     flags = {"creationflags": 0x08000000} if os.name == "nt" else {}      # no console window flashing up
-    r = subprocess.run(["schtasks", *args], capture_output=True, text=True, timeout=30, **flags)
+    # stdin: nothing. If schtasks ever asks for a password it gets end-of-input and fails at once, instead of
+    # waiting 30 s on a prompt nobody can see.
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                       **flags)
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
@@ -80,11 +83,12 @@ def _differs(name, old, new):
     return any(old.get(k) != new.get(k) for k in keys)
 
 
-def sync(store, run=_schtasks, old_settings=None):
+def sync_report(store, run=_schtasks, old_settings=None):
     """Make the existing tasks match the settings. With old_settings (what they were before this save) only the
-    collections that changed are touched; without, every collection is. Returns a line per collection touched."""
+    collections that changed are touched; without, every collection is. Returns one entry per collection touched:
+    {"collection", "ok" (Task Scheduler took every step), "applied" (how many steps it took), "text" (in words)}."""
     settings = store.settings()
-    done = []
+    report = []
     for name in COLLECTIONS:
         c = settings["collections"][name]
         old = (old_settings or {}).get("collections", {}).get(name)
@@ -99,15 +103,25 @@ def sync(store, run=_schtasks, old_settings=None):
                 steps.append(["/Change", "/TN", tn, "/RI", str(c["every"])])
         elif old is None or old.get("at") != c["at"]:
             steps.append(["/Change", "/TN", tn, "/ST", c["at"]])
+        entry = {"collection": name, "ok": True, "applied": 0, "text": ""}
         for args in steps:
             try:
                 code, text = run(args)
             except (OSError, subprocess.SubprocessError) as exc:
                 code, text = 1, str(exc)
             if code != 0:
-                done.append(f"{name}: {NOT_SET_UP}" if _missing(text) else f"{name}: Task Scheduler said: {text.strip()}")
+                entry["ok"] = False
+                entry["text"] = (f"{name}: {NOT_SET_UP}" if _missing(text)
+                                 else f"{name}: Task Scheduler said: {text.strip()}")
                 break
+            entry["applied"] += 1
         else:
             when = f"every {c['every']} min" if name in ("status", "macs") else f"at {c['at']}"
-            done.append(f"{name}: {'on' if c['on'] else 'off'}, {when}")
-    return done
+            entry["text"] = f"{name}: {'on' if c['on'] else 'off'}, {when}"
+        report.append(entry)
+    return report
+
+
+def sync(store, run=_schtasks, old_settings=None):
+    """sync_report as one line per collection touched (for the command line and setup)."""
+    return [entry["text"] for entry in sync_report(store, run, old_settings)]

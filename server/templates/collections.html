@@ -51,6 +51,8 @@
           </div>
           <p class="said" data-said aria-live="polite"></p>
           <dl class="facts">
+            <dt>Time limit per switch</dt>
+            <dd class="num">{{ r.settings.limit }} s <span class="muted">(set in settings.json)</span></dd>
             <dt>Scheduled task</dt>
             <dd data-task>{% if not r.task.exists %}<span class="tag"><span class="mark bad"></span>not set up (run SetupServer.bat)</span>{% elif r.task.enabled %}enabled{% else %}disabled{% endif %}</dd>
             <dt>Task Scheduler's last run</dt>

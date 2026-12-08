@@ -56,15 +56,28 @@ def storage():
     s["log_root"] = str(root)
     st.save_settings(s)
     ok &= check("log root can be changed", st.log_root() == root)
+    ok &= check("defaults: each collection's own time limit per switch (I1)",
+                {n: st.settings()["collections"][n].get("limit") for n in COLLECTIONS}
+                == {"status": 120, "macs": 600, "nightly": 900, "inactive": 900},
+                str({n: st.settings()["collections"][n].get("limit") for n in COLLECTIONS}))
+    s = st.settings()
+    s["collections"]["nightly"]["limit"] = 1800
+    st.save_settings(s)
+    ok &= check("a saved limit sticks and merges like the other keys",
+                st.settings()["collections"]["nightly"]["limit"] == 1800
+                and st.settings()["collections"]["nightly"]["at"] == "02:00"
+                and st.settings()["collections"]["macs"]["limit"] == 600)
+    s["collections"]["nightly"]["limit"] = 900
+    st.save_settings(s)
     ok &= check("defaults: every collection off, intervals from the design",
-                st.settings()["collections"]["status"] == {"on": False, "every": 5}
+                st.settings()["collections"]["status"] == {"on": False, "every": 5, "limit": 120}
                 and st.settings()["collections"]["nightly"]["at"] == "02:00"
                 and set(st.settings()["collections"]) == set(COLLECTIONS))
     s = st.settings()
     s["collections"]["status"]["on"] = True
     st.save_settings(s)
     ok &= check("a saved setting sticks and the rest stay default",
-                st.settings()["collections"]["status"] == {"on": True, "every": 5}
+                st.settings()["collections"]["status"] == {"on": True, "every": 5, "limit": 120}
                 and st.settings()["collections"]["inactive"]["months"] == 6
                 and st.settings()["snmp"]["version"] == "2c")
     ok &= check("settings are in data/server", (data_dir / "server" / "settings.json").exists())
@@ -83,6 +96,28 @@ def storage():
                    encoding="utf-8-sig")
     ok &= check("import returns the count and replaces the list",
                 st.import_switches(src) == 2 and [r["address"] for r in st.switches()] == ["10.1.1.1", "10.1.1.2"])
+    # M1: a CSV that gives no switches, or a bad address, is refused and the list stays as it was
+    before = st.switches()
+    for label, text in (("wrong headers (0 rows)", "ip,kind\n10.1.1.9,cisco\n"),
+                        ("only empty rows", "address,type\n,,\n"),
+                        ("an address of ..", "address,type\n10.1.1.9,cisco\n..,cisco\n"),
+                        ("an address of .", "address,type\n.,cisco\n"),
+                        ("an address that is all symbols", "address,type\n\\/,cisco\n"),
+                        ("an address with a path in it", "address,type\n..\\..\\x,cisco\n")):
+        bad = data_dir / "bad.csv"
+        bad.write_text(text, encoding="utf-8-sig")
+        try:
+            st.import_switches(bad)
+            refused, why = False, ""
+        except ValueError as exc:
+            refused, why = True, str(exc)
+        ok &= check(f"import refuses {label}, says why, keeps the list",
+                    refused and why and "Nothing was imported" in why and st.switches() == before, why)
+    from server import store as store_mod, web as web_mod
+    ok &= check("one address check, shared by import and the web's switch list",
+                hasattr(store_mod, "valid_address") and web_mod.valid_address is store_mod.valid_address
+                and store_mod.valid_address("10.0.5.1") and store_mod.valid_address("sw-1.lagcc.cuny.edu")
+                and not any(store_mod.valid_address(a) for a in ("", ".", "..", "a..b", "a\\b", "/x", " ")))
 
     ok &= check("switch folder name is the address", switch_dir_name("10.0.5.1") == "10.0.5.1"
                 and switch_dir_name("10.0.5.1:2323") == "10.0.5.1_2323")
@@ -119,6 +154,28 @@ def storage():
     with run_lock(data_dir, "status") as got:
         ok &= check("a lock held by a running process is respected", not got)
     ok &= check("a lock we didn't get isn't deleted", stale.exists())
+    # I5: a PID can be reused after a reboot, so a lock from before the last boot, or older than a day, is stale
+    from server import store as store_mod
+    day_old = time.time() - 25 * 3600
+    os.utime(str(stale), (day_old, day_old))
+    with run_lock(data_dir, "status") as got:
+        ok &= check("a lock older than 24 h is taken over even though its PID is running", got)
+    stale.write_text(str(os.getpid()), encoding="utf-8")
+    real_boot = store_mod.boot_time
+    store_mod.boot_time = lambda: time.time() - 3600                      # booted an hour ago
+    try:
+        before_boot = time.time() - 7200
+        os.utime(str(stale), (before_boot, before_boot))
+        with run_lock(data_dir, "status") as got:
+            ok &= check("a lock from before the last boot is taken over even though its PID is running", got)
+        stale.write_text(str(os.getpid()), encoding="utf-8")                   # written after the boot
+        with run_lock(data_dir, "status") as got:
+            ok &= check("a lock from after the boot with a live PID is still respected", not got)
+    finally:
+        store_mod.boot_time = real_boot
+    boot = store_mod.boot_time()
+    ok &= check("boot time: on Windows from GetTickCount64 (in the past), elsewhere not checked",
+                (boot is not None and 0 < boot < time.time()) if sys.platform == "win32" else boot is None, str(boot))
     stale.unlink()
 
     cfg = ("username netops privilege 15 secret 9 $9$abc\nenable secret 5 $1$xyz\nsnmp-server community s3cr3t RO\n"
@@ -150,15 +207,67 @@ def storage():
         (" ip ospf authentication-key 7 OSPFPLAIN", "OSPFPLAIN"),
         (" client 10.0.0.2 server-key DYNKEY", "DYNKEY"), (" key-string 7 CHAINSECRET", "CHAINSECRET"),
         (" pre-shared-key PSK123", "PSK123"), ("key config-key password-encrypt MASTERKEY", "MASTERKEY"),
+        # C1: the lines the final review found leaking (NX-OS, HSRP/GLBP/VRRP, Aruba, Dell)
+        ("snmp-server user admin network-admin auth md5 0x11aa priv 0x22bb localizedkey", "0x11aa"),
+        ("snmp-server user admin network-admin auth md5 0x11aa priv 0x22bb localizedkey", "0x22bb"),
+        ("snmp-server user admin network-admin auth sha 0x33cc priv aes-128 0x44dd localizedkey", "0x33cc"),
+        ("snmp-server user admin network-admin auth sha 0x33cc priv aes-128 0x44dd localizedkey", "0x44dd"),
+        (" standby 1 authentication md5 key-string 7 HSRPK", "HSRPK"),
+        (" glbp 1 authentication md5 key-string GLBPK", "GLBPK"),
+        ("    authentication md5 key-string NXHSRPK", "NXHSRPK"),          # NX-OS: under hsrp 1
+        ("    authentication text NXTEXTK", "NXTEXTK"),                   # NX-OS: under hsrp 1 / vrrp 1
+        (" standby 1 authentication STBYPLAIN", "STBYPLAIN"),
+        (" standby authentication STBYNOGRP", "STBYNOGRP"),
+        (" standby 1 authentication text STBYTEXT", "STBYTEXT"),
+        (" vrrp 1 authentication text VRRPK", "VRRPK"),
+        (" vrrp 1 authentication md5 key-string VRRPMD5", "VRRPMD5"),
+        ("mgmt-user admin root 3a1f8c0d9e7b6a5f", "3a1f8c0d9e7b6a5f"),
+        ("snmp-server user u auth-prot sha ARUBAAUTH priv-prot AES ARUBAPRIV", "ARUBAAUTH"),
+        ("snmp-server user u auth-prot sha ARUBAAUTH priv-prot AES ARUBAPRIV", "ARUBAPRIV"),
+        ('snmp-server community "DELL COMM2" rw', "DELL"),
+        ('snmp-server community "DELL COMM2" rw', "COMM2"),
+        ('snmp-server host 10.1.1.1 "DELL TRAP" traps v2', "TRAP"),
+        ("snmp-server user u grp auth-sha-key DELLSHAK priv-des-key DELLDESK", "DELLSHAK"),
+        ("snmp-server user u grp auth-sha-key DELLSHAK priv-des-key DELLDESK", "DELLDESK"),
+        ("snmp-server user u grp auth-md5-key DELLMD5K", "DELLMD5K"),
+        ("snmp-server user u grp auth-sha DELLSHAP priv-des DELLDESP", "DELLSHAP"),
+        ("snmp-server user u grp auth-sha DELLSHAP priv-des DELLDESP", "DELLDESP"),
     ]
     ok &= check("every line in the must-be-masked list loses its secret",
                 all(secret not in mask_secrets(line) and "<removed>" in mask_secrets(line) for line, secret in must_mask),
                 str([l for l, sec in must_mask if sec in mask_secrets(l)]))
     must_stay = ["crypto key generate rsa modulus 2048", "key chain OSPF", " key 1", "crypto key zeroize rsa",
                  "crypto key pubkey-chain rsa", "key config-key password-encrypt", " description uplink to core",
-                 "interface Gi1/0/1", "no service password-encryption"]
+                 "interface Gi1/0/1", "no service password-encryption",
+                 # 802.1X, AAA, OSPF and HSRP lines that only look like they might hold a secret
+                 " authentication port-control auto", " authentication host-mode multi-auth",
+                 " authentication order dot1x mab", "aaa authentication login default group tacacs+ local",
+                 " ip ospf authentication message-digest", " ip ospf authentication null",
+                 " standby 1 ip 10.0.0.1", " standby 1 priority 110", " standby 1 preempt",
+                 "radius-server host 10.1.1.1 auth-port 1812 acct-port 1813"]
     ok &= check("every line in the must-stay list is unchanged", all(mask_secrets(l) == l for l in must_stay),
                 str([l for l in must_stay if mask_secrets(l) != l]))
+    shapes = {   # the structure around a secret is kept, so a config diff still reads
+        "snmp-server user admin network-admin auth md5 0x11aa priv 0x22bb localizedkey":
+            "snmp-server user admin network-admin auth md5 <removed> priv <removed> localizedkey",
+        " standby 1 authentication md5 key-string 7 HSRPK": " standby 1 authentication md5 key-string <removed>",
+        " glbp 1 authentication md5 key-string GLBPK": " glbp 1 authentication md5 key-string <removed>",
+        " vrrp 1 authentication text VRRPK": " vrrp 1 authentication text <removed>",
+        "mgmt-user admin root 3a1f8c0d9e7b6a5f": "mgmt-user admin root <removed>",
+        "snmp-server user u auth-prot sha ARUBAAUTH priv-prot AES ARUBAPRIV":
+            "snmp-server user u auth-prot sha <removed> priv-prot AES <removed>",
+        'snmp-server community "DELL COMM2" rw': "snmp-server community <removed> rw",
+        "snmp-server user u grp auth-sha-key DELLSHAK priv-des-key DELLDESK":
+            "snmp-server user u grp auth-sha-key <removed> priv-des-key <removed>",
+    }
+    ok &= check("vendor secret lines keep their shape around <removed>",
+                all(mask_secrets(l) == want for l, want in shapes.items()),
+                str({l: mask_secrets(l) for l, want in shapes.items() if mask_secrets(l) != want}))
+    vendor_cfg = "\n".join(line for line, _ in must_mask)
+    masked_cfg = mask_secrets(vendor_cfg)
+    ok &= check("no secret token survives anywhere in a config made of every must-mask line",
+                not [sec for _, sec in must_mask if sec in masked_cfg],
+                str([sec for _, sec in must_mask if sec in masked_cfg]))
     ok &= check("crypto key generate and a bare key id are left alone",
                 "crypto key generate rsa modulus 2048" in m and "\n key 1\n" in m)
     ok &= check("mask secrets", not any(x in m for x in ("$9$abc", "$1$xyz", "s3cr3t", "AuthPass", "PrivPass",
@@ -241,6 +350,53 @@ def logins():
                 and fake.items[("Port Analyzer server", "cli_secret")] == "newen"
                 and fake.items[("Port Analyzer server", "cli_password")] == "pw")
     ok &= check("prompt never prints a secret", not any("pw" in p or "newen" in p for p in shown))
+
+    # I3: with the store, it asks the SNMP version first; for v3 the username and protocols too (not secret),
+    # saves those in settings.json, then asks only for the secrets that version needs
+    forget_all()
+    st3 = Store(Path(tempfile.mkdtemp(prefix="pa-server-data-")))
+    asked, hidden_asked = [], []
+
+    def ask(answers):
+        it = iter(answers)
+        return lambda p: asked.append(p) or next(it)
+
+    def ask_hidden(answers):
+        it = iter(answers)
+        return lambda p: hidden_asked.append(p) or next(it)
+    typed = ["4", "3", "monv3", "sha-1024", "sha-256", "aes-256", "admin"]      # a bad version and protocol re-ask
+    secrets = ["pw", "", "AUTH-V3-PW", "PRIV-V3-PW"]
+    changed = prompt_and_save(input_fn=ask(typed), getpass_fn=ask_hidden(secrets), store=st3)
+    ok &= check("set-logins v3: version, username and protocols saved in settings.json (names as snmpwalk has them)",
+                st3.settings()["snmp"] == {"version": "3", "username": "monv3", "auth_protocol": "SHA-256",
+                                           "priv_protocol": "AES-256"}, str(st3.settings()["snmp"]))
+    ok &= check("set-logins: the SNMP version is the first question", "version" in asked[0].lower(), str(asked))
+    ok &= check("set-logins v3: asks the auth and priv passwords, never the community",
+                not any("community" in p.lower() for p in hidden_asked) and len(hidden_asked) == 4
+                and fake.items[("Port Analyzer server", "snmp_auth_password")] == "AUTH-V3-PW"
+                and fake.items[("Port Analyzer server", "snmp_priv_password")] == "PRIV-V3-PW", str(hidden_asked))
+    ok &= check("set-logins v3: says the SNMP settings changed, never a secret in a prompt",
+                "snmp settings" in changed and not any("PW" in p for p in asked + hidden_asked), str(changed))
+    ok &= check("set-logins v3: the saved creds are what the collections use",
+                snmp_creds(st3.settings()["snmp"])["auth_password"] == "AUTH-V3-PW")
+    del asked[:], hidden_asked[:]
+    changed = prompt_and_save(input_fn=ask(["", "", "", "", ""]), getpass_fn=ask_hidden(["", "", "", ""]), store=st3)
+    ok &= check("set-logins: Enter keeps the SNMP version, username and protocols",
+                st3.settings()["snmp"]["version"] == "3" and st3.settings()["snmp"]["username"] == "monv3"
+                and st3.settings()["snmp"]["auth_protocol"] == "SHA-256" and changed == []
+                and "[3]" in asked[0] and any("[monv3]" in p for p in asked), str(asked))
+    del asked[:], hidden_asked[:]
+    prompt_and_save(input_fn=ask(["3", "", "none", ""]), getpass_fn=ask_hidden(["", ""]), store=st3)
+    ok &= check("set-logins v3 with no authentication: no privacy either, and no SNMP password asked",
+                st3.settings()["snmp"]["auth_protocol"] == "none" and st3.settings()["snmp"]["priv_protocol"] == "none"
+                and not any("snmp" in p.lower() for p in hidden_asked), str(hidden_asked))
+    del asked[:], hidden_asked[:]
+    prompt_and_save(input_fn=ask(["2c", ""]), getpass_fn=ask_hidden(["", "", "COMM-V2"]), store=st3)
+    ok &= check("set-logins v2c: no username or protocol questions, only the community is asked",
+                st3.settings()["snmp"]["version"] == "2c" and len(asked) == 2
+                and [p for p in hidden_asked if "snmp" in p.lower()] == [hidden_asked[-1]]
+                and "community" in hidden_asked[-1].lower()
+                and fake.items[("Port Analyzer server", "snmp_community")] == "COMM-V2", str(hidden_asked))
 
     forget_all()
     ok &= check("forget_all clears everything", not any(saved().values()))
@@ -367,10 +523,12 @@ def collections():
     st.save_switches([{"address": a, "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "",
                        "name": n} for a, n in (("10.0.0.1", "sw1"), ("10.0.0.2", ""), ("10.0.0.3", "sw3"))])
     NOW = datetime(2026, 12, 8, 9, 5)
+    (root / "2026-07-01" / "status").mkdir(parents=True)                    # older than 90 days: pruned
 
     # status ----------------------------------------------------------------
     fake = {"status": lambda sw, creds, s: {"uptime": 100, "ports": {"Gi1/0/1": {"oper": "up"}}}}
     rec = collect.run("status", st, now=NOW, readers=fake)
+    ok &= check("the day's first run prunes old status/macs", not (root / "2026-07-01" / "status").exists())
     lines = (root / "2026-12-08/status/status.jsonl").read_text("utf-8").splitlines()
     ok &= check("status: one line per switch", len(lines) == len(st.switches()), str(lines))
     first = json.loads(lines[0])
@@ -382,7 +540,9 @@ def collections():
         (root / "2026-12-08/runs.jsonl").read_text("utf-8").splitlines()[-1]) == rec)
 
     slow = {"status": lambda sw, c, s: time.sleep(5) if sw["address"] == "10.0.0.2" else {"ports": {}}}
-    st.save_settings({**st.settings(), "snmp_timeout": 1})
+    s = st.settings()
+    s["collections"]["status"]["limit"] = 1
+    st.save_settings(s)
     started = time.monotonic()
     rec = collect.run("status", st, now=NOW, readers=slow)
     ok &= check("slow switch: the others finish, it's recorded as timed out",
@@ -390,6 +550,32 @@ def collections():
     ok &= check("slow switch: the run doesn't wait for it", time.monotonic() - started < 4)
     ok &= check("timed out says after how long",
                 [s["why"] for s in rec["switches"] if s["address"] == "10.0.0.2"] == ["timed out after 1 s"])
+
+    # I1: each collection's own limit is the per-switch time limit (not cli_timeout / snmp_timeout)
+    limits = {}
+    real_each = collect.for_each_switch
+
+    def spy(rows, fn, parallel, limit):
+        limits[current[0]] = limit
+        return []
+    s = st.settings()
+    for name, lim in (("status", 77), ("macs", 66), ("nightly", 55), ("inactive", 44)):
+        s["collections"][name]["limit"] = lim
+    s["cli_timeout"], s["snmp_timeout"] = 5, 3
+    st.save_settings(s)
+    collect.for_each_switch = spy
+    try:
+        for name in COLLECTIONS:
+            current = [name]
+            collect.run(name, st, now=NOW - timedelta(days=400), readers={name: lambda *a: {}})
+    finally:
+        collect.for_each_switch = real_each
+    ok &= check("run passes the collection's own limit to for_each_switch",
+                limits == {"status": 77.0, "macs": 66.0, "nightly": 55.0, "inactive": 44.0}, str(limits))
+    s = st.settings()
+    for name in COLLECTIONS:
+        s["collections"][name]["limit"] = {"status": 1, "macs": 600, "nightly": 900, "inactive": 900}[name]
+    st.save_settings(s)
 
     def broken(sw, c, s):
         if sw["address"] == "10.0.0.3":
@@ -491,7 +677,6 @@ def collections():
     save("cli_username", "netops"); save("cli_password", "sw-pass"); save("cli_secret", "en-secret")
     old_day = root / "2026-11-01" / "nightly"
     old_day.mkdir(parents=True)
-    (root / "2026-07-01" / "status").mkdir(parents=True)                    # older than 90 days: pruned
     night = datetime(2026, 12, 8, 2, 0)
     rec = collect.run("nightly", st, now=night)
     ok &= check("nightly: three switches read, the unreachable one failed",
@@ -542,13 +727,52 @@ def collections():
     md = (root / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
     ok &= check("nightly: changes.md written, the unreachable switch named with tonight's date",
                 "unreachable since 2026-12-08" in md and "## dead" in md and "First snapshot" in md, md)
-    ok &= check("nightly: old status/macs pruned", not (root / "2026-07-01" / "status").exists())
     names = {r["address"]: r["name"] for r in st.switches()}
     ok &= check("nightly: names learned fill only empty names",
                 names[switches[0]["address"]] == "DEMO-IDF-E3" and names[switches[1]["address"]] == "keep-me"
                 and names[switches[2]["address"]] == "CORE-1" and names[switches[3]["address"]] == "dead", str(names))
     for server in (cisco, dell, nexus):
         server.stop()
+
+
+def daily_prune():
+    """M6: pruning runs once a day from whichever collection runs first, so it still happens with nightly off."""
+    global ok
+    print("daily prune")
+    from server import collect
+    keyring.set_keyring(FakeKeyring())
+    data_dir = Path(tempfile.mkdtemp(prefix="pa-server-data-"))
+    root = Path(tempfile.mkdtemp(prefix="pa-server-logs-"))
+    st = Store(data_dir)
+    s = st.settings()
+    s["log_root"] = str(root)
+    s["collections"]["status"]["on"] = True                                  # nightly stays off
+    st.save_settings(s)
+    st.save_switches([{"address": "10.0.0.1", "type": "cisco_ios", "protocol": "telnet", "building": "",
+                       "location": "", "name": "sw1"}])
+    for sub in ("status", "macs", "nightly"):
+        (root / "2026-07-01" / sub).mkdir(parents=True)
+    (root / "2026-11-30" / "status").mkdir(parents=True)                    # 8 days old: kept
+    reader = {"status": lambda sw, c, s_: {"ports": {}}}
+    collect.run("status", st, now=datetime(2026, 12, 8, 9, 0), readers=reader)
+    ok &= check("nightly off: a status run prunes old status and macs folders",
+                not (root / "2026-07-01" / "status").exists() and not (root / "2026-07-01" / "macs").exists()
+                and (root / "2026-07-01" / "nightly").exists() and (root / "2026-11-30" / "status").exists())
+    (root / "2026-07-02" / "status").mkdir(parents=True)
+    collect.run("status", st, now=datetime(2026, 12, 8, 9, 5), readers=reader)
+    ok &= check("pruning runs once a day: a later run the same day doesn't prune again",
+                (root / "2026-07-02" / "status").exists())
+    collect.run("status", st, now=datetime(2026, 12, 9, 0, 0), readers=reader)
+    ok &= check("the next day's first run prunes again", not (root / "2026-07-02" / "status").exists())
+    ok &= check("the once-a-day marker lives in data/server, not in the logs",
+                any(p.name.startswith("pruned") for p in (data_dir / "server").iterdir())
+                and not any(p.name.startswith("pruned") for p in root.iterdir()))
+    s = st.settings()
+    s["collections"]["status"]["on"] = False
+    st.save_settings(s)
+    (root / "2026-07-03" / "status").mkdir(parents=True)
+    collect.run("status", st, now=datetime(2026, 12, 10, 0, 0), readers=reader)
+    ok &= check("a turned-off collection doesn't run, so it doesn't prune", (root / "2026-07-03" / "status").exists())
 
 
 def commands():
@@ -638,6 +862,31 @@ def commands():
                 and ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"] in calls
                 and ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in calls, str(calls))
     ok &= check("sync says what it did, one line per collection", "macs: off" in said[1], str(said))
+    # M2: schtasks never waits on the keyboard (a password prompt would hang the page or update.bat)
+    seen_kw = {}
+    real_sub_run = tasks.subprocess.run
+
+    class Done:
+        returncode, stdout, stderr = 0, "SUCCESS", ""
+    tasks.subprocess.run = lambda cmd, **kw: seen_kw.update(kw) or Done()
+    try:
+        tasks._schtasks(["/Query"])
+    finally:
+        tasks.subprocess.run = real_sub_run
+    ok &= check("schtasks gets stdin=DEVNULL", seen_kw.get("stdin") is tasks.subprocess.DEVNULL, str(seen_kw))
+    # I4: sync's report says per collection whether Task Scheduler took the change
+    denied = lambda args: (1, "ERROR: Access is denied.")
+    old = st.settings()
+    cfg["collections"]["status"]["on"] = not cfg["collections"]["status"]["on"]
+    st.save_settings(cfg)
+    rep = tasks.sync_report(st, run=denied, old_settings=old)
+    ok &= check("sync_report: one entry for the changed collection, marked failed, with Task Scheduler's words",
+                len(rep) == 1 and rep[0]["collection"] == "status" and rep[0]["ok"] is False
+                and "Access is denied" in rep[0]["text"] and rep[0]["applied"] == 0, str(rep))
+    ok &= check("sync still returns the same lines (for the command line)",
+                tasks.sync(st, run=denied, old_settings=old) == [r["text"] for r in rep])
+    cfg["collections"]["status"]["on"] = old["collections"]["status"]["on"]
+    st.save_settings(cfg)
     missing = lambda args: (1, "ERROR: The system cannot find the file specified.")
     ok &= check("missing task reported, not created",
                 "not set up" in " ".join(tasks.sync(st, run=missing)) and len(tasks.sync(st, run=missing)) == 4)
@@ -692,6 +941,22 @@ def commands():
     ok &= check("import-switches replaces the list", code == 0 and [r["address"] for r in st.switches()] == ["10.9.9.9"], text)
     code, _ = run_cli(["import-switches", str(data_dir / "nope.csv")])
     ok &= check("import-switches of a missing file -> exit 1", code == 1)
+    wrong = data_dir / "wrong.csv"
+    wrong.write_text("ip,kind\n10.9.9.8,cisco\n", "utf-8")
+    code, text = run_cli(["import-switches", str(wrong)])
+    ok &= check("import-switches that finds no switches -> exit 1, says why, list kept",
+                code == 1 and "Imported" not in text and "address" in text
+                and [r["address"] for r in st.switches()] == ["10.9.9.9"], text)
+    got_store = {}
+    real_prompt = cli_main.logins.prompt_and_save
+    cli_main.logins.prompt_and_save = lambda **kw: got_store.update(kw) or ["snmp settings"]
+    try:
+        code, text = run_cli(["set-logins"])
+    finally:
+        cli_main.logins.prompt_and_save = real_prompt
+    ok &= check("set-logins hands the store over, so the SNMP version and v3 names are saved in settings.json",
+                code == 0 and isinstance(got_store.get("store"), Store)
+                and got_store["store"].settings_file == st.settings_file and "snmp settings" in text, text)
     st.save_switches(rows)
 
     # check-access -----------------------------------------------------------
@@ -887,6 +1152,53 @@ def pages():
         ok &= check(f"bad collections change refused: {bad}", c.post("/api/collections", json=bad).status_code == 400)
     ok &= check("refused changes saved nothing", st.settings()["collections"]["status"]["every"] == 10
                 and st.settings()["collections"]["inactive"]["day"] == "SUN")
+    ok &= check("the per-switch limit can't be changed from the page", c.post(
+        "/api/collections", json={"name": "status", "limit": 5}).status_code == 400)
+
+    # I4: Task Scheduler refuses the change -> the old settings come back, nothing is logged, the error is returned
+    denied_calls = []
+
+    def denied_run(args):
+        denied_calls.append(list(args))
+        if args[0] == "/Query":
+            return fake_run(args)
+        return 1, "ERROR: Access is denied."
+    denied_client = web.create_app(st, run_tasks=denied_run, user_fn=lambda req: "DOMAIN\\tester").test_client()
+    before_settings = st.settings()
+    log_before = (root / "settings-log.jsonl").read_text("utf-8")
+    r = denied_client.post("/api/collections", json={"name": "macs", "on": True})
+    body = r.get_json() or {}
+    ok &= check("task change refused: the settings are put back", st.settings() == before_settings,
+                str(st.settings()["collections"]["macs"]))
+    ok &= check("task change refused: no change logged", (root / "settings-log.jsonl").read_text("utf-8") == log_before)
+    ok &= check("task change refused: the error is returned, not ok",
+                r.status_code != 200 and body.get("ok") is False and "Access is denied" in body.get("error", "")
+                and "macs" in body.get("error", ""), str(body))
+    del denied_calls[:]
+    r = denied_client.post("/api/collections", json={"name": "status", "on": True, "every": 15})
+    ok &= check("a refused first step: settings put back, and nothing to undo",
+                st.settings() == before_settings and r.status_code != 200
+                and [a for a in denied_calls if a[0] == "/Change"] == [["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"]],
+                str(denied_calls))
+    applied_then_denied = []
+
+    def half_run(args):
+        applied_then_denied.append(list(args))
+        if args[0] == "/Query":
+            return fake_run(args)
+        return (1, "ERROR: Access is denied.") if "/RI" in args else (0, "SUCCESS")
+    half_client = web.create_app(st, run_tasks=half_run, user_fn=lambda req: "DOMAIN\\tester").test_client()
+    r = half_client.post("/api/collections", json={"name": "status", "on": True, "every": 15})
+    changes_made = [a for a in applied_then_denied if a[0] == "/Change"]
+    ok &= check("when the first step went through and the second didn't, the first is undone",
+                st.settings() == before_settings and r.status_code != 200
+                and changes_made[0] == ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"]
+                and ["/Change", "/TN", "Port Analyzer server - status", "/DISABLE"] in changes_made[1:],
+                str(changes_made))
+    col = c.get("/collections").get_data(as_text=True)
+    ok &= check("collections page shows each collection's time limit per switch (read-only)",
+                "Time limit per switch" in col and "120 s" in col and "600 s" in col and "900 s" in col
+                and 'data-key="limit"' not in col, col[:3000])
 
     ok &= check("settings page never shows a login", b"pw" not in c.get("/settings").data)
     settings_page = c.get("/settings").get_data(as_text=True)
@@ -1011,10 +1323,20 @@ def install_files():
                 and any("Register-ScheduledTask" in ln and "-Password $plainPassword" in ln for ln in secret_lines)
                 and "ProcessModel.Password = $plainPassword" in ps1
                 and not any(re.search(r"Invoke-Exe|Start-Process|&\s*\$", ln) for ln in secret_lines))
-    ok &= check("tasks: same names, no overlapping runs, minute tasks repeat for ever, local clock times",
-                "-MultipleInstances IgnoreNew" in ps1 and "-RepetitionInterval" in ps1
+    ok &= check("tasks: same names, overlaps start (the run lock records the skip), minute tasks repeat for ever, local clock times",
+                "-MultipleInstances Parallel" in ps1 and "IgnoreNew" not in ps1 and "-RepetitionInterval" in ps1
                 and "Repetition.Duration = ''" in ps1 and "StartBoundary" in ps1
                 and "-TaskName $task.Name" in ps1 and "-TaskPath '\\'" in ps1)
+    at = ps1.find("function Grant-TaskAccess(")
+    grant = ps1[at:ps1.find("\n}", at)] if at >= 0 else ""
+    ok &= check("setup gives the service account full access to each task (so the website can /Change it)",
+                grant != "" and "Schedule.Service" in grant and "GetFolder('\\')" in grant and "GetTask(" in grant
+                and "GetSecurityDescriptor(0xF)" in grant and "(A;;FA;;;" in grant
+                and "SetSecurityDescriptor(" in grant and "NTAccount" in grant and "Translate(" in grant
+                and "SecurityIdentifier" in grant
+                and re.search(r"Register-ScheduledTask[^\n]*\n(?:.*\n){0,6}?.*Grant-TaskAccess", ps1) is not None)
+    ok &= check("setup makes the log folder absolute and stops if its drive doesn't exist",
+                "[IO.Path]::GetFullPath" in ps1 and "GetPathRoot" in ps1 and "doesn't exist" in ps1)
     ok &= check("setup saves the service account as run_as, and the log root, through Store",
                 "run_as" in ps1 and "log_root" in ps1 and "save_settings" in ps1 and "PortAnalyzerLogs" in ps1)
     ok &= check("setup re-creates the tasks from `tasks definitions`, then syncs on/off, and says re-running is safe",
@@ -1038,6 +1360,7 @@ def main():
     logins()
     changes()
     collections()
+    daily_prune()
     commands()
     pages()
     install_files()

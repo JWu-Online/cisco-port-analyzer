@@ -214,8 +214,35 @@ function New-ServerTaskDefinition([string]$name, [string[]]$taskArgs) {
     }
     # Local time with no zone (as schtasks does), so the task keeps its clock time across daylight saving.
     $trigger.StartBoundary = $start.ToString('yyyy-MM-ddTHH:mm:ss')
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # Parallel: a run that starts while the last one is still going exits at once and records "skipped: previous
+    # run still going" (the run lock), which is what the Collections page counts (otherwise Task Scheduler drops it unseen).
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     return @{ User = $opt['RU']; Task = (New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings) }
+}
+
+function Grant-TaskAccess([string]$taskName, [string]$account) {
+    # The website's app pool runs as the service account and turns collections on and off with schtasks /Change.
+    # Task Scheduler's default rights let a task's own account only read and run it, so give it full access.
+    try {
+        $sid = (New-Object System.Security.Principal.NTAccount($account)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        Stop-Setup "Couldn't find the account ${account}: $($_.Exception.Message)"
+    }
+    $ace = "(A;;FA;;;$sid)"
+    try {
+        $service = New-Object -ComObject Schedule.Service
+        $service.Connect()
+        $task = $service.GetFolder('\').GetTask($taskName)
+        $sd = $task.GetSecurityDescriptor(0xF)
+        if ($sd.Contains($ace)) { return }
+        # The new entry goes at the end of the DACL (D:...), before the SACL (S:...) if there is one.
+        $saclAt = $sd.IndexOf('S:')
+        if ($saclAt -ge 0) { $sd = $sd.Insert($saclAt, $ace) } else { $sd = $sd + $ace }
+        $task.SetSecurityDescriptor($sd, 0)
+    } catch {
+        Write-Warn "Couldn't let $account change '$taskName': $($_.Exception.Message)"
+        Write-Warn 'The Collections page will say Task Scheduler refused when it turns that collection on or off.'
+    }
 }
 
 
@@ -281,6 +308,16 @@ $defaultLogRoot = if ($settings -and $settings.log_root) { $settings.log_root } 
 $Account = Read-DomainName 'Service account the collections and the website run as (DOMAIN\name)' $defaultAccount
 $Group = Read-DomainName 'Domain group allowed to open the website and the share (DOMAIN\group)' $defaultGroup
 $LogRoot = Read-Answer 'Folder for the logs' $defaultLogRoot
+# Absolute, so the tasks (which start in the app folder) and the website (which may not) read the same folder.
+try {
+    $LogRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($App, $LogRoot))
+} catch {
+    Stop-Setup "'$LogRoot' isn't a folder path: $($_.Exception.Message)"
+}
+$logDrive = [IO.Path]::GetPathRoot($LogRoot)
+if (-not $logDrive -or -not (Test-Path -LiteralPath $logDrive)) {
+    Stop-Setup "The drive $logDrive for the logs doesn't exist on this server. Run SetupServer.bat again and pick a folder on a drive it has."
+}
 if ($LogRoot.Length -gt 3) { $LogRoot = $LogRoot.TrimEnd('\') }
 do {
     $securePassword = Read-Host -AsSecureString "   Password for $Account (hidden; for the scheduled tasks and the website; not saved by setup)"
@@ -326,7 +363,8 @@ $count = "$countOut".Trim()
 if ($count -eq '0') {
     $pcList = Join-Path $DataDir 'switches.csv'
     if (Test-Path -LiteralPath $pcList) {
-        Invoke-Python @('-m', 'server', 'import-switches', $pcList) 'Importing the switch list'
+        & $Py -m server import-switches $pcList
+        if ($LASTEXITCODE -ne 0) { Write-Warn "The switch list wasn't imported (see above). Add the switches on the website's Server settings page." }
     } else {
         Write-Note "No data\switches.csv to start from. Add the switches on the website's Server settings page."
     }
@@ -401,6 +439,7 @@ try {
         } catch {
             Stop-Setup "Task Scheduler couldn't make '$($task.Name)': $($_.Exception.Message) (Is the password right?)"
         }
+        Grant-TaskAccess $task.Name $Account
         Write-Note "Made: $($task.Name)"
     }
     Write-Note 'Turning each collection on or off as the settings say:'

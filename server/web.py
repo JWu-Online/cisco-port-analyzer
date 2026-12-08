@@ -24,13 +24,12 @@ from flask import Flask, abort, g, jsonify, render_template, request
 import switches as sw
 
 from . import changes, logins, tasks
-from .store import COLLECTIONS, SWITCH_FIELDS, log_setting_change, switch_dir_name
+from .store import COLLECTIONS, SWITCH_FIELDS, log_setting_change, switch_dir_name, valid_address
 
 APP_DIR = Path(__file__).resolve().parent.parent
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
-ADDRESS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_-]*$")
 DAYS_PER_PAGE = 30
 SKIPPED = "skipped"                 # collect.run's note for an overlap starts with this
 LOGIN_LABELS = [("cli_username", "Switch login username"), ("cli_password", "Switch login password"),
@@ -315,7 +314,7 @@ def _clean_switches(payload):
         address = str(row.get("address") or "").strip()
         if not address:
             continue
-        if not ADDRESS.match(address) or ".." in address:
+        if not valid_address(address):
             return None, f"Row {n}: {address!r} isn't an address or host name."
         vtype = sw.clean_type(str(row.get("type") or ""))
         if not vtype:
@@ -479,11 +478,21 @@ def create_app(store, run_tasks=tasks._schtasks, user_fn=None):
         settings = copy.deepcopy(old)
         settings["collections"][name] = new
         store.save_settings(settings)
+        report = tasks.sync_report(store, run_tasks, old_settings=old)
+        failed = [e for e in report if not e["ok"]]
+        if failed:
+            # Task Scheduler didn't take it (the task isn't set up, or this account may not change it): put the
+            # settings back so they never say something the task doesn't do, and undo any step that went through.
+            store.save_settings(old)
+            if any(e["applied"] for e in failed):
+                tasks.sync_report(store, run_tasks, old_settings=settings)
+            return jsonify({"ok": False, "error": "; ".join(e["text"] for e in failed) +
+                            ". The settings were left as they were."}), 502
+        said = [e["text"] for e in report]
         now = datetime.now()
         for key in new:
             if new[key] != old["collections"][name].get(key):
                 log_setting_change(root(), g.user, f"{name}.{key}", old["collections"][name].get(key), new[key], now)
-        said = tasks.sync(store, run_tasks, old_settings=old)
         note = ""
         if new.get("day") != old["collections"][name].get("day"):
             note = "The new day applies when the scheduled tasks are set up again (SetupServer.bat)."
