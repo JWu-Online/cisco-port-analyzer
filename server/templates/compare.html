@@ -60,7 +60,8 @@
         {% for l in d.config.removed %}<li class="del"><span class="sign" aria-label="removed">&minus;</span>{{ l }}</li>{% endfor %}
         {% for l in d.config.added %}<li class="add"><span class="sign" aria-label="added">+</span>{{ l }}</li>{% endfor %}
       </ul>
-      {% else %}<p class="empty">The configuration is the same.</p>{% endif %}
+      {% elif d.config_note %}<p>{{ d.config_note }}</p>
+      {% else %}<p class="empty">The configuration is the same, or there is no saved configuration on one of the days to compare.</p>{% endif %}
     </section>
     {% endif %}
 {% endblock %}

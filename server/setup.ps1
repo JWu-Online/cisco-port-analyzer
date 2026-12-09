@@ -522,8 +522,10 @@ Write-TextFile $InstalledFile ($marker | ConvertTo-Json)
 Write-Step "Switch logins and the access check (as $Account)"
 Write-Note "The switch logins are saved in $Account's Windows Credential Manager, so they are typed in a"
 Write-Note "window that runs as that account. Windows (runas) asks for $Account's password once more, here;"
-Write-Note 'then a new window opens. It asks for each switch login (Enter keeps a saved one), checks every'
-Write-Note 'switch with them (check-access), and waits for a key. The scheduled tasks are already set up.'
+Write-Note 'then a new window opens. It asks for the SNMP login (Enter keeps a saved one), checks every switch'
+Write-Note 'with it (check-access), and waits for a key. The scheduled tasks are already set up. Only the config'
+Write-Note 'backup collection logs in (telnet/SSH): to type that login too, run set-logins --cli, or turn config'
+Write-Note 'backup on first.'
 $inner = "cmd /c title Port Analyzer server logins & cd /d \`"$App\`" && .venv\Scripts\python.exe -m server set-logins " +
          '& .venv\Scripts\python.exe -m server check-access & pause'
 $runasArgs = "/user:$Account `"$inner`""

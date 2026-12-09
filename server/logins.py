@@ -90,8 +90,9 @@ def ask_snmp(store, input_fn=input):
     return snmp
 
 
-def prompt_and_save(input_fn=input, getpass_fn=getpass.getpass, store=None):
+def prompt_and_save(input_fn=input, getpass_fn=getpass.getpass, store=None, cli=True):
     """Ask for each login; Enter keeps the saved one. Returns the names that changed. Never prints a secret.
+    cli=False leaves the CLI login (username, password, enable secret) alone: only config backup logs in.
     With the store, the SNMP version (and for v3 the username and protocols) comes first and is saved in
     settings.json; then only the SNMP secrets that version needs are asked."""
     changed = []
@@ -103,6 +104,8 @@ def prompt_and_save(input_fn=input, getpass_fn=getpass.getpass, store=None):
             changed.append("snmp settings")
     have = saved()
     for name in NAMES:
+        if not cli and name.startswith("cli_"):
+            continue
         if snmp is not None and name.startswith("snmp_") and not tracker._needed(snmp, name[len("snmp_"):]):
             continue
         label = _LABELS[name] + (" [saved, Enter keeps it]" if have[name] else "") + ": "

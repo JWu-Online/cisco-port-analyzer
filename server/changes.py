@@ -3,11 +3,16 @@ What changed since last night: compares a switch's nightly snapshot with its pre
 
 A snapshot is the folder <log_root>/<day>/nightly/<switch_dir_name(address)>/ (see the nightly collector); it is
 "good" when meta.json is there. write_changes() puts changes.md (for a person) and changes.json next to them.
+
+The config text comes from the config backup collection (<day>/config/<switch>/config.txt) or, on days before that
+existed, from the nightly snapshot (<day>/nightly/<switch>/config.txt). A day with neither has no config to compare:
+the diff then goes against the newest earlier day that has one.
 """
 
 import difflib
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .store import _atomic_write, mask_secrets, switch_dir_name
@@ -15,6 +20,7 @@ from .store import _atomic_write, mask_secrets, switch_dir_name
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}$")
 # Lines that change every night without anyone touching the switch.
 _NOISE = ("Current configuration", "Last configuration change", "NVRAM config last updated", "ntp clock-period")
+CONFIG_CHANGED = "The configuration changed (turn on config backup to see what)."
 
 
 def _read_json(folder, name, default):
@@ -41,11 +47,43 @@ def previous_snapshot(root, address, before_day):
     return None
 
 
-def _config_lines(folder):
-    """The config's lines worth comparing, or None when the snapshot has no config.txt (the SNMP nightly saves
-    none): no config to compare, which is not an empty config."""
+def _config_in(root, day, dirname):
+    """<day>/config/<dir>/config.txt, else the old <day>/nightly/<dir>/config.txt, else None."""
+    for sub in ("config", "nightly"):
+        path = Path(root) / day / sub / dirname / "config.txt"
+        if path.is_file():
+            return path
+    return None
+
+
+def _config_file(root, day, address):
+    """The saved config of this switch on this day (see _config_in), or None."""
+    return _config_in(root, day, switch_dir_name(address))
+
+
+def _config_before(root, dirname, before_day):
+    """The newest config of this switch from a day earlier than before_day, or None."""
+    for day in _days(root):
+        if day < before_day:
+            path = _config_in(root, day, dirname)
+            if path:
+                return path
+    return None
+
+
+def _snapshot_place(folder):
+    """(log root, day, switch folder name) of a snapshot folder <root>/<day>/nightly/<dir>."""
+    folder = Path(folder)
+    return folder.parent.parent.parent, folder.parent.parent.name, folder.name
+
+
+def _config_lines(path):
+    """The config's lines worth comparing, or None when there is no config file: no config to compare, which is
+    not an empty config."""
+    if path is None:
+        return None
     try:
-        text = (Path(folder) / "config.txt").read_text(encoding="utf-8", errors="replace")
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     lines = [l.rstrip() for l in mask_secrets(text).splitlines()]
@@ -53,16 +91,31 @@ def _config_lines(folder):
 
 
 def _config_diff(old, new):
+    """old, new: config file paths (or None)."""
     a, b = _config_lines(old), _config_lines(new)
     added, removed = [], []
     if a is None or b is None:                # one side has no config: never show the other as all added/removed
-        return {"added": added, "removed": removed}
+        return {"added": added, "removed": removed}, False
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag in ("replace", "delete"):
             removed += a[i1:i2]
         if tag in ("replace", "insert"):
             added += b[j1:j2]
-    return {"added": added, "removed": removed}
+    return {"added": added, "removed": removed}, True
+
+
+def _config_note(old_meta, new_meta):
+    """CONFIG_CHANGED when the switch says (config_changed_s, Cisco only) its config changed after the previous
+    snapshot was taken; else ""."""
+    secs = new_meta.get("config_changed_s")
+    if isinstance(secs, bool) or not isinstance(secs, (int, float)):
+        return ""
+    try:
+        now = datetime.fromisoformat(new_meta["when"])
+        before = datetime.fromisoformat(old_meta["when"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return CONFIG_CHANGED if now - timedelta(seconds=secs) > before else ""
 
 
 def _port_changes(old, new):
@@ -112,18 +165,25 @@ def _neighbor_set(folder):
             for n in _read_json(folder, "neighbors.json", [])}
 
 
-def diff_switch(old, new, failed_since=""):
-    """Compare two snapshot folders (either may be None). failed_since: the first night the switch was unreachable."""
+def diff_switch(old, new, failed_since="", old_config=None):
+    """Compare two snapshot folders (either may be None). failed_since: the first night the switch was unreachable.
+    old_config: the older config file to compare with; by default the old snapshot's day's, else the newest before."""
     old_meta = _read_json(old, "meta.json", {}) if old else {}
     new_meta = _read_json(new, "meta.json", {}) if new else {}
     d = {"address": new_meta.get("address") or old_meta.get("address", ""),
          "name": new_meta.get("name") or old_meta.get("name", ""),
-         "config": {"added": [], "removed": []}, "ports": [], "members": [],
+         "config": {"added": [], "removed": []}, "config_note": "", "ports": [], "members": [],
          "neighbors": {"appeared": [], "gone": []}, "rebooted": False,
          "unreachable_since": failed_since if not new else "", "first_snapshot": bool(new and not old)}
     if not (old and new):
         return d
-    d["config"] = _config_diff(old, new)
+    root, new_day, dirname = _snapshot_place(new)
+    old_root, old_day, _ = _snapshot_place(old)
+    if old_config is None:
+        old_config = _config_in(old_root, old_day, dirname) or _config_before(old_root, dirname, old_day)
+    d["config"], compared = _config_diff(old_config, _config_in(root, new_day, dirname))
+    if not compared:
+        d["config_note"] = _config_note(old_meta, new_meta)
     d["ports"] = _port_changes(old, new)
     d["members"] = _member_changes(old_meta, new_meta)
     d["rebooted"] = _rebooted(old_meta, new_meta)
@@ -133,7 +193,7 @@ def diff_switch(old, new, failed_since=""):
 
 
 def _has_change(d):
-    return bool(d["config"]["added"] or d["config"]["removed"] or d["ports"] or d["members"] or d["rebooted"]
+    return bool(d["config"]["added"] or d["config"]["removed"] or d["config_note"] or d["ports"] or d["members"] or d["rebooted"]
                 or d["neighbors"]["appeared"] or d["neighbors"]["gone"] or d["unreachable_since"] or d["first_snapshot"])
 
 
@@ -190,6 +250,8 @@ def _section(d):
     if d["neighbors"]["appeared"] or d["neighbors"]["gone"]:
         out += ["Neighbors:"] + [f"- appeared: {n}" for n in d["neighbors"]["appeared"]] \
             + [f"- gone: {n}" for n in d["neighbors"]["gone"]] + [""]
+    if d["config_note"]:
+        out += ["Configuration:", f"- {d['config_note']}", ""]
     if d["config"]["added"] or d["config"]["removed"]:
         out += ["Configuration:"] + [f"- removed: {l.strip()}" for l in d["config"]["removed"]] \
             + [f"- added: {l.strip()}" for l in d["config"]["added"]] + [""]
@@ -206,7 +268,8 @@ def write_changes(root, day, switches, failed):
         old = previous_snapshot(root, address, day)
         if new is None and address not in failed:
             continue                      # no snapshot and not reported failed: nothing to say
-        d = diff_switch(old, new, failed.get(address, ""))
+        before = _config_before(root, switch_dir_name(address), day) if new else None
+        d = diff_switch(old, new, failed.get(address, ""), old_config=before)
         d["address"] = d["address"] or address
         d["name"] = d["name"] or sw.get("name", "")
         if _has_change(d):

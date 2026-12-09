@@ -108,7 +108,7 @@ piece (the collecting and keeping, with no rules, alerts or syslog yet).
 
 ## Server collector (built; the first piece of the network monitor)
 
-Runs on the department's Windows Server VM: scheduled SNMP and CLI collections into dated folders, what changed each
+Runs on the department's Windows Server VM: scheduled collections (SNMP, plus an optional config backup over telnet/SSH) into dated folders, what changed each
 day, and web pages (IIS) to read it. The PC app is unchanged. The user guide is README's "Server (background
 documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collector-design.md`.
 
@@ -122,6 +122,20 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
     No file, log, page or URL ever has one. The pages never take a password; logins are typed on the VM through
     `set-logins`.
   - SNMP is read-only (GETBULK). CLI sessions run `show` commands only.
+  - **Five collections:** `status`, `macs`, `nightly`, `inactive` read over SNMP and never log in (an SNMP failure is
+    that switch's `problem`; nothing falls back to a login). `config` (config backup) is off by default and is the
+    only one that logs in: `<day>/config/<switch>/config.txt` through `mask_secrets`. `nightly` no longer writes
+    `config.txt`; its meta.json has `config_changed_s` (Cisco).
+  - **Config diffs** (`changes.py`): per day, `config/<dir>/config.txt`, else the old `nightly/<dir>/config.txt`; the
+    diff goes against the newest earlier day that has either. A missing config on either side is no diff. If
+    `config_changed_s` says it changed after the previous snapshot and there's no text to diff, the report says
+    "The configuration changed (turn on config backup to see what)."
+  - **`check-access`** tests SNMP on every switch; the CLI login only when `collections.config.on` (else the CLI column
+    says "not used (config backup is off)" and no CLI session opens). **`set-logins`** asks for the SNMP login; the
+    CLI login too when config is on or `--cli` is given.
+  - **Existing installs:** only `setup.ps1` creates tasks (it needs the account's password); `tasks sync` only
+    /Changes. A missing `config` task gives `tasks.CONFIG_NOT_SET_UP` ("run SetupServer.bat again") and the page puts
+    the old settings back.
   - **Campus rule: each collection runs at most once a day, on weekdays, inside business hours** (settings `hours`,
     default MON-FRI 09:00-17:00). Tasks are weekly triggers on those days at each collection's `at`; the page refuses
     other times and weekend days; `collect.run` itself skips a run outside the hours or a second real run that day

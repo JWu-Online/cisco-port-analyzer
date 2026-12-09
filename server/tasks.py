@@ -15,6 +15,10 @@ from .store import COLLECTIONS
 
 TASK_PREFIX = "Port Analyzer server - "
 NOT_SET_UP = "not set up: run SetupServer.bat"
+# The config task was added after servers were already set up; only SetupServer.bat (it has the account's password)
+# can create a task, so an older server needs it run again.
+CONFIG_NOT_SET_UP = ("The config backup task isn't set up on this server yet. Run SetupServer.bat again "
+                     "(as administrator) to add it.")
 
 
 def _schtasks(args):
@@ -104,8 +108,10 @@ def sync_report(store, run=_schtasks, old_settings=None):
                 code, text = 1, str(exc)
             if code != 0:
                 entry["ok"] = False
-                entry["text"] = (f"{name}: {NOT_SET_UP}" if _missing(text)
-                                 else f"{name}: Task Scheduler said: {text.strip()}")
+                if _missing(text):
+                    entry["text"] = CONFIG_NOT_SET_UP if name == "config" else f"{name}: {NOT_SET_UP}"
+                else:
+                    entry["text"] = f"{name}: Task Scheduler said: {text.strip()}"
                 break
             entry["applied"] += 1
         else:

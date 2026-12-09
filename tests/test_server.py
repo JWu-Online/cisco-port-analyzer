@@ -32,7 +32,7 @@ import keyring.backend  # noqa: E402
 import keyring.errors  # noqa: E402
 from server.logins import (NAMES, cli_login, forget_all, prompt_and_save, save, saved,  # noqa: E402
                            snmp_creds)
-from server.changes import diff_switch, failed_since, previous_snapshot, write_changes  # noqa: E402
+from server.changes import _config_file, diff_switch, failed_since, previous_snapshot, write_changes  # noqa: E402
 
 ok = True
 
@@ -405,6 +405,16 @@ def logins():
                 and "community" in hidden_asked[-1].lower()
                 and fake.items[("Port Analyzer server", "snmp_community")] == "COMM-V2", str(hidden_asked))
 
+    # SNMP only: no CLI question, nothing CLI saved or changed
+    forget_all()
+    del asked[:], hidden_asked[:]
+    changed = prompt_and_save(input_fn=ask(["2c"]), getpass_fn=ask_hidden(["COMM-ONLY"]), store=st3, cli=False)
+    ok &= check("set-logins without the CLI login asks only the SNMP version and community",
+                len(asked) == 1 and len(hidden_asked) == 1 and "community" in hidden_asked[0].lower()
+                and not any("switch login" in p.lower() or "enable" in p.lower() for p in asked + hidden_asked)
+                and not any(k[1].startswith("cli_") for k in fake.items)
+                and fake.items[("Port Analyzer server", "snmp_community")] == "COMM-ONLY", str(asked + hidden_asked))
+
     forget_all()
     ok &= check("forget_all clears everything", not any(saved().values()))
     forget_all()
@@ -476,6 +486,53 @@ def changes():
                        nocfg / "2026-12-08" / "nightly" / "10.0.6.1")
     ok &= check("no config on either side: an empty config diff", back["config"] == {"added": [], "removed": []},
                 str(back["config"]))
+    # config backup lives in <day>/config/<switch>/config.txt; older days kept it in nightly/<switch>/config.txt
+    mixed = Path(tempfile.mkdtemp(prefix="pa-server-mixed-"))
+
+    def put_config(day, address, text):
+        d = day_dir(mixed, datetime.strptime(day, "%Y-%m-%d")) / "config" / switch_dir_name(address)
+        d.mkdir(parents=True)
+        (d / "config.txt").write_text(text, encoding="utf-8")
+
+    def set_meta(folder, **kw):
+        m = json.loads((folder / "meta.json").read_text("utf-8"))
+        m.update(kw)
+        (folder / "meta.json").write_text(json.dumps(m), encoding="utf-8")
+    _snap(mixed, "2026-12-05", "10.0.7.1", "sw7", cfg_old, [row("Gi1/0/5", "20")], 1000)          # old layout
+    (_snap(mixed, "2026-12-06", "10.0.7.1", "sw7", cfg_old, [row("Gi1/0/5", "20")], 2000) / "config.txt").unlink()
+    (_snap(mixed, "2026-12-08", "10.0.7.1", "sw7", cfg_old, [row("Gi1/0/5", "20")], 3000) / "config.txt").unlink()
+    put_config("2026-12-08", "10.0.7.1", cfg_new)                                               # new layout
+    ok &= check("_config_file: the config folder first, else the old nightly one, else None",
+                _config_file(mixed, "2026-12-08", "10.0.7.1") == mixed / "2026-12-08" / "config" / "10.0.7.1" / "config.txt"
+                and _config_file(mixed, "2026-12-05", "10.0.7.1") == mixed / "2026-12-05" / "nightly" / "10.0.7.1" / "config.txt"
+                and _config_file(mixed, "2026-12-06", "10.0.7.1") is None)
+    write_changes(mixed, "2026-12-08", [{"address": "10.0.7.1", "name": "sw7"}], {})
+    md7 = (mixed / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
+    ok &= check("config diff across an old-layout day and a new-layout day (skipping a day with no config)",
+                "added: switchport access vlan 30" in md7 and "removed: switchport access vlan 20" in md7, md7)
+    _snap(mixed, "2026-12-09", "10.0.7.1", "sw7", cfg_new, [row("Gi1/0/5", "20")], 4000)
+    put_config("2026-12-09", "10.0.7.1", cfg_new)
+    both_new = diff_switch(mixed / "2026-12-08" / "nightly" / "10.0.7.1", mixed / "2026-12-09" / "nightly" / "10.0.7.1")
+    ok &= check("two new-layout days with the same config: nothing changed", both_new["config"] ==
+                {"added": [], "removed": []} and not both_new["config_note"], str(both_new))
+    # no config text on the day, but config_changed_s says it changed since the last snapshot
+    note = Path(tempfile.mkdtemp(prefix="pa-server-note-"))
+    (_snap(note, "2026-12-08", "10.0.8.1", "sw8", cfg_old, [row("Gi1/0/5", "20")], 1000) / "config.txt").unlink()
+    for day, secs in (("2026-12-09", 3600), ("2026-12-10", 10 * 86400), ("2026-12-11", None)):
+        f = _snap(note, day, "10.0.8.1", "sw8", cfg_old, [row("Gi1/0/5", "20")], 1000)
+        (f / "config.txt").unlink()
+        set_meta(f, config_changed_s=secs)
+    said = "The configuration changed (turn on config backup to see what)."
+    for day, expect in (("2026-12-09", True), ("2026-12-11", False)):
+        write_changes(note, day, [{"address": "10.0.8.1", "name": "sw8"}], {})
+        md8 = (note / day / "nightly" / "changes.md").read_text("utf-8")
+        ok &= check(f"config_changed_s on {day}: the 'configuration changed' sentence {'appears' if expect else 'is absent'}",
+                    (said in md8) == expect, md8)
+    ok &= check("config_changed_s from before the last snapshot is not a new change",
+                not diff_switch(note / "2026-12-09" / "nightly" / "10.0.8.1",
+                                note / "2026-12-10" / "nightly" / "10.0.8.1")["config_note"])
+    d8 = json.loads((note / "2026-12-09" / "nightly" / "changes.json").read_text("utf-8"))
+    ok &= check("that note counts as a change (the switch is listed)", len(d8) == 1 and d8[0]["config_note"] == said, str(d8))
     ok &= check("a folder without meta.json is not a good snapshot", previous_snapshot(root, "10.0.5.9", "2026-12-08") is None)
     q = diff_switch(old, old)
     ok &= check("quiet switch has no changes", not q["ports"] and not q["rebooted"] and not q["config"]["added"])
@@ -1146,6 +1203,9 @@ def commands():
                 code == 1 and "Imported" not in text and "address" in text
                 and [r["address"] for r in st.switches()] == ["10.9.9.9"], text)
     got_store = {}
+    s_ = st.settings()
+    s_["collections"]["config"]["on"] = False
+    st.save_settings(s_)
     real_prompt = cli_main.logins.prompt_and_save
     cli_main.logins.prompt_and_save = lambda **kw: got_store.update(kw) or ["snmp settings"]
     try:
@@ -1155,6 +1215,21 @@ def commands():
     ok &= check("set-logins hands the store over, so the SNMP version and v3 names are saved in settings.json",
                 code == 0 and isinstance(got_store.get("store"), Store)
                 and got_store["store"].settings_file == st.settings_file and "snmp settings" in text, text)
+    ok &= check("set-logins with config backup off: the CLI login is not asked", got_store.get("cli") is False,
+                str(got_store))
+    for argv, want_on, expect in ((["set-logins", "--cli"], False, True), (["set-logins"], True, True),
+                                  (["set-logins"], False, False)):
+        s_ = st.settings()
+        s_["collections"]["config"]["on"] = want_on
+        st.save_settings(s_)
+        got_store.clear()
+        cli_main.logins.prompt_and_save = lambda **kw: got_store.update(kw) or []
+        try:
+            run_cli(argv)
+        finally:
+            cli_main.logins.prompt_and_save = real_prompt
+        ok &= check(f"set-logins {' '.join(argv[1:])} with config {'on' if want_on else 'off'}: CLI login "
+                    f"{'asked' if expect else 'not asked'}", got_store.get("cli") is expect, str(got_store))
     st.save_switches(rows)
 
     # check-access -----------------------------------------------------------
@@ -1190,6 +1265,22 @@ def commands():
             raise OSError("refused")
         return FakeConn()
     real = (sw.connect, sw.prompt_name, collect.snmpwalk.Session)
+
+    def never_connect(*a, **k):
+        raise AssertionError("opened a CLI session with config backup off")
+    sw.connect, sw.prompt_name, collect.snmpwalk.Session = never_connect, lambda conn: "PROMPT-NAME", FakeSession
+    try:
+        code, text = run_cli(["check-access"])           # config backup is off (the default)
+    finally:
+        sw.connect, sw.prompt_name, collect.snmpwalk.Session = real
+    lines = text.strip().splitlines()
+    ok &= check("check-access with config backup off: SNMP on every switch, no CLI session, says so in words",
+                code == 0 and len(lines) == 2
+                and lines[0].startswith("10.0.0.1  sw1  CLI not used (config backup is off)  SNMP ok")
+                and "CLI not used (config backup is off)" in lines[1] and "SNMP failed (no response" in lines[1], text)
+    s_ = st.settings()
+    s_["collections"]["config"]["on"] = True
+    st.save_settings(s_)
     sw.connect, sw.prompt_name, collect.snmpwalk.Session = fake_connect, lambda conn: "PROMPT-NAME", FakeSession
     try:
         code, text = run_cli(["check-access"])
@@ -1223,7 +1314,7 @@ def _snapshot(root, day, address, name, config, ports, uptime=1000):
 def pages():
     global ok
     print("pages")
-    from server import web, __main__ as cli_main
+    from server import web, tasks, __main__ as cli_main
     from server.changes import write_changes as write_changes_
     keyring.set_keyring(FakeKeyring())
     save("cli_username", "netops"); save("cli_password", "pw-SECRET-77")
@@ -1400,7 +1491,32 @@ def pages():
                 and changes_made[0] == ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"]
                 and ["/Change", "/TN", "Port Analyzer server - status", "/DISABLE"] in changes_made[1:],
                 str(changes_made))
+    # a server set up before the config collection existed has no config task: say what to do, keep the old settings
+    def no_config_task(args):
+        if args[0] == "/Query":
+            return fake_run(args)
+        return 1, "ERROR: The system cannot find the file specified."
+    nocfg_client = web.create_app(st, run_tasks=no_config_task, user_fn=lambda req: "DOMAIN\\tester").test_client()
+    before_settings = st.settings()
+    r = nocfg_client.post("/api/collections", json={"name": "config", "on": True})
+    body = r.get_json() or {}
+    msg = "The config backup task isn't set up on this server yet. Run SetupServer.bat again (as administrator) to add it."
+    ok &= check("turning on config when its task doesn't exist: clear message, settings put back",
+                r.status_code != 200 and body.get("ok") is False and msg in body.get("error", "")
+                and "Task Scheduler said" not in body.get("error", "") and ".." not in body.get("error", "")
+                and st.settings() == before_settings, str(body))
+    ok &= check("sync_report says it for config, and still says 'not set up' for the others",
+                tasks.sync_report(st, run=no_config_task)[-1]["text"] == msg
+                and "status: not set up" in tasks.sync_report(st, run=no_config_task)[0]["text"])
+    ok &= check("setup.ps1 makes a task for every collection (from `tasks definitions`) and removes every one",
+                re.findall(r"'(\w+)'", re.search(r"\$Collections = @\(([^)]*)\)",
+                                                 (ROOT / "server" / "setup.ps1").read_text("utf-8")).group(1))
+                == list(COLLECTIONS)
+                and "-m server tasks definitions" in (ROOT / "server" / "setup.ps1").read_text("utf-8"))
     col = c.get("/collections").get_data(as_text=True)
+    ok &= check("collections page: the config row says in words it logs in over telnet/SSH; inactive says SNMP",
+                "Logs in to every switch (telnet/SSH) to copy its configuration." in col
+                and "over the CLI" not in col and "inactive-ports check over SNMP" in col, col[:3000])
     ok &= check("collections page shows each collection's time limit per switch (read-only)",
                 "Time limit per switch" in col and "120 s" in col and "600 s" in col and "900 s" in col
                 and 'data-key="limit"' not in col, col[:3000])

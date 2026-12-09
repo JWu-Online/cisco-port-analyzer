@@ -2,9 +2,11 @@
 The server's command line.
 
     python -m server collect <status|macs|nightly|inactive|config>
-    python -m server check-access           per switch: can the saved logins get in (CLI and SNMP)?
-    python -m server set-logins             the SNMP version (v3: username, protocols) into settings.json, then
-                                            the logins once; they go in Windows Credential Manager
+    python -m server check-access           per switch: can the SNMP login read it? (and the CLI login, when
+                                            config backup is on)
+    python -m server set-logins [--cli]     the SNMP version (v3: username, protocols) into settings.json, then
+                                            the SNMP login once; the CLI login too when config backup is on or
+                                            --cli is given. They go in Windows Credential Manager
     python -m server import-switches <csv>  replace the switch list
     python -m server tasks sync|definitions
     python -m server web [--dev]            the web pages (IIS starts them; --dev: on 127.0.0.1 for trying out)
@@ -55,15 +57,20 @@ def cmd_collect(args, readers):
     return 0
 
 
+CLI_NOT_USED = "not used (config backup is off)"
+
+
 def _access(switch, cli, creds, settings):
-    """One switch: can the CLI login and the SNMP read get in? Never raises, never returns a secret."""
-    out = {"name": switch.get("name", ""), "cli": "ok", "snmp": "ok"}
-    try:
-        with sw.connect(switch["address"], switch["type"], switch["protocol"], cli, collect.CONNECT_TIMEOUT) as conn:
-            prompt = sw.prompt_name(conn)
-        out["name"] = out["name"] or prompt or ""
-    except Exception as exc:                        # noqa: BLE001
-        out["cli"] = f"failed ({sw.friendly_error(exc)})"
+    """One switch: can the SNMP read and (cli is not None) the CLI login get in? Never raises, never returns a
+    secret. cli None: config backup is off, so no CLI session is opened."""
+    out = {"name": switch.get("name", ""), "cli": "ok" if cli is not None else CLI_NOT_USED, "snmp": "ok"}
+    if cli is not None:
+        try:
+            with sw.connect(switch["address"], switch["type"], switch["protocol"], cli, collect.CONNECT_TIMEOUT) as conn:
+                prompt = sw.prompt_name(conn)
+            out["name"] = out["name"] or prompt or ""
+        except Exception as exc:                    # noqa: BLE001
+            out["cli"] = f"failed ({sw.friendly_error(exc)})"
     try:
         with collect._session(switch, creds) as session:
             rows = tracker.snmp_walker(session)(tracker.SYS_NAME)
@@ -80,20 +87,26 @@ def cmd_check_access(args, readers):
     store = _store()
     settings = store.settings()
     rows = store.switches()
-    cli, creds = logins.cli_login(), logins.snmp_creds(settings["snmp"])
-    limit = float(settings["cli_timeout"]) + float(settings["snmp_timeout"])
+    config_on = bool(settings["collections"]["config"]["on"])
+    cli, creds = (logins.cli_login() if config_on else None), logins.snmp_creds(settings["snmp"])
+    limit = float(settings["snmp_timeout"]) + (float(settings["cli_timeout"]) if config_on else 0)
     results = collect.for_each_switch(rows, lambda s: _access(s, cli, creds, settings), settings["parallel"], limit)
     for r in results:
         d = r["data"] or {}
         if r["status"] == "ok":
             print(f"{r['address']}  {d['name'] or r['name']}  CLI {d['cli']}  SNMP {d['snmp']}")
         else:
-            print(f"{r['address']}  {r['name']}  CLI failed ({r['why']})  SNMP failed ({r['why']})")
+            cli_part = f"CLI failed ({r['why']})" if config_on else f"CLI {CLI_NOT_USED}"
+            print(f"{r['address']}  {r['name']}  {cli_part}  SNMP failed ({r['why']})")
     return 0
 
 
 def cmd_set_logins(args, readers):
-    changed = logins.prompt_and_save(store=_store())
+    store = _store()
+    cli = bool(args.cli or store.settings()["collections"]["config"]["on"])
+    if not cli:
+        print("Config backup is off, so only the SNMP login is asked (add --cli to type the switch login too).")
+    changed = logins.prompt_and_save(store=store, cli=cli)
     print("Saved: " + (", ".join(changed) if changed else "nothing changed"))
     return 0
 
@@ -136,7 +149,9 @@ def main(argv=None, readers=None):
     c.add_argument("name", choices=COLLECTIONS)
     c.set_defaults(fn=cmd_collect)
     sub.add_parser("check-access", help="try the saved logins on every switch").set_defaults(fn=cmd_check_access)
-    sub.add_parser("set-logins", help="type and save the switch logins").set_defaults(fn=cmd_set_logins)
+    sl = sub.add_parser("set-logins", help="type and save the switch logins (SNMP; CLI too when config backup is on)")
+    sl.add_argument("--cli", action="store_true", help="ask for the CLI login even though config backup is off")
+    sl.set_defaults(fn=cmd_set_logins)
     i = sub.add_parser("import-switches", help="replace the switch list with a CSV")
     i.add_argument("csv")
     i.set_defaults(fn=cmd_import)

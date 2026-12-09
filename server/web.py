@@ -40,8 +40,8 @@ LOGIN_LABELS = [("cli_username", "Switch login username"), ("cli_password", "Swi
 COLLECTION_INFO = {"status": "Port states, errors, uptime and CPU over SNMP",
                    "macs": "MAC tables, ARP and neighbors over SNMP",
                    "nightly": "The daily snapshot over SNMP: port docs, neighbors, VLANs, hardware; then what changed",
-                   "inactive": "The Port Analyzer's inactive-ports check over the CLI",
-                   "config": "Config backup: logs in to every switch (telnet/SSH) to copy its configuration"}
+                   "inactive": "The Port Analyzer's inactive-ports check over SNMP",
+                   "config": "Logs in to every switch (telnet/SSH) to copy its configuration."}
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +489,7 @@ def create_app(store, run_tasks=tasks._schtasks, user_fn=None):
             store.save_settings(old)
             if any(e["applied"] for e in failed):
                 tasks.sync_report(store, run_tasks, old_settings=settings)
-            return jsonify({"ok": False, "error": "; ".join(e["text"] for e in failed) +
+            return jsonify({"ok": False, "error": "; ".join(e["text"].rstrip(".") for e in failed) +
                             ". The settings were left as they were."}), 502
         said = [e["text"] for e in report]
         now = datetime.now()
