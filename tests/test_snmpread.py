@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,7 +18,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-snmpread-test-")
 
+import analyzer  # noqa: E402
 import snmp_samples as S  # noqa: E402
+import switches  # noqa: E402
 import snmpread  # noqa: E402
 import snmpwalk  # noqa: E402
 import tracker as T  # noqa: E402
@@ -216,6 +219,142 @@ def test_misc():
     check("snmprec still works", S.snmprec(S.catalyst_stack()[None]).count("\n") > 100)
     check("SWITCHES still there", len(S.SWITCHES) == 3)
 
+DAY = 86400
+
+
+def _facts(kind="cisco_ios", uptime_days=100, ticks=None, ports=None, **over):
+    ticks = int(uptime_days * DAY * 100) if ticks is None else ticks
+    f = {"address": "10.0.1.11", "type": kind, "name": "SW-1", "descr": "", "location": "Room 1",
+         "uptime_s": int(uptime_days * DAY), "uptime_ticks": ticks, "chassis_mac": "", "hardware": [],
+         "members": [], "ports": {}, "vlan_names": {}, "poe_budget": {}, "config_changed_s": None,
+         "neighbors": [], "macs": [], "arp": {}, "missing": [], "problem": ""}
+    for name, kw in (ports or {}).items():
+        port = {"ifindex": 1, "description": "", "admin": "up", "oper": "down", "speed": None, "duplex": "",
+                "last_change": None, "in_octets": None, "out_octets": None, "in_err": None, "out_err": None,
+                "vlan": "10", "voice_vlan": "", "tagged": [], "poe": ""}
+        port.update(kw)
+        f["ports"][name] = port
+    f.update(over)
+    return f
+
+
+NOW = datetime(2026, 12, 9, 12, 0)
+
+
+def _one(facts, name="Gi1/0/1", seen_up=None, months=3):
+    ports = snmpread.analyzer_ports(facts, seen_up=seen_up, now=NOW)
+    p = [x for x in ports if x["port"] == analyzer.short_port(name)][0]
+    return analyzer.classify(p, months * analyzer.DAYS_PER_MONTH, months)
+
+
+def test_analyzer_ports():
+    print("Port Analyzer over SNMP")
+    f = _facts(ports={"Gi1/0/1": {"oper": "up", "description": "phone"}})
+    p = _one(f)
+    check("up port is ACTIVE", p["result"] == "ACTIVE" and p["status"] == "up" and p["description"] == "phone"
+          and p["vlan"] == "10", p)
+    f = _facts(ports={"Gi1/0/1": {"last_change": 1000}})
+    p = _one(f)
+    check("down with ifLastChange: days ago, ends (SNMP)",
+          abs(p["last_used_days"] - (100 - 0.0001)) < 0.001 and p["how"].endswith("(SNMP)")
+          and p["status"] == "down" and p["result"] == "INACTIVE", p)
+    check("how says days ago", p["how"] == "Went down 100 days ago (SNMP)", p["how"])
+    f = _facts(ports={"Gi1/0/1": {"admin": "down", "last_change": 1000}})
+    check("admin down is disabled", _one(f)["status"] == "disabled")
+    f = _facts(ports={"Gi1/0/1": {"last_change": 0}})
+    p = _one(f)
+    check("ifLastChange 0 is never, window = uptime", p["never"] and p["last_used_days"] is None
+          and abs(p["window_days"] - 100) < 0.001 and p["result"] == "INACTIVE"
+          and p["how"] == "Down since the switch started (SNMP)", p)
+    f = _facts(uptime_days=60, ports={"Gi1/0/1": {"last_change": 0}})
+    check("months 6, uptime 60 days, never: UNSURE", _one(f, months=6)["result"] == "UNSURE")
+    f = _facts(ports={"Gi1/0/1": {"last_change": 0}}, uptime_s=None)
+    p = _one(f)
+    check("never with unknown uptime: window None, UNSURE", p["window_days"] is None and p["result"] == "UNSURE")
+    # Dell
+    f = _facts("dell_powerconnect", ports={"Gi1/0/1": {"last_change": 5, "in_octets": 0, "out_octets": 0}})
+    p = _one(f)
+    check("Dell zero octets: never since start", p["never"] and p["result"] == "INACTIVE"
+          and p["how"] == "No traffic since the switch started (SNMP)", p)
+    f = _facts("dell_powerconnect", ports={"Gi1/0/1": {"last_change": 5, "in_octets": 9, "out_octets": 0}})
+    p = _one(f)
+    check("Dell with traffic: UNSURE", p["result"] == "UNSURE" and not p["never"] and p["last_used_days"] is None, p)
+    f = _facts("dell_powerconnect", ports={"Gi1/0/1": {"last_change": 5, "in_octets": None, "out_octets": None}})
+    check("Dell with no counters: UNSURE", _one(f)["result"] == "UNSURE")
+    # wrap
+    f = _facts(ticks=1000, ports={"Gi1/0/1": {"last_change": 5000}})
+    p = _one(f)
+    check("ifLastChange past sysUpTime: UNSURE, couldn't tell", p["result"] == "UNSURE" and not p["never"]
+          and p["last_used_days"] is None and "couldn't tell" in p["how"] and p["how"].endswith("(SNMP)"), p)
+    f = _facts(ports={"Gi1/0/1": {"last_change": 5000}})
+    f["uptime_ticks"] = None
+    check("no uptime ticks: UNSURE", _one(f)["result"] == "UNSURE")
+    # seen_up
+    f = _facts(uptime_days=300, ports={"Gi1/0/1": {"last_change": 100 * DAY * 100 // 2}})   # SNMP: 200 days... see below
+    snmp_days = _one(f)["last_used_days"]
+    seen = {"Gi1/0/1": NOW - timedelta(days=3)}
+    p = _one(f, seen_up=seen)
+    check("seen_up 3 days ago beats the SNMP answer", snmp_days > 100 and abs(p["last_used_days"] - 3) < 0.01
+          and not p["never"] and p["how"] == "Seen up on 2026-12-06 (server history)"
+          and p["result"] == "ACTIVE", (snmp_days, p))
+    p = _one(f, seen_up={"Gi1/0/1": NOW - timedelta(days=290)})
+    check("an older seen_up loses", p["how"].endswith("(SNMP)") and abs(p["last_used_days"] - snmp_days) < 0.01, p)
+    f = _facts(ports={"Gi1/0/1": {"last_change": 5000}})
+    f["uptime_ticks"] = None
+    p = _one(f, seen_up=seen)
+    check("seen_up fills in when SNMP says nothing", abs(p["last_used_days"] - 3) < 0.01, p)
+    f = _facts(ports={"Gi1/0/1": {"oper": "up"}})
+    p = _one(f, seen_up=seen)
+    check("a port up now ignores seen_up", p["status"] == "up" and p["last_used_days"] is None
+          and p["result"] == "ACTIVE")
+    f = _facts(ports={"Gi1/0/1": {"last_change": 0}})
+    p = _one(f, seen_up=seen)
+    check("seen_up beats never", not p["never"] and abs(p["last_used_days"] - 3) < 0.01)
+
+
+def test_check_switch():
+    print("snmpread.check_switch")
+    sw_ = {"address": "10.0.1.11", "type": "cisco_ios", "protocol": "telnet", "building": "B", "location": "",
+           "name": ""}
+    f = _facts(ports={"Gi1/0/2": {"last_change": 0}, "Gi1/0/1": {"oper": "up"}, "Gi1/0/10": {"last_change": 1000}})
+    real = switches.connect
+
+    def boom(*a, **k):
+        raise AssertionError("opened a CLI session")
+    switches.connect = boom
+    try:
+        info = snmpread.check_switch(sw_, None, 6, {}, facts=f)
+    finally:
+        switches.connect = real
+    check("info has analyzer's keys", set(info) >= {"name", "address", "type", "protocol", "building", "location",
+          "uptime_days", "ports", "problem", "debug_file", "hostname", "snmp_location"}, sorted(info))
+    check("protocol snmp, hostname, location", info["protocol"] == "snmp" and info["hostname"] == "SW-1"
+          and info["snmp_location"] == "Room 1" and info["location"] == "Room 1" and info["name"] == "SW-1", info)
+    check("ports sorted and classified", [p["port"] for p in info["ports"]] == ["Gi1/0/1", "Gi1/0/2", "Gi1/0/10"]
+          and info["ports"][0]["result"] == "ACTIVE" and info["uptime_days"] == 100.0 and info["problem"] == "",
+          info["ports"])
+    info = snmpread.check_switch(sw_, None, 6, {}, facts=_facts(problem="No answer."))
+    check("facts problem -> info problem, no ports", info["problem"] == "No answer." and info["ports"] == [])
+    f = _facts(ports={"Gi1/0/1": {}})
+    f["uptime_s"] = None
+    info = snmpread.check_switch(sw_, None, 6, {}, facts=f)
+    check("no uptime -> problem", info["problem"] == "Read the switch over SNMP, but its uptime couldn't be read."
+          and len(info["ports"]) == 1, info["problem"])
+    folder = tempfile.mkdtemp(prefix="pa-snmpread-chk-")
+    info = snmpread.check_switch(sw_, None, 6, {}, debug_dir=folder, facts=_facts())
+    check("no ports -> problem and debug file", info["problem"] == "Read the switch over SNMP, but no ports came "
+          "back. Is SNMP allowed to see the interface tables?" and info["debug_file"].endswith("-snmp.json")
+          and Path(info["debug_file"]).exists(), info)
+    calls = []
+    real_read = snmpread.read
+    snmpread.read = lambda s, c, st: calls.append((s, c, st)) or _facts(problem="down")
+    try:
+        info = snmpread.check_switch(sw_, "creds", 6, {"timeout": 3})
+    finally:
+        snmpread.read = real_read
+    check("reads with snmpread.read when no facts",
+          calls == [(sw_, "creds", {"timeout": 3})] and info["problem"] == "down")
+
 
 def main():
     test_catalyst_stack()
@@ -225,6 +364,8 @@ def main():
     test_aruba()
     test_read()
     test_misc()
+    test_analyzer_ports()
+    test_check_switch()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 

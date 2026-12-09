@@ -15,6 +15,7 @@ neighbors / macs / arp (exactly what tracker.read_switch gives), missing, proble
 import json
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 import analyzer
@@ -364,3 +365,87 @@ def save_debug(debug_dir, facts):
     path = folder / (re.sub(r"[^0-9A-Za-z._-]", "_", facts.get("address") or "switch") + "-snmp.json")
     path.write_text(json.dumps(facts, indent=2, default=str), encoding="utf-8")
     return str(path)
+
+
+# ---------------------------------------------------------------------------
+# The Port Analyzer over SNMP
+# ---------------------------------------------------------------------------
+def _days_text(days):
+    n = round(days)
+    return "today" if days < 1 else f"{n} day{'s' if n != 1 else ''} ago"
+
+
+def _last_use(port, facts, dell):
+    """(last_used_days, never, window_days, how) from what SNMP says about one down port."""
+    ticks = facts.get("uptime_ticks")
+    uptime_s = facts.get("uptime_s")
+    window = uptime_s / 86400 if isinstance(uptime_s, int) else None
+    if dell:                                   # Dell's ifLastChange isn't trusted: only "no traffic at all" is
+        if port.get("in_octets") == 0 and port.get("out_octets") == 0:
+            return None, True, window, "No traffic since the switch started (SNMP)"
+        return None, False, None, "Down, couldn't tell when it went down (SNMP)"
+    last = port.get("last_change")
+    if not isinstance(last, int):
+        return None, False, None, "Down, couldn't tell when it went down (SNMP)"
+    if last == 0:
+        return None, True, window, "Down since the switch started (SNMP)"
+    if not isinstance(ticks, int) or last > ticks:          # no uptime, or sysUpTime wrapped
+        return None, False, None, "Down, couldn't tell when it went down (SNMP)"
+    days = (ticks - last) / 100 / 86400
+    return days, False, None, f"Went down {_days_text(days)} (SNMP)"
+
+
+def analyzer_ports(facts, seen_up=None, now=None):
+    """The facts' ports as analyzer.new_port records, before analyzer.classify.
+
+    seen_up: {port short name: datetime it was last seen up}. A later date than SNMP's answer wins."""
+    now = now or datetime.now()
+    seen_up = seen_up or {}
+    dell = facts.get("type") == "dell_powerconnect"
+    ports = []
+    for name, info in facts["ports"].items():
+        p = analyzer.new_port(name)
+        p["description"] = info.get("description", "")
+        p["vlan"] = info.get("vlan", "")
+        if info.get("oper") == "up":
+            p["status"] = "up"
+            ports.append(p)
+            continue
+        p["status"] = "disabled" if info.get("admin") == "down" else "down"
+        days, never, window, how = _last_use(info, facts, dell)
+        seen = seen_up.get(p["port"])
+        if seen is not None:
+            seen_days = max(0.0, (now - seen).total_seconds() / 86400)
+            if days is None or seen_days < days:
+                days, never, window = seen_days, False, None
+                how = f"Seen up on {seen:%Y-%m-%d} (server history)"
+        p.update(last_used_days=days, never=never, window_days=window, how=how)
+        ports.append(p)
+    return ports
+
+
+def check_switch(switch, creds, months, snmp_settings, debug_dir=None, seen_up=None, facts=None):
+    """analyzer.check_switch over SNMP: same dict. Never raises, never opens a telnet/SSH session."""
+    if facts is None:
+        facts = read(switch, creds, snmp_settings)
+    info = {"name": facts.get("name") or switch.get("name") or switch["address"], "address": switch["address"],
+            "type": switch["type"], "protocol": "snmp", "building": switch.get("building", ""),
+            "location": switch.get("location", ""), "uptime_days": None, "ports": [], "problem": "",
+            "debug_file": "", "hostname": facts.get("name", ""), "snmp_location": facts.get("location", "")}
+    if facts.get("problem"):
+        info["problem"] = facts["problem"]
+        return info
+    info["location"] = info["location"] or info["snmp_location"]
+    uptime = facts.get("uptime_s")
+    info["uptime_days"] = round(uptime / 86400, 1) if isinstance(uptime, int) else None
+    threshold = months * analyzer.DAYS_PER_MONTH
+    for p in sorted(analyzer_ports(facts, seen_up), key=lambda p: analyzer.port_key(p["port"])):
+        info["ports"].append(analyzer.classify(p, threshold, months))
+    if not info["ports"]:
+        info["problem"] = ("Read the switch over SNMP, but no ports came back. "
+                           "Is SNMP allowed to see the interface tables?")
+        if debug_dir:
+            info["debug_file"] = save_debug(debug_dir, facts)
+    elif uptime is None:
+        info["problem"] = "Read the switch over SNMP, but its uptime couldn't be read."
+    return info
