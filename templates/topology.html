@@ -487,6 +487,7 @@
       <div class="total-value">{{ data.summary.up_now }}</div><div class="total-note">of {{ data.summary.total }} ports</div></div>
   </div>
 
+  {% set snmp = data.read == "snmp" %}
   {% for w in data.warnings %}<p class="notice">{{ w }}</p>{% endfor %}
 
   <div class="controls">
@@ -505,7 +506,7 @@
     <span class="spacer"></span>
     <span class="shown" id="shown"></span>
     <button type="button" class="btn" id="csv">Download CSV</button>
-    <button type="button" class="btn" id="move-btn" title="Plan moving many ports to a new switch">Move list</button>
+    {% if not snmp %}<button type="button" class="btn" id="move-btn" title="Plan moving many ports to a new switch">Move list</button>{% endif %}
     <button type="button" class="btn" id="print" title="Print or save as a PDF: black and white for paper, or color for sharing">Print / Save PDF</button>
   </div>
   <div class="print-opts" id="print-opts" hidden>
@@ -578,8 +579,13 @@
       <span>Lights: <span class="led led-up"></span> link up now <span class="led led-err"></span> err-disabled <span class="led"></span> no link</span>
       <span>Diagonal line = shut down</span>
       <span class="issue-key"><span class="flag bad"></span> power or slow-connection problem</span>
+{% if snmp %}
+      <span><strong>Click a port</strong> to see its details</span>
+      <span>Read over SNMP: no port configs. Log in (CLI) to see port configs.</span>
+{% else %}
       <span><strong>Click a port</strong> to see and copy its config</span>
       <span><strong>Move list</strong> plans many moves to a new switch</span>
+{% endif %}
     </div>
   </div>
   <div id="table-view" hidden>
@@ -621,6 +627,7 @@
   <p class="foot">Port Analyzer · Stack topology</p>
 </main>
 
+{% if not snmp %}
 <section class="dock" id="dock" hidden aria-labelledby="dock-title">
   <div class="dock-head">
     <h2 id="dock-title">Move list<span id="mv-count"></span></h2>
@@ -664,6 +671,7 @@
     </div>
   </div>
 </section>
+{% endif %}
 <section id="move-print" class="print-only"></section>
 <div id="tip" role="tooltip" hidden></div>
 
@@ -676,6 +684,9 @@
     <dl class="facts" id="d-facts"></dl>
 
     <h3>Configuration</h3>
+{% if snmp %}
+    <p class="warn-line">This drawing was read over SNMP, which doesn't share port configs. Log in (CLI) to see port configs.</p>
+{% else %}
     <div id="d-config"></div>
 
     <div id="d-paste">
@@ -696,6 +707,7 @@
       <div id="d-notes"></div>
       <div class="btn-row"><button type="button" class="btn primary" id="d-copy-script">Copy for the new port</button><span class="copied" id="d-copied-script"></span></div>
     </div>
+{% endif %}
 
     <div id="d-health"></div>
     <h3>Cable test</h3>
@@ -714,6 +726,7 @@
   var LABEL = { active: "Active", inactive: "Inactive", unsure: "Unsure" };
   var UNIT = D.unit || "Switch";           // "Slot" on a chassis like a 4507
   function unitName(m) { return UNIT + " " + m.number; }
+  var SNMP = D.read === "snmp";            // read over SNMP: no port configs, so nothing to copy
   var STATUS = { connected: "Link up", notconnect: "No link", disabled: "Shut down",
                  "err-disabled": "Err-disabled", "err-disable": "Err-disabled" };
 
@@ -1037,7 +1050,7 @@
     var mi = moveMode ? moveIndex(p) : -1;
     tip.appendChild(el("div", "tip-hint", picking ? "Click to paste onto this port"
       : moveMode ? (mi === -1 ? "Click to add to the move list" : "Move list #" + (mi + 1) + ". Click to remove")
-      : "Click to see and copy its config"));
+      : SNMP ? "Click to see its details" : "Click to see and copy its config"));
     tip.hidden = false;
   }
   function placeTip(x, y) {
@@ -1195,7 +1208,7 @@
   }
 
   function updateScript() {
-    if (!current) return;               // panel closed (a late 'change' event from the box)
+    if (!current || SNMP) return;       // panel closed (a late 'change' event from the box), or no configs
     var vendor = document.getElementById("d-vendor").value;
     var input = document.getElementById("d-target"), msg = document.getElementById("d-target-msg");
     var raw = input.value.trim(), target = targetName(raw, vendor), p = current.p;
@@ -1443,7 +1456,7 @@
 
   function openPanel(item) {
     var p = item.p, m = item.m;
-    if (!current || current.p !== p) document.getElementById("d-target").value = "";   // new source: start with a blank target
+    if (!SNMP && (!current || current.p !== p)) document.getElementById("d-target").value = "";   // new source: start with a blank target
     current = item;
     mark("selected", item);
     document.getElementById("d-name").textContent = ifName(p);
@@ -1462,9 +1475,11 @@
     renderCable(item);
 
     var box = document.getElementById("d-config");
-    box.textContent = "";
+    if (box) box.textContent = "";
     var hasCfg = !!p.config;
-    if (!D.has_config) {
+    if (SNMP) {
+      // the drawer already says to log in (CLI) for configs
+    } else if (!D.has_config) {
       box.appendChild(el("p", "warn-line", "This drawing has no port configs. Reading them needs privileged (enable) access " +
         "to run show running-config. Draw the stack again and fill in the enable password."));
     } else if (!hasCfg) {
@@ -1534,17 +1549,19 @@
     if (tr && tr._item) portClicked(tr._item);
   });
   document.getElementById("d-close").addEventListener("click", closePanel);
-  document.getElementById("d-pick").addEventListener("click", startPick);
   document.getElementById("pick-cancel").addEventListener("click", function () { endPick(null); });
-  document.getElementById("d-vendor").value = D.vendor;
-  drawer.querySelector(".wipe-note").dataset.text = drawer.querySelector(".wipe-note").textContent;
-  ["d-target", "d-wrap", "d-clear", "d-vendor"].forEach(function (id) {
-    document.getElementById(id).addEventListener("input", updateScript);
-    document.getElementById(id).addEventListener("change", updateScript);
-  });
-  document.getElementById("d-copy-script").addEventListener("click", function () {
-    copyText(document.getElementById("d-script").textContent, document.getElementById("d-copied-script"), document.getElementById("d-script"));
-  });
+  if (!SNMP) {
+    document.getElementById("d-pick").addEventListener("click", startPick);
+    document.getElementById("d-vendor").value = D.vendor;
+    drawer.querySelector(".wipe-note").dataset.text = drawer.querySelector(".wipe-note").textContent;
+    ["d-target", "d-wrap", "d-clear", "d-vendor"].forEach(function (id) {
+      document.getElementById(id).addEventListener("input", updateScript);
+      document.getElementById(id).addEventListener("change", updateScript);
+    });
+    document.getElementById("d-copy-script").addEventListener("click", function () {
+      copyText(document.getElementById("d-script").textContent, document.getElementById("d-copied-script"), document.getElementById("d-script"));
+    });
+  }
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape") return;
     if (picking) endPick(null); else if (current) closePanel();
@@ -1993,7 +2010,7 @@
   renderMembers();
   renderLegend();
   applyFilter();
-  initMoves();
+  if (!SNMP) initMoves();                 // the move list copies configs: none over SNMP
   drawCables();
   if (window.ResizeObserver) new ResizeObserver(drawCables).observe(stackEl);
   else window.addEventListener("resize", drawCables);
