@@ -14,6 +14,7 @@ run's own thread, never by a switch's thread, so a switch given up on can't writ
 import json
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -32,6 +33,7 @@ from .store import (_atomic_write, append_jsonl, day_dir, mask_secrets, prune_on
 
 CONNECT_TIMEOUT = 20          # seconds to log in (each collection's per-switch time limit covers the whole read)
 SNMP = {"timeout": 3, "retries": 1}
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}$")      # a day folder under the log root
 
 # ---------------------------------------------------------------------------
 # Running something on every switch
@@ -233,27 +235,32 @@ def _save_nightly(root, now, result):
 # ---------------------------------------------------------------------------
 # inactive: the Port Analyzer's own check, over SNMP, helped by the status collection's history
 # ---------------------------------------------------------------------------
-def seen_up(root, address, since):
-    """{port short name: the latest time the status collection saw it up}, from <root>/<day>/status/status.jsonl
-    for each day from `since` to today. A line that can't be read is skipped."""
+def seen_up_all(root, since):
+    """{address: {port short name: the latest time the status collection saw it up}}, from
+    <root>/<day>/status/status.jsonl for each day folder from `since` on. Read once per inactive run (run() does it),
+    not once per switch. A line that can't be read is skipped."""
     found = {}
-    day = since.date()
-    last = datetime.now().date()
-    while day <= last:
-        path = Path(root) / day.strftime("%Y-%m-%d") / "status" / "status.jsonl"
-        day += timedelta(days=1)
+    try:
+        days = sorted(p.name for p in Path(root).iterdir() if p.is_dir() and _DAY.match(p.name))
+    except OSError:
+        return found
+    first = since.strftime("%Y-%m-%d")
+    for day in days:
+        if day < first:
+            continue
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
+            with open(Path(root) / day / "status" / "status.jsonl", encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except OSError:
             continue
         for line in lines:
+            if '"address"' not in line:
+                continue
             try:
                 rec = json.loads(line)
-                if not isinstance(rec, dict) or rec.get("address") != address:
+                if not isinstance(rec, dict):
                     continue
-                when = datetime.fromisoformat(rec["time"])
-                ports = rec["ports"]
+                address, when, ports = str(rec["address"]), datetime.fromisoformat(rec["time"]), rec["ports"]
                 if not isinstance(ports, dict):
                     continue
             except (ValueError, KeyError, TypeError):
@@ -262,20 +269,33 @@ def seen_up(root, address, since):
                 when = when.astimezone().replace(tzinfo=None)
             if when < since:
                 continue
+            mine = found.setdefault(address, {})
             for name, state in ports.items():
                 if isinstance(state, dict) and state.get("oper") == "up":
                     port = analyzer.short_port(str(name))
-                    if port not in found or when > found[port]:
-                        found[port] = when
-    return found
+                    if port not in mine or when > mine[port]:
+                        mine[port] = when
+    return {a: ports for a, ports in found.items() if ports}
+
+
+def seen_up(root, address, since):
+    """seen_up_all for one switch: {port short name: the latest time it was seen up}."""
+    return seen_up_all(root, since).get(address, {})
+
+
+def _history_since(settings, now):
+    return now - timedelta(days=_months(settings) * analyzer.DAYS_PER_MONTH)
 
 
 def inactive(switch, creds, settings):
     months = _months(settings)
-    history = {}
-    if settings.get("_root"):
-        since = datetime.now() - timedelta(days=months * analyzer.DAYS_PER_MONTH)
-        history = seen_up(settings["_root"], switch["address"], since)
+    now = settings.get("_now") or datetime.now()
+    if settings.get("_seen") is not None:
+        history = settings["_seen"].get(switch["address"], {})
+    elif settings.get("_root"):
+        history = seen_up(settings["_root"], switch["address"], _history_since(settings, now))
+    else:
+        history = {}
     info = snmpread.check_switch(switch, creds, months, SNMP, seen_up=history)
     if info["problem"] and not info["ports"]:
         raise RuntimeError(info["problem"])
@@ -370,7 +390,11 @@ def run(collection, store, now=None, readers=None):
         reader = (readers or {}).get(collection) or READERS[collection]
         login = logins.snmp_creds(settings["snmp"]) if collection in SNMP_COLLECTIONS else logins.cli_login()
         limit = settings["collections"][collection]["limit"]        # per switch, seconds (settings.json)
-        given = {**settings, "_root": root}         # the readers' copy only (inactive reads the status history)
+        # The readers' copy only, never saved: the log root, the run's time and (inactive) the status history,
+        # read once for the whole run rather than once per switch.
+        given = {**settings, "_root": root, "_now": now}
+        if collection == "inactive":
+            given["_seen"] = seen_up_all(root, _history_since(settings, now))
 
         def one(switch):
             data = reader(switch, login, given)

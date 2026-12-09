@@ -465,6 +465,17 @@ def changes():
     ok &= check("same-day re-run compares with an earlier day", previous_snapshot(root, "10.0.5.1", "2026-12-08")
                 .parent.parent.name == "2026-12-07")
     ok &= check("no earlier snapshot gives None", previous_snapshot(root, "10.0.5.1", "2026-12-06") is None)
+    nocfg = Path(tempfile.mkdtemp(prefix="pa-server-nocfg-"))
+    _snap(nocfg, "2026-12-07", "10.0.6.1", "sw6", cfg_old, [row("Gi1/0/5", "20")], 1000)
+    (_snap(nocfg, "2026-12-08", "10.0.6.1", "sw6", cfg_old, [row("Gi1/0/5", "30")], 2000) / "config.txt").unlink()
+    write_changes(nocfg, "2026-12-08", [{"address": "10.0.6.1", "name": "sw6"}], {})
+    md6 = (nocfg / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
+    ok &= check("a snapshot without config.txt (SNMP nightly) never shows the old config as removed",
+                "Configuration:" not in md6 and "removed:" not in md6 and "VLAN 20 -> 30" in md6, md6)
+    back = diff_switch(previous_snapshot(nocfg, "10.0.6.1", "2026-12-08"),
+                       nocfg / "2026-12-08" / "nightly" / "10.0.6.1")
+    ok &= check("no config on either side: an empty config diff", back["config"] == {"added": [], "removed": []},
+                str(back["config"]))
     ok &= check("a folder without meta.json is not a good snapshot", previous_snapshot(root, "10.0.5.9", "2026-12-08") is None)
     q = diff_switch(old, old)
     ok &= check("quiet switch has no changes", not q["ports"] and not q["rebooted"] and not q["config"]["added"])
@@ -679,10 +690,14 @@ def collections():
                 and json.loads(mac_file.read_text("utf-8"))["macs"] == [{"mac": "aaaa.bbbb.cccc"}])
     seen = {}
     rec = collect.run("inactive", st, now=NOW, readers={"inactive": lambda sw, lg, s: seen.setdefault(
-        "months", s["collections"]["inactive"]["months"]) and {"hostname": "", "ports": [{"port": "Gi1/0/1"}]}})
+        "months", s["collections"]["inactive"]["months"]) and seen.setdefault("now", s.get("_now"))
+        and seen.setdefault("seen", s.get("_seen")) is not None
+        and {"hostname": "", "ports": [{"port": "Gi1/0/1"}]}})
     inactive_file = root / "2026-12-08" / "inactive" / "10.0.0.2.json"
     ok &= check("inactive: one file per switch, months from the settings",
                 rec["ok"] == 3 and inactive_file.exists() and seen["months"] == 6)
+    ok &= check("inactive: the reader gets the run's now and the status history read once (_now, _seen)",
+                seen.get("now") == NOW and isinstance(seen.get("seen"), dict), str(seen))
 
     # nightly and inactive over SNMP: made-up tables, and a CLI login that must never be opened ----------
     import snmpread
@@ -800,9 +815,28 @@ def collections():
         append_jsonl(status_file, {"time": yesterday.isoformat(timespec="seconds"), "address": "10.0.1.11",
                                    "name": "", "uptime": 1, "cpu": None,
                                    "ports": {"GigabitEthernet2/0/1": {"oper": "up"}}})
+        append_jsonl(day_dir(root, NOW - timedelta(days=2)) / "status" / "status.jsonl",
+                     {"time": (NOW - timedelta(days=2)).isoformat(), "address": "10.0.2.12", "ports": {}})
         new_day()
         asked.clear()
-        rec = collect.run("inactive", st, now=NOW)
+        opened = []
+        import builtins
+        real_open = builtins.open
+
+        def counting_open(path, *a, **k):
+            if str(path).endswith("status.jsonl"):
+                opened.append(str(path))
+            return real_open(path, *a, **k)
+        collect.open = counting_open                   # the module's own open, ahead of the builtin
+        try:
+            rec = collect.run("inactive", st, now=NOW)
+        finally:
+            del collect.open
+        ok &= check("inactive: each status.jsonl is opened once per run, not once per switch",
+                    len(opened) >= 2 and len(opened) == len(set(opened)), str(opened))
+        saved_settings = (data_dir / "server" / "settings.json").read_text("utf-8")
+        ok &= check("inactive: _root, _now and _seen never reach settings.json",
+                    not any(k in saved_settings for k in ('"_root"', '"_now"', '"_seen"')))
         ok &= check("inactive: read over SNMP, never logs in", rec["ok"] == 3 and rec["failed"] == 1
                     and logged_in == [] and len(asked) == 4, str(rec))
         info = json.loads((root / "2026-12-08" / "inactive" / "10.0.1.11.json").read_text("utf-8"))
@@ -833,6 +867,9 @@ def collections():
                  {"time": "2026-11-26T09:30:00", "address": "10.0.0.5", "ports": {"Gi1/0/4": {"oper": "up"}}})
     (hist / "not-a-day").mkdir()
     seen = collect.seen_up(hist, "10.0.0.5", datetime(2026, 11, 30))
+    every = collect.seen_up_all(hist, datetime(2026, 11, 30))
+    ok &= check("seen_up_all: every switch at once", every.get("10.0.0.6") == {"Gi1/0/3": datetime(2026, 12, 1, 12)}
+                and every.get("10.0.0.5") == seen, str(every))
     ok &= check("seen_up: latest time up per port, short names, only this switch, only since; bad lines skipped",
                 seen == {"Gi1/0/1": datetime(2026, 12, 3, 9, 30)}, str(seen))
     ok &= check("seen_up: no history is empty", collect.seen_up(hist / "nowhere", "10.0.0.5", t0) == {})

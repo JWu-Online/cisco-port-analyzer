@@ -42,10 +42,12 @@ def previous_snapshot(root, address, before_day):
 
 
 def _config_lines(folder):
+    """The config's lines worth comparing, or None when the snapshot has no config.txt (the SNMP nightly saves
+    none): no config to compare, which is not an empty config."""
     try:
         text = (Path(folder) / "config.txt").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
+        return None
     lines = [l.rstrip() for l in mask_secrets(text).splitlines()]
     return [l for l in lines if l.strip() and not l.lstrip().startswith("!") and not l.startswith(_NOISE)]
 
@@ -53,6 +55,8 @@ def _config_lines(folder):
 def _config_diff(old, new):
     a, b = _config_lines(old), _config_lines(new)
     added, removed = [], []
+    if a is None or b is None:                # one side has no config: never show the other as all added/removed
+        return {"added": added, "removed": removed}
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag in ("replace", "delete"):
             removed += a[i1:i2]
