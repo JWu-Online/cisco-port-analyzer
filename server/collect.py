@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 import analyzer
 import lldp
 import portdocs
+import snmpread
 import snmpwalk
 import switches as sw
 import topology
@@ -87,17 +88,17 @@ def for_each_switch(switches, fn, parallel, time_limit):
 # ---------------------------------------------------------------------------
 # status: SNMP port states and counters, uptime, CPU
 # ---------------------------------------------------------------------------
-SYS_UPTIME = "1.3.6.1.2.1.1.3"
-IF_NAME = tracker.IF_NAME
-IF_ADMIN = "1.3.6.1.2.1.2.2.1.7"
-IF_OPER = "1.3.6.1.2.1.2.2.1.8"
-IF_SPEED = "1.3.6.1.2.1.31.1.1.1.15"           # ifHighSpeed, Mb/s
-IF_IN_DISC = "1.3.6.1.2.1.2.2.1.13"
-IF_IN_ERR = "1.3.6.1.2.1.2.2.1.14"
-IF_OUT_DISC = "1.3.6.1.2.1.2.2.1.19"
-IF_OUT_ERR = "1.3.6.1.2.1.2.2.1.20"
-CISCO_CPU_5MIN = "1.3.6.1.4.1.9.9.109.1.1.1.1.8"  # cpmCPUTotal5minRev, percent
-_IF_STATE = {1: "up", 2: "down", 3: "testing", 4: "unknown", 5: "dormant", 6: "notPresent", 7: "lowerLayerDown"}
+SYS_UPTIME = snmpread.SYS_UPTIME
+IF_NAME = snmpread.IF_NAME
+IF_ADMIN = snmpread.IF_ADMIN
+IF_OPER = snmpread.IF_OPER
+IF_SPEED = snmpread.IF_SPEED
+IF_IN_DISC = snmpread.IF_IN_DISC
+IF_IN_ERR = snmpread.IF_IN_ERR
+IF_OUT_DISC = snmpread.IF_OUT_DISC
+IF_OUT_ERR = snmpread.IF_OUT_ERR
+CISCO_CPU_5MIN = snmpread.CISCO_CPU_5MIN
+_IF_STATE = snmpread.IF_STATE
 _COUNTERS = (("speed", IF_SPEED), ("in_err", IF_IN_ERR), ("out_err", IF_OUT_ERR), ("in_disc", IF_IN_DISC),
              ("out_disc", IF_OUT_DISC))
 
