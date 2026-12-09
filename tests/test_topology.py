@@ -828,7 +828,9 @@ def snmp_stack():
                 data["links"])
     ok &= check("ring whole: no broken warning", not any("Stack ring is broken" in w for w in data["warnings"]),
                 data["warnings"])
-    ok &= check("VLAN names and legend", data["vlan_names"] == {"10": "Data"}
+    ok &= check("voice VLAN shown as Tagged on an access port", g1.get("tagged") == ["40"]
+                and "tagged" not in by["Gi1/0/2"], (g1.get("tagged"), by["Gi1/0/2"].get("tagged")))
+    ok &= check("VLAN names and legend (with the voice VLAN's name)", data["vlan_names"] == {"10": "Data", "40": "Voice"}
                 and [v["vlan"] for v in data["vlans"]] == ["10"], (data["vlan_names"], data["vlans"]))
     ok &= check("history counted the run", data["history_runs"] == 1 and hist["runs"] == 1
                 and "Gi1/0/1" in hist["ports"], hist)
@@ -905,7 +907,10 @@ def snmp_stack():
     try:
         tmp = Path(tempfile.mkdtemp(prefix="pa-topo-snmp-"))
         d1, h1, path1 = T.run_topology_snmp("10.0.1.11", "cisco_ios", "CREDS", {"timeout": 2}, 6, tmp, "C449")
-        d2, h2, path2 = T.run_topology_snmp("10.0.1.11", "cisco_ios", "CREDS", {"timeout": 2}, 6, tmp, "C449")
+        d2, h2, path2 = T.run_topology_snmp("10.0.1.11", "cisco_ios", "CREDS", {"timeout": 2}, 6, tmp, "C449",
+                                            protocol="ssh")
+        ok &= check("protocol stored for the cable test", d2.get("protocol") == "ssh"
+                    and '"protocol": "ssh"' in Path(path2).read_text(encoding="utf-8"), d2.get("protocol"))
         ok &= check("run_topology_snmp asked snmpread for the switch",
                     asked[0][0]["address"] == "10.0.1.11" and asked[0][0]["type"] == "cisco_ios"
                     and asked[0][1] == "CREDS" and asked[0][2] == {"timeout": 2}, asked[0])
@@ -922,6 +927,81 @@ def snmp_stack():
         ok &= check("an SNMP problem -> ValueError, no login", failed == "No answer from 10.0.9.9.", failed)
     finally:
         R.read, T.sw.connect = real_read, real_connect
+
+    # stack ports: only an explicit down / forcedDown breaks the ring
+    odd = SS.catalyst_stack()
+    odd[None][f"{R.CSW_STACK_PORT}.1.102"] = 7               # a status the MIB doesn't define
+    odata, _ = T.build_stack_snmp(R.read_facts(SS.walker(odd), switch), "10.0.1.11", 6, now=NOW)
+    ok &= check("unknown stack port status: no 'ring is broken'",
+                not any("Stack ring is broken" in w for w in odata["warnings"]), odata["warnings"])
+    forced = SS.catalyst_stack()
+    forced[None][f"{R.CSW_STACK_PORT}.1.104"] = 3            # forcedDown
+    fdata, _ = T.build_stack_snmp(R.read_facts(SS.walker(forced), switch), "10.0.1.11", 6, now=NOW)
+    ok &= check("forcedDown stack port: ring is broken",
+                fdata["warnings"] and fdata["warnings"][0].startswith("Stack ring is broken: Switch 2 port 2 is DOWN"),
+                fdata["warnings"])
+
+    ok &= snmp_undated()
+    return ok
+
+
+def snmp_undated():
+    """A down port SNMP can't date is never Inactive, even on a switch up for 400 days."""
+    import snmpread as R
+    import snmp_samples as SS
+    ok = True
+    print("\nStack topology over SNMP: ports SNMP can't date")
+    days400 = 400 * 86400
+
+    def long_up(sample, vendor, address):
+        facts = R.read_facts(SS.walker(sample), {"address": address, "type": vendor})
+        facts.update(uptime_s=days400, uptime_ticks=days400 * 100)
+        return facts
+
+    def port(data, name):
+        return next(p for m in data["members"] for p in m["ports"] if p.get("name") == name)
+
+    base = long_up(SS.catalyst_stack(), "cisco_ios", "10.0.1.11")
+    never = json_copy(base)
+    never["ports"]["Gi2/0/1"]["last_change"] = 0
+    p = port(T.build_stack_snmp(never, "10.0.1.11", 6, now=NOW)[0], "Gi2/0/1")
+    ok &= check("down since a 400-day start (never) -> inactive", p["activity"] == "inactive", p)
+
+    cases = {}
+    later = json_copy(base)
+    later["ports"]["Gi2/0/1"]["last_change"] = days400 * 100 + 5000          # after sysUpTime
+    cases["ifLastChange > sysUpTime"] = later
+    gone = json_copy(base)
+    gone["ports"]["Gi2/0/1"]["last_change"] = None
+    cases["no ifLastChange"] = gone
+    wrapped = json_copy(base)
+    wrapped.update(uptime_s=600 * 86400, uptime_ticks=100 * 86400 * 100)    # sysUpTime wrapped, engine time didn't
+    wrapped["ports"]["Gi2/0/1"]["last_change"] = 50 * 86400 * 100
+    cases["wrapped sysUpTime"] = wrapped
+    for label, facts in cases.items():
+        data, _ = T.build_stack_snmp(facts, "10.0.1.11", 6, now=NOW)
+        p = port(data, "Gi2/0/1")
+        ok &= check(f"{label} -> unsure, with SNMP's reason", p["activity"] == "unsure" and "(SNMP)" in p["why"], p)
+        ok &= check(f"{label}: no 'only been up' warning for it",
+                    not any("has only been up" in w for w in data["warnings"]), data["warnings"])
+
+    dell = long_up(SS.dell(), "dell_powerconnect", "10.0.2.12")
+    dell["ports"]["Gi1/0/2"].update(oper="down")                              # traffic since boot, now down
+    ddata, _ = T.build_stack_snmp(dell, "10.0.2.12", 6, now=NOW)
+    ok &= check("Dell: down port with traffic since a 400-day start -> unsure",
+                port(ddata, "Gi1/0/2")["activity"] == "unsure", port(ddata, "Gi1/0/2"))
+    ok &= check("Dell: down port with no traffic since a 400-day start -> inactive",
+                port(ddata, "Gi1/0/3")["activity"] == "inactive", port(ddata, "Gi1/0/3"))
+
+    # an old sighting in the history doesn't make an undated port inactive either
+    hist = T.empty_history("10.0.1.11")
+    hist["ports"]["Gi2/0/1"] = {"last_seen_up": (NOW - timedelta(days=300)).isoformat(timespec="seconds")}
+    p = port(T.build_stack_snmp(gone, "10.0.1.11", 6, history=hist, now=NOW)[0], "Gi2/0/1")
+    ok &= check("undated port seen up 300 days ago -> still unsure", p["activity"] == "unsure"
+                and p["last_active"] == (NOW - timedelta(days=300)).strftime("%Y-%m-%d"), p)
+    hist["ports"]["Gi2/0/1"] = {"last_seen_up": (NOW - timedelta(days=20)).isoformat(timespec="seconds")}
+    p = port(T.build_stack_snmp(gone, "10.0.1.11", 6, history=hist, now=NOW)[0], "Gi2/0/1")
+    ok &= check("undated port seen up 20 days ago -> active (history wins)", p["activity"] == "active", p)
     return ok
 
 
