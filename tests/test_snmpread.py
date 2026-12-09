@@ -68,12 +68,12 @@ def test_catalyst_stack():
           f["poe_budget"])
     check("VLAN names", f["vlan_names"]["10"] == "Data")
     check("location", f["location"] == "C449 closet")
-    check("uptime from the engine time, ticks kept", f["uptime_s"] == 8639000 and f["uptime_ticks"] == 8640000)
+    check("uptime from the engine time, ticks kept", f["uptime_s"] == 8639000 and f["uptime_ticks"] == 863900000)
     check("config changed seconds ago", f["config_changed_s"] == 6400, f["config_changed_s"])
     check("chassis MAC", f["chassis_mac"] == "0011.2233.9999", f["chassis_mac"])
     check("port state, speed, counters", p["Gi1/0/1"]["admin"] == "up" and p["Gi1/0/4"]["oper"] == "down"
           and p["Gi1/0/1"]["speed"] == 1000 and p["Gi1/0/1"]["in_octets"] == 5001 and p["Gi1/0/1"]["in_err"] == 0)
-    check("ifLastChange", p["Gi1/0/4"]["last_change"] == 8000000 and p["Gi2/0/1"]["last_change"] == 0)
+    check("ifLastChange", p["Gi1/0/4"]["last_change"] == 863260000 and p["Gi2/0/1"]["last_change"] == 0)
     check("description is the alias", p["Gi1/0/1"]["description"] == "C449-12 phone")
     check("neighbors are the tracker's", f["neighbors"] == T.read_switch(S.walker(sw), CISCO)["neighbors"]
           and len(f["neighbors"]) == 4)
@@ -140,7 +140,7 @@ def test_review_fixes():
           and f["ports"]["Gi1/0/1"]["admin"] == "up", f["problem"])
     check("add-on walks failing: each table is named", all(any(w in m for m in f["missing"]) for w in
           ("entity", "StackWise", "PoE", "EtherLike", "CONFIG-MAN", "Engine time", "Chassis ID", "VTP", "Trunk")), f["missing"])
-    check("add-on walks failing: uptime falls back to sysUpTime", f["uptime_s"] == 86400)
+    check("add-on walks failing: uptime falls back to sysUpTime", f["uptime_s"] == 8639000)
     broke = False
     try:
         snmpread.read_facts(failing(snmpread.SYS_UPTIME), CISCO)
@@ -399,8 +399,8 @@ def test_documentation():
     check("MACs on the port from facts", want and r["mac_count"] == len(want)
           and r["macs"] == ", ".join(sorted(want)), (r["macs"], want))
     check("a trunk says so and tags its VLANs", rows["Gi1/1/1"]["macs"] == "Trunk port" and rows["Gi1/1/1"]["mac_count"] == "")
-    check("last active is a date for an up port, '' when SNMP can't say (the sample's engine time disagrees with sysUpTime)", r["last_active"] == "2026-12-09"
-          and rows["Gi1/0/4"]["last_active"] == "", (r["last_active"], rows["Gi1/0/4"]["last_active"]))
+    check("last active is a date for an up port and for a port down 6400 s", r["last_active"] == "2026-12-09"
+          and rows["Gi1/0/4"]["last_active"] == "2026-12-09", (r["last_active"], rows["Gi1/0/4"]["last_active"]))
     check("total MAC count", out["macs"] == sum(x["mac_count"] or 0 for x in out["rows"]) and out["macs"] > 0)
     csv = portdocs.csv_text(out["rows"])
     check("goes through the CSV writer", csv.startswith("Switch,Address") and "40 Voice" in csv)
@@ -415,7 +415,7 @@ def test_documentation():
     check("facts problem -> problem, no rows", out["problem"] == "No answer." and out["rows"] == [], out)
     out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts())
     check("no ports -> a problem", out["rows"] == [] and out["problem"].startswith("Read over SNMP, but no ports"), out["problem"])
-    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts(ports={"Gi1/0/1": {}}))
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts(ports={"Gi1/0/1": {}}, macs_ok=False))
     check("no MACs -> the column is empty, said so", out["problem"] == "The MAC address table couldn't be read over "
           "SNMP, so that column is empty.", out["problem"])
 
@@ -440,7 +440,7 @@ def test_documentation():
     data = snmpread.lldp_switch(CISCO, None, {}, facts=odd)
     check("a neighbor on an unlisted port adds the port", [p["port"] for p in data["ports"]] == ["Gi0/0", "Gi1/0/1"]
           and data["ports"][0]["neighbors"][0]["name"] == "SW-9", data["ports"])
-    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts(ports={"Gi1/0/1": {}}))
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts(ports={"Gi1/0/1": {}}, lldp_ok=False))
     check("no neighbors at all -> is LLDP on?", data["problem"] == "LLDP (and CDP) gave nothing over SNMP. "
           "Is LLDP turned on (lldp run)?", data["problem"])
     data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts())
@@ -449,7 +449,8 @@ def test_documentation():
     check("facts problem", data["problem"] == "No answer." and data["ports"] == [])
 
     # ---- the network map ----
-    m = snmpread.map_read(CISCO, None, {}, facts=f)
+    m, why = snmpread.map_read(CISCO, None, {}, facts=f)
+    check("map_read: no problem", why == "")
     check("map_read keys", {"hostname", "model", "macs", "location", "neighbors"} <= set(m), sorted(m))
     check("model from the hardware, MAC from the chassis", m["model"] == "WS-C2960S-48FPS-L"
           and m["macs"] == {"0011.2233.9999"} and m["hostname"] == "C449_2960S" and m["location"] == "C449 closet")
@@ -457,11 +458,44 @@ def test_documentation():
           and m["neighbors"][0]["local"] == "Gi1/1/1", m["neighbors"])
     check("arp is ip -> mac, sightings are the MAC table", m["arp"] and all(k.count(".") == 3 for k in m["arp"])
           and len(m["sightings"]) == len(f["macs"]))
-    check("no problem-free read -> None", snmpread.map_read(CISCO, None, {}, facts=_facts(problem="x")) is None)
+
     outputs = {"prompt": "SW-1", "version": "Model Number : WS-C2960X-48FPD-L\n", "cdp": "", "lldp": "", "location": "Rm 1"}
     r = network.read_from_outputs(outputs, "cisco_ios")
     check("read_from_outputs: the same keys", r["hostname"] == "SW-1" and r["model"] == "WS-C2960X-48FPD-L"
           and r["location"] == "Rm 1" and r["neighbors"] == [] and r["macs"] == set(), r)
+
+    # ---- fix round 1 ----
+    info = snmpread.check_switch(CISCO, None, 6, {}, facts=f)
+    gi4 = [p for p in info["ports"] if p["port"] == "Gi1/0/4"][0]
+    check("a down Catalyst port: a real last use and 'Went down'", gi4["last_used_days"] is not None
+          and "Went down today (SNMP)" in gi4["how"], gi4)
+    check("the facts keep the tracker's flags", f["macs_ok"] is True and f["mac_problem"] == "" and f["lldp_ok"] is True)
+    bad = snmpread.read_facts(S.walker(sw, fail_vlans=(40,)), CISCO)
+    check("a partly failed per-VLAN walk keeps the flags", bad["macs_ok"] is False and "VLAN 40" in bad["mac_problem"]
+          and bad["macs"], bad["mac_problem"])
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=bad)
+    check("documentation shows the partial MAC problem", bad["mac_problem"] in out["problem"] and out["rows"], out["problem"])
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts(
+        ports={"Gi1/0/1": {}}, macs_ok=True, mac_problem="", lldp_ok=True))
+    check("a readable but empty MAC table is not an error", out["problem"] == "", out["problem"])
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts(ports={"Gi1/0/1": {}}, lldp_ok=True))
+    check("LLDP answered with nobody attached: no 'is LLDP on' problem", data["problem"] == "", data["problem"])
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts(ports={"Gi1/0/1": {}}, lldp_ok=False))
+    check("LLDP gave nothing at all", data["problem"].startswith("LLDP (and CDP) gave nothing over SNMP"))
+    af = snmpread.read_facts(S.walker(S.aruba(vlans=False)), ARUBA)
+    check("the no-VLAN Aruba has a missing note", af["missing"] and af["ports"], af["missing"])
+    note = "Not shared over SNMP: " + "; ".join(af["missing"]) + "."
+    d = snmpread.document_switch(ARUBA, None, 6, {}, now=NOW, facts=af)
+    check("documentation says what is missing, ports still there", note in d["problem"] and d["rows"], d["problem"])
+    l = snmpread.lldp_switch(ARUBA, None, {}, facts=af)
+    check("LLDP page says it too", note in l["problem"] and l["ports"], l["problem"])
+    c = snmpread.check_switch(ARUBA, None, 6, {}, facts=af)
+    check("the analyzer check says it too", note in c["problem"] and c["ports"], c["problem"])
+    with_problem = snmpread.check_switch(ARUBA, None, 6, {}, facts={**af, "uptime_s": None})
+    check("added after an existing problem with a space", with_problem["problem"].startswith("Read the switch over SNMP, "
+          "but its uptime couldn't be read. Not shared"), with_problem["problem"])
+    check("map_read gives the reason when it can't read", snmpread.map_read(CISCO, None, {}, facts=_facts(problem="x"))
+          == (None, "x"))
 
 
 def main():

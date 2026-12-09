@@ -75,7 +75,8 @@ def _empty(switch, problem=""):
             "name": switch.get("name") or switch.get("address", ""), "descr": "", "location": "",
             "uptime_s": None, "uptime_ticks": None, "chassis_mac": "", "hardware": [], "members": [],
             "ports": {}, "vlan_names": {}, "poe_budget": {}, "config_changed_s": None,
-            "neighbors": [], "macs": [], "arp": {}, "missing": [], "problem": problem}
+            "neighbors": [], "macs": [], "arp": {}, "macs_ok": True, "mac_problem": "", "lldp_ok": True,
+            "missing": [], "problem": problem}
 
 
 _LABELS = {SNMP_ENGINE_TIME: "Engine time", LLDP_LOC_CHASSIS_ID: "Chassis ID", LLDP_LOC_CHASSIS_SUBTYPE: "Chassis ID",
@@ -173,6 +174,8 @@ def read_facts(walk, switch):
     for key in ("neighbors", "macs", "arp"):
         facts[key] = read[key]
     facts["name"] = read["name"]
+    for key in ("macs_ok", "mac_problem", "lldp_ok"):
+        facts[key] = read[key]
 
     # ---- interfaces ----
     names = {i: analyzer.short_port(tracker._text(v)) for i, v in _by_index(core(IF_NAME)).items() if tracker._text(v)}
@@ -429,6 +432,14 @@ def analyzer_ports(facts, seen_up=None, now=None):
     return ports
 
 
+def _with_missing(problem, facts):
+    """The problem text with one more sentence naming what SNMP didn't share (facts["missing"]), if anything."""
+    if not facts.get("missing"):
+        return problem
+    note = "Not shared over SNMP: " + "; ".join(facts["missing"]) + "."
+    return f"{problem} {note}" if problem else note
+
+
 def check_switch(switch, creds, months, snmp_settings, debug_dir=None, seen_up=None, facts=None):
     """analyzer.check_switch over SNMP: same dict. Never raises, never opens a telnet/SSH session."""
     if facts is None:
@@ -453,6 +464,7 @@ def check_switch(switch, creds, months, snmp_settings, debug_dir=None, seen_up=N
             info["debug_file"] = save_debug(debug_dir, facts)
     elif uptime is None:
         info["problem"] = "Read the switch over SNMP, but its uptime couldn't be read."
+    info["problem"] = _with_missing(info["problem"], facts)
     return info
 
 
@@ -501,8 +513,13 @@ def document_switch(switch, creds, months, snmp_settings, now=None, facts=None):
     out["rows"] = rows
     if not rows:
         out["problem"] = "Read over SNMP, but no ports came back. Is SNMP allowed to see the interface tables?"
-    elif not facts.get("macs"):
-        out["problem"] = "The MAC address table couldn't be read over SNMP, so that column is empty."
+    elif facts.get("mac_problem") or not facts.get("macs_ok", True):
+        if facts.get("macs"):
+            out["problem"] = facts["mac_problem"] or "The MAC address table was only partly read over SNMP."
+        else:
+            out["problem"] = ("The MAC address table couldn't be read over SNMP, so that column is empty. "
+                              + facts.get("mac_problem", "")).strip()
+    out["problem"] = _with_missing(out["problem"], facts)
     return out
 
 
@@ -535,8 +552,10 @@ def lldp_switch(switch, creds, snmp_settings, facts=None):
     if not problem:
         if not ports:
             problem = "Read over SNMP, but no ports came back."
-        elif not facts.get("neighbors"):
+        elif not facts.get("neighbors") and not facts.get("lldp_ok", True):
             problem = "LLDP (and CDP) gave nothing over SNMP. Is LLDP turned on (lldp run)?"
+    if not facts.get("problem"):
+        problem = _with_missing(problem, facts)
     return {
         "name": hostname or switch.get("name") or switch["address"], "address": switch["address"],
         "type": switch["type"], "building": switch.get("building", ""), "location": switch.get("location") or snmp,
@@ -549,15 +568,15 @@ def lldp_switch(switch, creds, snmp_settings, facts=None):
 # The network map over SNMP
 # ---------------------------------------------------------------------------
 def map_read(switch, creds, snmp_settings, facts=None):
-    """network.read_from_outputs's dict from the facts, or None when the switch couldn't be read."""
+    """(network.read_from_outputs's dict from the facts, "") or (None, why the switch couldn't be read)."""
     if facts is None:
         facts = read(switch, creds, snmp_settings)
     if facts.get("problem"):
-        return None
+        return None, facts["problem"]
     hardware = facts.get("hardware") or [{}]
     return {"hostname": facts.get("name", ""), "model": hardware[0].get("model", ""),
             "macs": {facts["chassis_mac"]} if facts.get("chassis_mac") else set(),
             "location": facts.get("location", ""),
             "neighbors": [nb for nb in facts.get("neighbors", []) if network.is_network_gear(nb)],
             "arp": {ip: mac for mac, ip in facts.get("arp", {}).items()},
-            "sightings": [(m["mac"], str(m["vlan"]), m["port"]) for m in facts.get("macs", [])]}
+            "sightings": [(m["mac"], str(m["vlan"]), m["port"]) for m in facts.get("macs", [])]}, ""

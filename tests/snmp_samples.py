@@ -167,11 +167,11 @@ def catalyst_stack():
     d = sw[None]
     d[R.SYS_DESCR + ".0"] = b"Cisco IOS Software, C2960S Software (C2960S-UNIVERSALK9-M), Version 15.2(2)E"
     d[R.SYS_LOCATION + ".0"] = b"C449 closet"
-    d[R.SYS_UPTIME + ".0"] = 8640000                    # 100 days
+    d[R.SYS_UPTIME + ".0"] = 863900000                 # 100 days (hundredths)
     d[R.SNMP_ENGINE_TIME + ".0"] = 8639000
     d[R.LLDP_LOC_CHASSIS_SUBTYPE + ".0"] = 4
     d[R.LLDP_LOC_CHASSIS_ID + ".0"] = _mac("0011.2233.9999")
-    d[R.CCM_RUNNING_CHANGED + ".0"] = 8000000            # 6400 s ago
+    d[R.CCM_RUNNING_CHANGED + ".0"] = 863260000          # 6400 s ago
     names = {7: "Gi2/0/1", 101: "StackSub-St1-1", 102: "StackSub-St1-2", 103: "StackSub-St2-1",
              104: "StackSub-St2-2"}
     _ifnames(d, names)
@@ -185,7 +185,7 @@ def catalyst_stack():
         d[f"{R.IF_HC_IN}.{i}"] = 5000 + i
         d[f"{R.IF_HC_OUT}.{i}"] = 9000 + i
         d[f"{R.IF_LAST_CHANGE}.{i}"] = 100000 * i
-    d[f"{R.IF_LAST_CHANGE}.4"] = 8000000                 # down, last used 6400 s ago
+    d[f"{R.IF_LAST_CHANGE}.4"] = 863260000              # down, last used 6400 s ago
     d[f"{R.IF_LAST_CHANGE}.7"] = 0                       # never since the switch started
     d[f"{R.DOT3_DUPLEX}.1"] = 3
     d[f"{R.DOT3_DUPLEX}.2"] = 2

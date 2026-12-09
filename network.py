@@ -693,7 +693,7 @@ def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label
                 found = res["read"]["neighbors"]
                 job.log(f"{where}: {len(found)} switch/router neighbor(s)"
                         + ("" if found else ", none by CDP or LLDP"), "info" if found else "warn")
-                if not found and debug_dir:
+                if not found and debug_dir and res.get("outputs"):
                     save_debug(debug_dir, s["address"], res["outputs"])
         if job.stop_requested.is_set():
             job.state = "stopped"
