@@ -1,7 +1,7 @@
 """
 The server's command line.
 
-    python -m server collect <status|macs|nightly|inactive>
+    python -m server collect <status|macs|nightly|inactive|config>
     python -m server check-access           per switch: can the saved logins get in (CLI and SNMP)?
     python -m server set-logins             the SNMP version (v3: username, protocols) into settings.json, then
                                             the logins once; they go in Windows Credential Manager

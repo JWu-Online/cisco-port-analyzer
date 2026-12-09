@@ -1,7 +1,8 @@
 """
-The four collections: status (SNMP), macs (SNMP), nightly (CLI; the daily snapshot) and inactive (CLI, weekly).
-Each runs at most once a day, on business days, inside business hours (settings "hours"). Each reads every switch
-on the server's list with the PC app's own readers and saves the dated record.
+The five collections: status, macs, nightly (the daily snapshot) and inactive (weekly) read over SNMP only; config
+(the running-config backup) is the only one that logs in (telnet/SSH). Each runs at most once a day, on business
+days, inside business hours (settings "hours"). Each reads every switch on the server's list with the PC app's own
+readers and saves the dated record.
 
     run("nightly", Store(data_dir))
 
@@ -16,10 +17,9 @@ import queue
 import threading
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import analyzer
-import lldp
-import portdocs
 import snmpread
 import snmpwalk
 import switches as sw
@@ -147,86 +147,62 @@ def macs(switch, creds, settings):
 
 
 # ---------------------------------------------------------------------------
-# nightly: running config, version, stack, VLANs, port docs, neighbors
+# nightly: the daily snapshot over SNMP (version, stack, VLANs, port docs, neighbors)
 # ---------------------------------------------------------------------------
-def _seconds(td):
-    return int(td.total_seconds()) if td is not None else None
+def _months(settings):
+    return settings["collections"]["inactive"]["months"]
 
 
-def _members(data, per_member=None):
-    """{"<number>": {"model", "uptime_seconds"}} from the stack data; per_member: {number: uptime timedelta}."""
-    per_member = per_member or {}
-    return {str(m["number"]): {"model": m.get("model", ""), "uptime_seconds": _seconds(per_member.get(m["number"]))}
-            for m in (data or {}).get("members", [])}
+def _version_text(facts):
+    """sysDescr, then one line per chassis: model serial version."""
+    lines = [facts.get("descr") or ""]
+    for hw in facts.get("hardware") or []:
+        line = " ".join(x for x in (hw.get("model"), hw.get("serial"), hw.get("version")) if x)
+        if line:
+            lines.append(line)
+    return "\n".join(lines).strip() + "\n"
 
 
-def _stack_snapshot(switch, login, now):
-    """Cisco Catalyst and Dell: one login through Stack topology's reader, plus the full config and neighbors."""
-    vendor = switch["type"]
-    extra = {"macs": portdocs.MAC_COMMANDS[vendor]}
-    extra.update({k: v for k, v in lldp.COMMANDS[vendor].items() if k in ("lldp", "cdp")})
-    if vendor == "cisco_ios":
-        extra["config"] = "show running-config"          # Stack topology asks for only the interface sections
-        extra["policies"] = portdocs.POLICY_COMMANDS
-    if "version" not in topology.COMMANDS_FOR[vendor]:
-        extra["version"] = "show version"
-    outputs = topology.collect_outputs(switch["address"], switch["protocol"], login, CONNECT_TIMEOUT,
-                                       lambda msg: None, vendor, extra=extra)
-    snap = {"config": outputs.get("config", ""), "version": outputs.get("version") or outputs.get("system", ""),
-            "neighbors": lldp.neighbors_from(outputs, vendor), "hostname": outputs.get("prompt", ""),
-            "problem": ""}
-    if vendor == "cisco_ios":
-        info = topology.parse_version(outputs.get("version"))
-        snap["vlans"] = topology.parse_vlan_names(outputs.get("vlans"))
-        uptime = info["uptime"]
-        per_member = {n: v.get("uptime") for n, v in info["members"].items()}
-        snap["hostname"] = info["hostname"] or snap["hostname"]
-    else:
-        info = topology.parse_dell_system(outputs.get("system"))
-        snap["vlans"] = topology.parse_dell_vlans(outputs.get("vlans"))[0]
-        uptime, per_member = info["uptime"], {}
-        snap["hostname"] = info["hostname"] or snap["hostname"]
-    snap["uptime_seconds"] = _seconds(uptime)
-    try:
-        where = ", ".join(x for x in (switch.get("building"), switch.get("location")) if x)
-        data, _ = topology.build_stack(outputs, switch["address"], now=now, where=where, vendor=vendor)
-    except ValueError as exc:                            # no ports read: keep the config, say why
-        snap.update(topology=None, portdocs=None, members={}, problem=f"no stack data: {exc}")
-        return snap
-    rows = portdocs.rows_from_stack(data, switch, portdocs.parse_network_policies(outputs.get("policies")))
-    mac_table = portdocs.parse_mac_table(outputs.get("macs", ""))
-    for r in rows:
-        r["macs"], r["mac_count"] = portdocs.mac_columns(r["_vlan"], mac_table.get(r["_key"], []))
-    snap["topology"] = data
-    snap["portdocs"] = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
-    snap["members"] = _members(data, per_member)
-    snap["hostname"] = data["hostname"] or snap["hostname"]
-    return snap
+def _members(facts):
+    """{"<number>": {"model", "uptime_seconds"}}. SNMP gives no uptime per member, so that is None."""
+    return {str(m["number"]): {"model": m.get("model", ""), "uptime_seconds": None}
+            for m in facts.get("members") or [] if isinstance(m.get("number"), int)}
 
 
-def _cli_snapshot(switch, login):
-    """Cisco Nexus and Aruba: the config, version and VLANs over one login, neighbors through lldp.collect."""
-    vendor = switch["type"]
-    with sw.connect(switch["address"], vendor, switch["protocol"], login, CONNECT_TIMEOUT) as conn:
-        hostname = sw.prompt_name(conn)
-        _, config = sw.run_first_working(conn, ["show running-config"], read_timeout=300)
-        _, version = sw.run_first_working(conn, ["show version"])
-        _, vlan_out = sw.run_first_working(conn, ["show vlan brief" if vendor == "cisco_nxos" else "show vlan"])
-    vlans = topology.parse_vlan_names(vlan_out) if vendor == "cisco_nxos" else portdocs._aruba_vlan_names(vlan_out)
-    days = analyzer.uptime_from(version)
-    return {"config": config, "version": version, "vlans": vlans, "hostname": hostname,
-            "neighbors": lldp.neighbors_from(lldp.collect(switch, login, CONNECT_TIMEOUT), vendor),
-            "uptime_seconds": int(round(days * 86400)) if days is not None else None, "members": {},
+def _neighbors(lldp_data):
+    """lldp_switch's ports, flattened to one entry per neighbor in the old snapshot's shape (local, name, port...)."""
+    out = []
+    for p in lldp_data.get("ports") or []:
+        for nb in p.get("neighbors") or []:
+            out.append({"local": p["port"], "name": nb.get("name", ""), "port": nb.get("their_port", ""),
+                        "ip": nb.get("ip", ""), "model": nb.get("model", ""), "caps": nb.get("caps", ""),
+                        "chassis": nb.get("mac", ""), "kind": nb.get("kind", ""), "source": nb.get("found_by", "")})
+    return out
+
+
+def nightly(switch, creds, settings):
+    """One SNMP read, and everything built from it: never a login. A switch that doesn't answer raises."""
+    facts = snmpread.read(switch, creds, SNMP)
+    if facts.get("problem"):
+        raise RuntimeError(facts["problem"])
+    now = datetime.now()
+    months = _months(settings)
+    snap = {"config": "", "version": _version_text(facts), "vlans": dict(facts.get("vlan_names") or {}),
+            "neighbors": _neighbors(snmpread.lldp_switch(switch, creds, SNMP, facts=facts)),
+            "hostname": facts.get("name", ""), "uptime_seconds": facts.get("uptime_s"),
+            "members": _members(facts), "config_changed_s": facts.get("config_changed_s"),
             "topology": None, "portdocs": None, "problem": ""}
-
-
-def nightly(switch, login, settings):
     if switch["type"] in topology.VENDORS:
-        snap = _stack_snapshot(switch, login, datetime.now())
-    else:
-        snap = _cli_snapshot(switch, login)
-    if not (snap["config"] or "").strip():
-        raise RuntimeError("the running config came back empty")
+        where = ", ".join(x for x in (switch.get("building"), switch.get("location")) if x)
+        try:
+            snap["topology"], _ = topology.build_stack_snmp(facts, switch["address"], months=months, now=now,
+                                                            where=where)
+        except ValueError as exc:                        # no ports read: keep the rest, say why
+            snap["problem"] = f"no stack data: {exc}"
+    docs = snmpread.document_switch(switch, creds, months, SNMP, now=now, facts=facts)
+    if docs["rows"]:
+        snap["portdocs"] = [{k: v for k, v in r.items() if not k.startswith("_")} for r in docs["rows"]]
+    snap["problem"] = snap["problem"] or docs.get("problem", "")
     return snap
 
 
@@ -236,12 +212,11 @@ def _save_nightly(root, now, result):
     folder.mkdir(parents=True, exist_ok=True)
     meta_file = folder / "meta.json"
     if meta_file.exists():
-        meta_file.unlink()                  # a re-run tonight: not a good snapshot until this one is complete
+        meta_file.unlink()                  # a re-run today: not a good snapshot until this one is complete
     for name in ("topology.json", "portdocs.json"):
         if (folder / name).exists():
             (folder / name).unlink()
     as_json = lambda x: json.dumps(x, indent=1, ensure_ascii=False)
-    _atomic_write(folder / "config.txt", mask_secrets(data.get("config") or ""))
     _atomic_write(folder / "version.txt", data.get("version") or "")
     if data.get("topology") is not None:
         _atomic_write(folder / "topology.json", as_json(data["topology"]))
@@ -251,25 +226,79 @@ def _save_nightly(root, now, result):
     _atomic_write(folder / "neighbors.json", as_json(data.get("neighbors") or []))
     meta = {"address": result["address"], "name": result["name"], "type": data.get("type", ""),
             "when": now.isoformat(timespec="seconds"), "uptime_seconds": data.get("uptime_seconds"),
-            "members": data.get("members") or {}}
+            "members": data.get("members") or {}, "config_changed_s": data.get("config_changed_s")}
     _atomic_write(meta_file, as_json(meta))           # last: the snapshot only counts once this is there
 
 
 # ---------------------------------------------------------------------------
-# inactive: the Port Analyzer's own check
+# inactive: the Port Analyzer's own check, over SNMP, helped by the status collection's history
 # ---------------------------------------------------------------------------
-def inactive(switch, login, settings):
-    info = analyzer.check_switch(switch, login, settings["collections"]["inactive"]["months"], CONNECT_TIMEOUT)
+def seen_up(root, address, since):
+    """{port short name: the latest time the status collection saw it up}, from <root>/<day>/status/status.jsonl
+    for each day from `since` to today. A line that can't be read is skipped."""
+    found = {}
+    day = since.date()
+    last = datetime.now().date()
+    while day <= last:
+        path = Path(root) / day.strftime("%Y-%m-%d") / "status" / "status.jsonl"
+        day += timedelta(days=1)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                rec = json.loads(line)
+                if not isinstance(rec, dict) or rec.get("address") != address:
+                    continue
+                when = datetime.fromisoformat(rec["time"])
+                ports = rec["ports"]
+                if not isinstance(ports, dict):
+                    continue
+            except (ValueError, KeyError, TypeError):
+                continue
+            if when.tzinfo is not None:
+                when = when.astimezone().replace(tzinfo=None)
+            if when < since:
+                continue
+            for name, state in ports.items():
+                if isinstance(state, dict) and state.get("oper") == "up":
+                    port = analyzer.short_port(str(name))
+                    if port not in found or when > found[port]:
+                        found[port] = when
+    return found
+
+
+def inactive(switch, creds, settings):
+    months = _months(settings)
+    history = {}
+    if settings.get("_root"):
+        since = datetime.now() - timedelta(days=months * analyzer.DAYS_PER_MONTH)
+        history = seen_up(settings["_root"], switch["address"], since)
+    info = snmpread.check_switch(switch, creds, months, SNMP, seen_up=history)
     if info["problem"] and not info["ports"]:
         raise RuntimeError(info["problem"])
     return info
 
 
 # ---------------------------------------------------------------------------
+# config: the running config, copied over one login (the only collection that logs in)
+# ---------------------------------------------------------------------------
+def config(switch, login, settings):
+    with sw.connect(switch["address"], switch["type"], switch["protocol"], login, CONNECT_TIMEOUT) as conn:
+        hostname = sw.prompt_name(conn)
+        _, text = sw.run_first_working(conn, ["show running-config"], read_timeout=300)
+    if not (text or "").strip():
+        raise RuntimeError("the running config came back empty")
+    return {"config": text, "hostname": hostname}
+
+
+# ---------------------------------------------------------------------------
 # One run of a collection
 # ---------------------------------------------------------------------------
-READERS = {"status": status, "macs": macs, "nightly": nightly, "inactive": inactive}
-SNMP_COLLECTIONS = ("status", "macs")
+READERS = {"status": status, "macs": macs, "nightly": nightly, "inactive": inactive, "config": config}
+SNMP_COLLECTIONS = ("status", "macs", "nightly", "inactive")
 
 
 def _save(collection, root, now, results):
@@ -297,6 +326,9 @@ def _save_one(collection, root, now, r):
                       json.dumps(data, ensure_ascii=False))
     elif collection == "nightly":
         _save_nightly(root, now, r)
+    elif collection == "config":
+        _atomic_write(day_dir(root, now) / "config" / switch_dir_name(r["address"]) / "config.txt",
+                      mask_secrets(data.get("config") or ""))
 
 
 def learn_names(store, results):
@@ -338,9 +370,10 @@ def run(collection, store, now=None, readers=None):
         reader = (readers or {}).get(collection) or READERS[collection]
         login = logins.snmp_creds(settings["snmp"]) if collection in SNMP_COLLECTIONS else logins.cli_login()
         limit = settings["collections"][collection]["limit"]        # per switch, seconds (settings.json)
+        given = {**settings, "_root": root}         # the readers' copy only (inactive reads the status history)
 
         def one(switch):
-            data = reader(switch, login, settings)
+            data = reader(switch, login, given)
             if isinstance(data, dict):
                 data.setdefault("type", switch.get("type", ""))
             return data

@@ -59,7 +59,7 @@ def storage():
     ok &= check("log root can be changed", st.log_root() == root)
     ok &= check("defaults: each collection's own time limit per switch (I1)",
                 {n: st.settings()["collections"][n].get("limit") for n in COLLECTIONS}
-                == {"status": 120, "macs": 600, "nightly": 900, "inactive": 900},
+                == {"status": 120, "macs": 600, "nightly": 900, "inactive": 900, "config": 900},
                 str({n: st.settings()["collections"][n].get("limit") for n in COLLECTIONS}))
     s = st.settings()
     s["collections"]["nightly"]["limit"] = 1800
@@ -73,8 +73,10 @@ def storage():
     ok &= check("defaults: every collection off, once a day at its own time inside business hours",
                 st.settings()["collections"]["status"] == {"on": False, "at": "09:30", "limit": 120}
                 and {n: c["at"] for n, c in st.settings()["collections"].items()}
-                == {"status": "09:30", "macs": "10:30", "nightly": "11:30", "inactive": "14:00"}
+                == {"status": "09:30", "macs": "10:30", "nightly": "11:30", "inactive": "14:00", "config": "12:30"}
                 and st.settings()["collections"]["inactive"]["day"] == "MON"
+                and st.settings()["collections"]["config"] == {"on": False, "at": "12:30", "limit": 900}
+                and COLLECTIONS == ("status", "macs", "nightly", "inactive", "config")
                 and st.settings()["hours"] == {"start": "09:00", "end": "17:00",
                                                "days": ["MON", "TUE", "WED", "THU", "FRI"]}
                 and set(st.settings()["collections"]) == set(COLLECTIONS))
@@ -571,7 +573,7 @@ def collections():
         limits[current[0]] = limit
         return []
     s = st.settings()
-    for name, lim in (("status", 77), ("macs", 66), ("nightly", 55), ("inactive", 44)):
+    for name, lim in (("status", 77), ("macs", 66), ("nightly", 55), ("inactive", 44), ("config", 33)):
         s["collections"][name]["limit"] = lim
     s["cli_timeout"], s["snmp_timeout"] = 5, 3
     st.save_settings(s)
@@ -583,10 +585,12 @@ def collections():
     finally:
         collect.for_each_switch = real_each
     ok &= check("run passes the collection's own limit to for_each_switch",
-                limits == {"status": 77.0, "macs": 66.0, "nightly": 55.0, "inactive": 44.0}, str(limits))
+                limits == {"status": 77.0, "macs": 66.0, "nightly": 55.0, "inactive": 44.0, "config": 33.0},
+                str(limits))
     s = st.settings()
     for name in COLLECTIONS:
-        s["collections"][name]["limit"] = {"status": 1, "macs": 600, "nightly": 900, "inactive": 900}[name]
+        s["collections"][name]["limit"] = {"status": 1, "macs": 600, "nightly": 900, "inactive": 900,
+                                           "config": 900}[name]
     st.save_settings(s)
 
     def broken(sw, c, s):
@@ -680,108 +684,211 @@ def collections():
     ok &= check("inactive: one file per switch, months from the settings",
                 rec["ok"] == 3 and inactive_file.exists() and seen["months"] == 6)
 
-    # nightly, end to end against pretend switches --------------------------
-    import topology as T
+    # nightly and inactive over SNMP: made-up tables, and a CLI login that must never be opened ----------
+    import snmpread
+    import snmp_samples as S
+    import switches as swmod
     from mock_switch import MockCLI, SSHSwitch, TelnetSwitch
-    from topology_demo import demo_outputs, dell_demo_outputs
-    from test_network import IOS_CDP, NXOS_CDP
     logging.getLogger("paramiko").setLevel(logging.CRITICAL)    # the pretend SSH server's hang-up isn't news
-    demo, cmds = demo_outputs(), {}
-    for key, cmd in T.COMMANDS.items():
-        if isinstance(cmd, tuple):
-            cmds[cmd[-1]] = ("Building configuration...\n!\nhostname DEMO-IDF-E3\n"
-                             "username netops privilege 15 secret 9 $9$FAKE-SECRET-HASH\n!\n" + demo[key] +
-                             "\nsnmp-server community FAKE-COMMUNITY RO\nend\n")
-        elif key in demo:
-            cmds[cmd] = demo[key]
-    cmds["show cdp neighbors detail"] = IOS_CDP
-    cisco = TelnetSwitch(MockCLI("DEMO-IDF-E3", cmds, start_enabled=False, enable_secret="en-secret"),
-                         "netops", "sw-pass")
-    ddemo, dcmds = dell_demo_outputs(), {}
-    for key, cmd in T.DELL_COMMANDS.items():
-        dcmds[cmd[0] if isinstance(cmd, tuple) else cmd] = ddemo[key]
-    dell = TelnetSwitch(MockCLI("DEMO-B2-DELL", dcmds, start_enabled=False, enable_secret="en-secret"),
-                        "netops", "sw-pass", user_prompt="User Name:")
-    nexus = SSHSwitch(MockCLI("CORE-1", {
-        "show running-config": "!Command: show running-config\nhostname CORE-1\n"
-                               "username admin password 5 $5$NX-FAKE-SECRET role network-admin\n"
-                               "interface Ethernet1/1\n  description to CORE-2\n",
-        "show version": "Cisco Nexus Operating System (NX-OS) Software\nKernel uptime is 120 day(s), 3 hour(s), "
-                        "4 minute(s), 5 second(s)\n",
-        "show vlan brief": "VLAN Name                             Status    Ports\n"
-                           "---- -------------------------------- --------- -------------------------------\n"
-                           "1    default                          active    Eth1/2\n"
-                           "20   STAFF-DATA                       active    Eth1/3\n",
-        "show cdp neighbors detail": NXOS_CDP}), "netops", "sw-pass")
+    stack = S.catalyst_stack()
+    stack[None][snmpread.SYS_UPTIME + ".0"] = 400 * 8640000          # up 400 days: long enough for "Inactive"
+    stack[None][snmpread.SNMP_ENGINE_TIME + ".0"] = 400 * 86400
+    tables = {"10.0.1.11": stack, "10.0.2.12": S.dell(), "10.0.0.1": S.nexus()}
     switches = [
-        {"address": f"127.0.0.1:{cisco.port}", "type": "cisco_ios", "protocol": "telnet", "building": "E",
-         "location": "", "name": ""},
-        {"address": f"127.0.0.1:{dell.port}", "type": "dell_powerconnect", "protocol": "telnet", "building": "B",
+        {"address": "10.0.1.11", "type": "cisco_ios", "protocol": "telnet", "building": "C", "location": "",
+         "name": ""},
+        {"address": "10.0.2.12", "type": "dell_powerconnect", "protocol": "telnet", "building": "B",
          "location": "", "name": "keep-me"},
-        {"address": f"127.0.0.1:{nexus.port}", "type": "cisco_nxos", "protocol": "ssh", "building": "M",
+        {"address": "10.0.0.1", "type": "cisco_nxos", "protocol": "ssh", "building": "M", "location": "",
+         "name": ""},
+        {"address": "10.0.9.9", "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "",
+         "name": "dead"},
+    ]
+    st.save_switches(switches)
+    save("snmp_community", "COMMUNITY-SECRET")
+    asked, logged_in = [], []
+
+    def fake_read(switch, creds, snmp_settings):
+        asked.append((switch["address"], creds.get("community"), snmp_settings))
+        if switch["address"] not in tables:
+            return snmpread._empty(switch, "No answer from the switch.")
+        return snmpread.read_facts(S.walker(tables[switch["address"]]), switch)
+
+    def no_login(*a, **k):
+        logged_in.append(a[0] if a else "?")
+        raise OSError("a CLI session was opened")
+    real_read, real_connect, real_collect_connect = snmpread.read, swmod.connect, collect.sw.connect
+    snmpread.read, swmod.connect, collect.sw.connect = fake_read, no_login, no_login
+    try:
+        old_day = root / "2026-11-01" / "nightly"
+        old_day.mkdir(parents=True)
+        night = datetime(2026, 12, 8, 11, 30)
+        rec = collect.run("nightly", st, now=night)
+        ok &= check("nightly: three switches read over SNMP, the one that doesn't answer failed with why",
+                    rec["ok"] == 3 and rec["failed"] == 1 and rec["switches"][3]["status"] == "failed"
+                    and "No answer" in rec["switches"][3]["why"], str(rec))
+        ok &= check("nightly: one SNMP read per switch, with the SNMP login and collect.SNMP",
+                    sorted(a for a, _, _ in asked) == sorted(s["address"] for s in switches)
+                    and all(c == "COMMUNITY-SECRET" and t == collect.SNMP for _, c, t in asked), str(asked))
+        ok &= check("nightly: never logs in (telnet/SSH)", logged_in == [], str(logged_in))
+        sw_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[0]["address"])
+        ok &= check("nightly: topology, vlans, portdocs, neighbors, version, meta written; no config.txt",
+                    all((sw_dir / f).exists() for f in ("topology.json", "vlans.json", "portdocs.json",
+                                                         "neighbors.json", "meta.json", "version.txt"))
+                    and not (sw_dir / "config.txt").exists(), str(list(sw_dir.iterdir())))
+        ok &= check("nightly: no secret in any saved file", not any(
+            "COMMUNITY-SECRET" in p.read_text("utf-8") for p in sw_dir.iterdir()))
+        facts = snmpread.read_facts(S.walker(stack), switches[0])
+        meta = json.loads((sw_dir / "meta.json").read_text("utf-8"))
+        ok &= check("nightly: meta.json in the agreed format, with config_changed_s",
+                    set(meta) == {"address", "name", "type", "when", "uptime_seconds", "members", "config_changed_s"}
+                    and meta["name"] == "C449_2960S" and meta["type"] == "cisco_ios"
+                    and meta["when"] == "2026-12-08T11:30:00" and meta["uptime_seconds"] == 400 * 86400
+                    and isinstance(meta["config_changed_s"], int)
+                    and meta["config_changed_s"] == facts["config_changed_s"]
+                    and meta["members"] == {"1": {"model": "WS-C2960S-48FPS-L", "uptime_seconds": None},
+                                            "2": {"model": "WS-C2960S-48LPS-L", "uptime_seconds": None}}, str(meta))
+        version = (sw_dir / "version.txt").read_text("utf-8")
+        ok &= check("nightly: version.txt is sysDescr and one line per chassis (model serial version)",
+                    version.splitlines()[0].startswith("Cisco IOS Software, C2960S")
+                    and "WS-C2960S-48FPS-L FOC1111A1AA 15.2(2)E" in version.splitlines()
+                    and "WS-C2960S-48LPS-L FOC2222B2BB 15.2(2)E" in version.splitlines(), version)
+        rows = json.loads((sw_dir / "portdocs.json").read_text("utf-8"))
+        ok &= check("nightly: port docs rows keyed by interface",
+                    rows and all("interface" in r and "vlan" in r and "status" in r for r in rows)
+                    and not any(k.startswith("_") for r in rows for k in r), str(rows[:2]))
+        topo = json.loads((sw_dir / "topology.json").read_text("utf-8"))
+        ok &= check("nightly: Stack topology page data from build_stack_snmp", isinstance(topo, dict)
+                    and topo.get("members"), str(topo)[:300])
+        nbs = json.loads((sw_dir / "neighbors.json").read_text("utf-8"))
+        ok &= check("nightly: neighbors from CDP and LLDP, each with its local port, name and their port",
+                    {n["name"] for n in nbs} >= {"SEP001122334401", "AP-C449-1", "CORE-1"}
+                    and all({"local", "name", "port"} <= set(n) for n in nbs)
+                    and any(n["local"] == "Gi1/0/1" and n["name"] == "SEP001122334401" for n in nbs), str(nbs))
+        ok &= check("nightly: VLAN names", json.loads((sw_dir / "vlans.json").read_text("utf-8")).get("10") == "Data")
+        dell_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[1]["address"])
+        dmeta = json.loads((dell_dir / "meta.json").read_text("utf-8"))
+        dfacts = snmpread.read_facts(S.walker(tables["10.0.2.12"]), switches[1])
+        ok &= check("nightly: Dell snapshot with its uptime and members",
+                    (dell_dir / "portdocs.json").exists() and (dell_dir / "topology.json").exists()
+                    and dmeta["uptime_seconds"] == dfacts["uptime_s"]
+                    and set(dmeta["members"]) == {str(m["number"]) for m in dfacts["members"]}
+                    and not (dell_dir / "config.txt").exists(), str(dmeta))
+        nx_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[2]["address"])
+        nmeta = json.loads((nx_dir / "meta.json").read_text("utf-8"))
+        ok &= check("nightly: Nexus gets version, VLANs, port docs, neighbors and meta (no stack page, no config)",
+                    json.loads((nx_dir / "vlans.json").read_text("utf-8")) == {"10": "Data", "20": "Voice"}
+                    and isinstance(json.loads((nx_dir / "neighbors.json").read_text("utf-8")), list)
+                    and "NX-OS" in (nx_dir / "version.txt").read_text("utf-8")
+                    and not (nx_dir / "topology.json").exists() and (nx_dir / "portdocs.json").exists()
+                    and not (nx_dir / "config.txt").exists()
+                    and nmeta["name"] == "CORE-1" and nmeta["uptime_seconds"] == 1234567, str(nmeta))
+        ok &= check("nightly: nothing saved for the switch that didn't answer",
+                    not (root / "2026-12-08" / "nightly" / switch_dir_name(switches[3]["address"])).exists())
+        md = (root / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
+        ok &= check("nightly: changes.md written, the unreachable switch named with tonight's date",
+                    "unreachable since 2026-12-08" in md and "## dead" in md and "First snapshot" in md, md)
+        names = {r["address"]: r["name"] for r in st.switches()}
+        ok &= check("nightly: names learned fill only empty names",
+                    names["10.0.1.11"] == "C449_2960S" and names["10.0.2.12"] == "keep-me"
+                    and names["10.0.0.1"] == "CORE-1" and names["10.0.9.9"] == "dead", str(names))
+
+        # inactive: the SNMP check, with the server's own status history -----------------------------
+        real_now = datetime.now()
+        yesterday = real_now - timedelta(days=1)
+        status_file = day_dir(root, yesterday) / "status" / "status.jsonl"
+        append_jsonl(status_file, {"time": yesterday.isoformat(timespec="seconds"), "address": "10.0.1.11",
+                                   "name": "", "uptime": 1, "cpu": None,
+                                   "ports": {"GigabitEthernet2/0/1": {"oper": "up"}}})
+        new_day()
+        asked.clear()
+        rec = collect.run("inactive", st, now=NOW)
+        ok &= check("inactive: read over SNMP, never logs in", rec["ok"] == 3 and rec["failed"] == 1
+                    and logged_in == [] and len(asked) == 4, str(rec))
+        info = json.loads((root / "2026-12-08" / "inactive" / "10.0.1.11.json").read_text("utf-8"))
+        by_port = {p["port"]: p for p in info["ports"]}
+        plain = snmpread.check_switch(switches[0], {}, 6, collect.SNMP,
+                                      facts=snmpread.read_facts(S.walker(stack), switches[0]))
+        ok &= check("inactive: without history Gi2/0/1 is Inactive (never used in 400 days)",
+                    {p["port"]: p for p in plain["ports"]}["Gi2/0/1"]["result"] == "INACTIVE")
+        ok &= check("inactive: a port seen up in yesterday's status.jsonl is Active",
+                    by_port["Gi2/0/1"]["result"] == "ACTIVE" and "server history" in by_port["Gi2/0/1"]["how"]
+                    and info["protocol"] == "snmp", str(by_port.get("Gi2/0/1")))
+    finally:
+        snmpread.read, swmod.connect, collect.sw.connect = real_read, real_connect, real_collect_connect
+
+    # seen_up on its own -----------------------------------------------------------------------------
+    hist = Path(tempfile.mkdtemp(prefix="pa-server-seen-"))
+    t0 = datetime(2026, 12, 1, 10, 0)
+    f1 = day_dir(hist, t0) / "status" / "status.jsonl"
+    append_jsonl(f1, {"time": "2026-12-01T10:00:00", "address": "10.0.0.5",
+                      "ports": {"GigabitEthernet1/0/1": {"oper": "up"}, "Gi1/0/2": {"oper": "down"}}})
+    with open(f1, "a", encoding="utf-8") as f:
+        f.write("not json at all\n{\"time\": \"bad\", \"address\": \"10.0.0.5\", \"ports\": {\"Gi1/0/9\": {\"oper\": \"up\"}}}\n"
+                "[1, 2]\n{\"address\": \"10.0.0.5\", \"time\": \"2026-12-01T11:00:00\", \"ports\": \"x\"}\n")
+    append_jsonl(f1, {"time": "2026-12-01T12:00:00", "address": "10.0.0.6", "ports": {"Gi1/0/3": {"oper": "up"}}})
+    append_jsonl(day_dir(hist, t0 + timedelta(days=2)) / "status" / "status.jsonl",
+                 {"time": "2026-12-03T09:30:00", "address": "10.0.0.5", "ports": {"Gi1/0/1": {"oper": "up"}}})
+    append_jsonl(day_dir(hist, t0 - timedelta(days=5)) / "status" / "status.jsonl",
+                 {"time": "2026-11-26T09:30:00", "address": "10.0.0.5", "ports": {"Gi1/0/4": {"oper": "up"}}})
+    (hist / "not-a-day").mkdir()
+    seen = collect.seen_up(hist, "10.0.0.5", datetime(2026, 11, 30))
+    ok &= check("seen_up: latest time up per port, short names, only this switch, only since; bad lines skipped",
+                seen == {"Gi1/0/1": datetime(2026, 12, 3, 9, 30)}, str(seen))
+    ok &= check("seen_up: no history is empty", collect.seen_up(hist / "nowhere", "10.0.0.5", t0) == {})
+
+    # config: the only collection that logs in -------------------------------------------------------
+    cisco = TelnetSwitch(MockCLI("DEMO-IDF-E3", {
+        "show running-config": "Building configuration...\n!\nhostname DEMO-IDF-E3\n"
+                               "username netops privilege 15 secret 9 $9$FAKE-SECRET-HASH\n!\n"
+                               "snmp-server community FAKE-COMMUNITY RO\nend\n"},
+        start_enabled=False, enable_secret="en-secret"), "netops", "sw-pass")
+    nexus = SSHSwitch(MockCLI("CORE-9", {
+        "show running-config": "!Command: show running-config\nhostname CORE-9\n"
+                               "username admin password 5 $5$NX-FAKE-SECRET role network-admin\n"}),
+        "netops", "sw-pass")
+    blank = TelnetSwitch(MockCLI("BLANK-1", {}), "netops", "sw-pass")
+    cswitches = [
+        {"address": f"127.0.0.1:{cisco.port}", "type": "cisco_ios", "protocol": "telnet", "building": "",
          "location": "", "name": ""},
+        {"address": f"127.0.0.1:{nexus.port}", "type": "cisco_nxos", "protocol": "ssh", "building": "",
+         "location": "", "name": "keep-me"},
+        {"address": f"127.0.0.1:{blank.port}", "type": "cisco_ios", "protocol": "telnet", "building": "",
+         "location": "", "name": "blank"},
         {"address": f"127.0.0.1:{_closed_port()}", "type": "cisco_ios", "protocol": "telnet", "building": "",
          "location": "", "name": "dead"},
     ]
-    st.save_switches(switches)
+    st.save_switches(cswitches)
     save("cli_username", "netops"); save("cli_password", "sw-pass"); save("cli_secret", "en-secret")
-    old_day = root / "2026-11-01" / "nightly"
-    old_day.mkdir(parents=True)
-    night = datetime(2026, 12, 8, 11, 30)
-    rec = collect.run("nightly", st, now=night)
-    ok &= check("nightly: three switches read, the unreachable one failed",
-                rec["ok"] == 3 and rec["failed"] == 1 and rec["switches"][3]["status"] == "failed", str(rec))
-    sw_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[0]["address"])
-    config_txt = (sw_dir / "config.txt").read_text("utf-8")
-    ok &= check("nightly: config saved with secrets removed", "FAKE-SECRET-HASH" not in config_txt
-                and "<removed>" in config_txt and "FAKE-COMMUNITY" not in config_txt
-                and "hostname DEMO-IDF-E3" in config_txt)
-    ok &= check("nightly: topology, vlans, portdocs, neighbors, meta written", all((sw_dir / f).exists() for f in
-                ("topology.json", "vlans.json", "portdocs.json", "neighbors.json", "meta.json", "config.txt",
-                 "version.txt")))
-    ok &= check("nightly: no secret in any saved file", not any(
-        "FAKE-SECRET-HASH" in p.read_text("utf-8") or "FAKE-COMMUNITY" in p.read_text("utf-8")
-        for p in sw_dir.iterdir()))
-    meta = json.loads((sw_dir / "meta.json").read_text("utf-8"))
-    ok &= check("nightly: meta.json in the agreed format",
-                set(meta) == {"address", "name", "type", "when", "uptime_seconds", "members"}
-                and meta["name"] == "DEMO-IDF-E3" and meta["type"] == "cisco_ios"
-                and meta["when"] == "2026-12-08T11:30:00"
-                and isinstance(meta["uptime_seconds"], int) and meta["uptime_seconds"] > 365 * 86400
-                and meta["members"]["1"]["model"] == "C9300-48P", str(meta))
-    rows = json.loads((sw_dir / "portdocs.json").read_text("utf-8"))
-    ok &= check("nightly: port docs rows keyed by interface",
-                rows and all("interface" in r and "vlan" in r and "status" in r for r in rows)
-                and not any(k.startswith("_") for r in rows for k in r))
-    nbs = json.loads((sw_dir / "neighbors.json").read_text("utf-8"))
-    ok &= check("nightly: neighbors from CDP", {n["name"] for n in nbs} >= {"C4-DIST-1", "SEP001122334455"}, str(nbs))
-    ok &= check("nightly: VLAN names", json.loads((sw_dir / "vlans.json").read_text("utf-8")).get("20") is not None)
-    dell_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[1]["address"])
-    dmeta = json.loads((dell_dir / "meta.json").read_text("utf-8"))
-    ok &= check("nightly: Dell snapshot with its uptime and members",
-                (dell_dir / "portdocs.json").exists()
-                and dmeta["uptime_seconds"] == 412 * 86400 + 3 * 3600 + 24 * 60 + 11
-                and set(dmeta["members"]) == {"1", "2"} and "show version" in dell.cli.commands
-                and "show running-config" in dell.cli.commands, str(dmeta))
-    nx_dir = root / "2026-12-08" / "nightly" / switch_dir_name(switches[2]["address"])
-    nmeta = json.loads((nx_dir / "meta.json").read_text("utf-8"))
-    ok &= check("nightly: Nexus gets config, version, VLANs, neighbors and meta (no stack files)",
-                "NX-FAKE-SECRET" not in (nx_dir / "config.txt").read_text("utf-8")
-                and json.loads((nx_dir / "vlans.json").read_text("utf-8")) == {"1": "default", "20": "STAFF-DATA"}
-                and [n["name"] for n in json.loads((nx_dir / "neighbors.json").read_text("utf-8"))] == ["CORE-2"]
-                and not (nx_dir / "topology.json").exists() and not (nx_dir / "portdocs.json").exists()
-                and nmeta["name"] == "CORE-1" and nmeta["uptime_seconds"] == 120 * 86400 + 3 * 3600 + 4 * 60 + 5,
-                str(nmeta))
-    ok &= check("nightly: nothing saved for the unreachable switch",
-                not (root / "2026-12-08" / "nightly" / switch_dir_name(switches[3]["address"])).exists())
-    md = (root / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
-    ok &= check("nightly: changes.md written, the unreachable switch named with tonight's date",
-                "unreachable since 2026-12-08" in md and "## dead" in md and "First snapshot" in md, md)
+    logins_seen = []
+    real_config = collect.READERS["config"]
+    spy = {"config": lambda sw_, login, s_: logins_seen.append(login) or real_config(sw_, login, s_)}
+    new_day()
+    rec = collect.run("config", st, now=NOW, readers=spy)
+    ok &= check("config: two copied, the empty one and the unreachable one failed with why",
+                rec["ok"] == 2 and rec["failed"] == 2
+                and rec["switches"][2]["why"] == "the running config came back empty"
+                and rec["switches"][3]["status"] == "failed", str(rec))
+    ok &= check("config: given the CLI login, not the SNMP one",
+                len(logins_seen) == 4 and all(isinstance(lg, swmod.Login) and lg.username == "netops" for lg in logins_seen), str(logins_seen))
+    cfg_dir = root / "2026-12-08" / "config" / switch_dir_name(cswitches[0]["address"])
+    config_txt = (cfg_dir / "config.txt").read_text("utf-8")
+    ok &= check("config: saved under config/<switch>/config.txt with secrets removed",
+                "FAKE-SECRET-HASH" not in config_txt and "<removed>" in config_txt
+                and "FAKE-COMMUNITY" not in config_txt and "hostname DEMO-IDF-E3" in config_txt, config_txt)
+    nx_cfg = (root / "2026-12-08" / "config" / switch_dir_name(cswitches[1]["address"]) / "config.txt")
+    ok &= check("config: Nexus over SSH, masked too", nx_cfg.exists()
+                and "NX-FAKE-SECRET" not in nx_cfg.read_text("utf-8") and "hostname CORE-9" in nx_cfg.read_text("utf-8"))
+    ok &= check("config: nothing saved for the failed ones", not (
+        root / "2026-12-08" / "config" / switch_dir_name(cswitches[2]["address"])).exists() and not (
+        root / "2026-12-08" / "config" / switch_dir_name(cswitches[3]["address"])).exists())
+    ok &= check("config: only show running-config was sent",
+                [c for c in cisco.cli.commands if c.startswith("show")] == ["show running-config"], str(cisco.cli.commands))
     names = {r["address"]: r["name"] for r in st.switches()}
-    ok &= check("nightly: names learned fill only empty names",
-                names[switches[0]["address"]] == "DEMO-IDF-E3" and names[switches[1]["address"]] == "keep-me"
-                and names[switches[2]["address"]] == "CORE-1" and names[switches[3]["address"]] == "dead", str(names))
-    for server in (cisco, dell, nexus):
+    ok &= check("config: the prompt's name fills an empty name only",
+                names[cswitches[0]["address"]] == "DEMO-IDF-E3" and names[cswitches[1]["address"]] == "keep-me",
+                str(names))
+    for server in (cisco, nexus, blank):
         server.stop()
 
 
@@ -911,9 +1018,10 @@ def commands():
     del calls[:]
     said = tasks.sync(st, run=rec)
     ok &= check("sync with no old settings applies every collection, /Change only, no password",
-                len(said) == 4 and all(c[0] == "/Change" for c in calls) and not any("/RP" in c or "/RU" in c for c in calls)
+                len(said) == 5 and all(c[0] == "/Change" for c in calls) and not any("/RP" in c or "/RU" in c for c in calls)
                 and ["/Change", "/TN", "Port Analyzer server - status", "/ENABLE"] in calls
-                and ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in calls, str(calls))
+                and ["/Change", "/TN", "Port Analyzer server - macs", "/DISABLE"] in calls
+                and ["/Change", "/TN", "Port Analyzer server - config", "/ST", "12:30"] in calls, str(calls))
     ok &= check("sync says what it did, one line per collection", "macs: off" in said[1], str(said))
     # M2: schtasks never waits on the keyboard (a password prompt would hang the page or update.bat)
     seen_kw = {}
@@ -942,7 +1050,7 @@ def commands():
     st.save_settings(cfg)
     missing = lambda args: (1, "ERROR: The system cannot find the file specified.")
     ok &= check("missing task reported, not created",
-                "not set up" in " ".join(tasks.sync(st, run=missing)) and len(tasks.sync(st, run=missing)) == 4)
+                "not set up" in " ".join(tasks.sync(st, run=missing)) and len(tasks.sync(st, run=missing)) == 5)
 
     # status ----------------------------------------------------------------
     csv_text = ('"HostName","TaskName","Next Run Time","Status","Last Run Time","Last Result","Scheduled Task State"\r\n'

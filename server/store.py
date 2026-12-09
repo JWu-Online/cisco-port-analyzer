@@ -18,10 +18,11 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-COLLECTIONS = ("status", "macs", "nightly", "inactive")
+COLLECTIONS = ("status", "macs", "nightly", "inactive", "config")
 # "limit": seconds one switch may take in that collection before it's recorded as "timed out" (set it in
-# settings.json, collections.<name>.limit). A nightly login runs the whole Stack topology read plus the full
-# running-config, so a big stack over telnet needs minutes; macs walks the core's whole ARP table.
+# settings.json, collections.<name>.limit). Every collection but config reads over SNMP (nightly walks a whole
+# stack, macs the core's whole ARP table); config logs in to copy the full running-config, which over telnet
+# on a big stack takes minutes.
 # The campus rule: each collection runs at most once a day, on weekdays, inside business hours (HOURS). So every
 # collection has a start time ("at"), spread out so two never log in to the switches at once; inactive also has
 # its weekday. collect.run refuses a run outside the hours or a second run the same day, whatever started it.
@@ -30,6 +31,7 @@ DEFAULTS = {
     "macs": {"on": False, "at": "10:30", "limit": 600},
     "nightly": {"on": False, "at": "11:30", "limit": 900},
     "inactive": {"on": False, "at": "14:00", "day": "MON", "months": 6, "limit": 900},
+    "config": {"on": False, "at": "12:30", "limit": 900},
 }
 HOURS = {"start": "09:00", "end": "17:00", "days": ["MON", "TUE", "WED", "THU", "FRI"]}
 WEEKDAY_NAMES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")      # datetime.weekday() order

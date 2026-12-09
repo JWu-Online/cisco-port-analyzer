@@ -39,8 +39,9 @@ LOGIN_LABELS = [("cli_username", "Switch login username"), ("cli_password", "Swi
                 ("snmp_priv_password", "SNMPv3 privacy password")]
 COLLECTION_INFO = {"status": "Port states, errors, uptime and CPU over SNMP",
                    "macs": "MAC tables, ARP and neighbors over SNMP",
-                   "nightly": "The daily snapshot: config, port docs, neighbors and VLANs over the CLI; then what changed",
-                   "inactive": "The Port Analyzer's inactive-ports check over the CLI"}
+                   "nightly": "The daily snapshot over SNMP: port docs, neighbors, VLANs, hardware; then what changed",
+                   "inactive": "The Port Analyzer's inactive-ports check over the CLI",
+                   "config": "Config backup: logs in to every switch (telnet/SSH) to copy its configuration"}
 
 
 # ---------------------------------------------------------------------------
