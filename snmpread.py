@@ -5,7 +5,8 @@ The shared SNMP reader: walk one switch once, read-only (GETBULK only), and retu
     facts = snmpread.read_facts(walk, switch)                 # `walk(oid, vlan=None)` -> rows (tests hand it tables)
 
 Every feature (the server's collections, the PC tabs) turns these facts into the data it builds today. A field
-SNMP can't give is "" (or None for a number), and `facts["missing"]` says why in a plain sentence.
+SNMP can't give is "" (or None for a number), and `facts["missing"]` says why: [{"table": what it was for,
+"text": a plain sentence}]. Each tab names only the tables it uses (see TABLES_USED).
 
 The layout of `facts` is in the plan (docs / .superpowers); the short version: name, descr, location, uptime_s,
 uptime_ticks, chassis_mac, hardware, members, ports (front-panel only), vlan_names, poe_budget, config_changed_s,
@@ -92,6 +93,42 @@ _LABELS = {SNMP_ENGINE_TIME: "Engine time", LLDP_LOC_CHASSIS_ID: "Chassis ID", L
            IF_HC_IN: "Port counters", IF_HC_OUT: "Port counters", IF_IN_ERR: "Port errors", IF_OUT_ERR: "Port errors",
            tracker.IF_ALIAS: "Port descriptions"}
 
+# What each table is for: a `missing` note carries this tag, and each tab only names the tags it uses
+_TABLES = {SNMP_ENGINE_TIME: "uptime", LLDP_LOC_CHASSIS_ID: "chassis", LLDP_LOC_CHASSIS_SUBTYPE: "chassis",
+           DOT3_DUPLEX: "duplex", ENT_PHYSICAL: "hardware", CSW_SWITCH: "stack", CSW_STACK_PORT: "stack",
+           VTP_VLAN_NAME: "vlans", QBRIDGE_VLAN_NAME: "vlans", tracker.CISCO_PORT_VLAN: "vlans",
+           VLAN_TRUNK_STATUS: "vlans", VM_VOICE_VLAN: "vlans", tracker.QBRIDGE_PVID: "vlans", QBRIDGE_EGRESS: "vlans",
+           QBRIDGE_UNTAGGED: "vlans", tracker.BRIDGE_PORTS: "vlans", PETH_STATUS: "poe", PETH_MAIN_POWER: "poe",
+           PETH_MAIN_USED: "poe", CCM_RUNNING_CHANGED: "config", IF_ADMIN: "ports", IF_OPER: "ports",
+           IF_SPEED: "speed", IF_LAST_CHANGE: "last_change", IF_HC_IN: "counters", IF_HC_OUT: "counters",
+           IF_IN_ERR: "errors", IF_OUT_ERR: "errors", tracker.IF_ALIAS: "descriptions"}
+TABLES_USED = {     # "ports" (no interface table at all) matters everywhere a port list is shown
+    "analyzer": ("ports", "uptime", "last_change", "counters"),
+    "docs": ("ports", "vlans", "poe", "duplex"),
+    "lldp": ("ports", "vlans"),
+    "map": (),
+    "topology": ("ports", "hardware", "vlans", "poe", "stack"),
+}
+# Cisco's own MIBs: walked only on Cisco switches (other switches don't have them; walking them costs time and,
+# on a timeout, a note about a table that switch never had)
+CISCO_TYPES = ("cisco_ios", "cisco_nxos")
+CISCO_ONLY = (CSW_SWITCH, CSW_STACK_PORT, VTP_VLAN_NAME, VLAN_TRUNK_STATUS, tracker.CISCO_PORT_VLAN, VM_VOICE_VLAN,
+              CCM_RUNNING_CHANGED)
+
+
+def _note(missing, table, text):
+    if not any(m["text"] == text for m in missing):
+        missing.append({"table": table, "text": text})
+
+
+def _without(walk, oids):
+    """A walk that answers "no rows" for `oids` without asking the switch."""
+    def skip(oid, vlan=None):
+        if oid in oids:
+            return []
+        return walk(oid, vlan=vlan) if vlan is not None else walk(oid)
+    return skip
+
 
 def _soft(walk, missing):
     """A walk that turns an SnmpError into a note in `missing` (once per table) and no rows."""
@@ -99,9 +136,7 @@ def _soft(walk, missing):
         try:
             return walk(oid, vlan=vlan) if vlan is not None else walk(oid)
         except snmpwalk.SnmpError as exc:
-            note = f"{_LABELS.get(oid, oid)} (no answer: {exc})"
-            if note not in missing:
-                missing.append(note)
+            _note(missing, _TABLES.get(oid, "other"), f"{_LABELS.get(oid, oid)} (no answer: {exc})")
             return []
     return soft
 
@@ -155,7 +190,7 @@ def read_facts(walk, switch):
     facts = _empty(switch)
     missing = facts["missing"]
 
-    core = walk
+    core = walk if switch.get("type") in CISCO_TYPES else _without(walk, CISCO_ONLY)
     walk = _soft(core, missing)             # add-on tables: a failure is a `missing` note, never the whole switch
 
     facts["descr"] = _first_text(core(SYS_DESCR))
@@ -183,7 +218,7 @@ def read_facts(walk, switch):
         names = {i: analyzer.short_port(tracker._text(v)) for i, v in _by_index(core(tracker.IF_DESCR)).items()
                  if tracker._text(v)}
     if not names:
-        missing.append("Interfaces (no interface table answered)")
+        _note(missing, "ports", "Interfaces (no interface table answered)")
     front = {i: n for i, n in names.items()
              if not (analyzer.SKIP_PORTS.match(n) or lldp._PHYSICAL_SKIP.match(n) or not re.search(r"\d", n))}
     ports = {}
@@ -248,14 +283,14 @@ def _read_vlans(walk, facts, by_if, missing):
             if isinstance(v, int) and v not in (0, 4096):
                 port["voice_vlan"] = str(v)
         if unknown:
-            missing.append(f"VLANs of {len(unknown)} ports (they gave neither a VLAN nor a trunk status)")
+            _note(missing, "vlans", f"VLANs of {len(unknown)} ports (they gave neither a VLAN nor a trunk status)")
         return
 
     pvid = _by_index(walk(tracker.QBRIDGE_PVID))
     egress = {idx: v for idx, v in walk(QBRIDGE_EGRESS) if len(idx) == 2}
     untagged = {idx: v for idx, v in walk(QBRIDGE_UNTAGGED) if len(idx) == 2}
     if not pvid and not egress:
-        missing.append("VLANs (no VLAN MIB answered)")
+        _note(missing, "vlans", "VLANs (no VLAN MIB answered)")
         return
     bridge = {i: v for i, v in _by_index(walk(tracker.BRIDGE_PORTS)).items() if isinstance(v, int)}
 
@@ -264,7 +299,7 @@ def _read_vlans(walk, facts, by_if, missing):
 
     tagged = {}
     if egress and not untagged:
-        missing.append("Tagged VLANs (no untagged-port table answered, so trunks can't be told apart)")
+        _note(missing, "vlans", "Tagged VLANs (no untagged-port table answered, so trunks can't be told apart)")
         egress = {}
     for idx, bits in egress.items():
         for bport in _bitmap(bits) - _bitmap(untagged.get(idx)):
@@ -310,7 +345,7 @@ def _read_hardware(walk, facts, names):
             facts["hardware"].append({"model": tracker._text(cols.get(13)), "serial": tracker._text(cols.get(11)),
                                       "version": tracker._text(cols.get(10)), "descr": tracker._text(cols.get(2))})
     if not facts["hardware"]:
-        facts["missing"].append("Hardware (no entity MIB answered)")
+        _note(facts["missing"], "hardware", "Hardware (no entity MIB answered)")
 
     stack_ports = {}
     for (ifindex,), cols in tracker._table(walk(CSW_STACK_PORT)).items():
@@ -432,11 +467,18 @@ def analyzer_ports(facts, seen_up=None, now=None):
     return ports
 
 
-def _with_missing(problem, facts):
-    """The problem text with one more sentence naming what SNMP didn't share (facts["missing"]), if anything."""
-    if not facts.get("missing"):
+def missing_note(facts, tab):
+    """"Not shared over SNMP: ...." naming only the missing tables this tab uses, or ""."""
+    used = TABLES_USED[tab]
+    texts = [m["text"] for m in facts.get("missing") or [] if m.get("table") in used]
+    return "Not shared over SNMP: " + "; ".join(texts) + "." if texts else ""
+
+
+def _with_missing(problem, facts, tab):
+    """The problem text with one more sentence naming what SNMP didn't share that this tab uses, if anything."""
+    note = missing_note(facts, tab)
+    if not note:
         return problem
-    note = "Not shared over SNMP: " + "; ".join(facts["missing"]) + "."
     return f"{problem} {note}" if problem else note
 
 
@@ -464,7 +506,7 @@ def check_switch(switch, creds, months, snmp_settings, debug_dir=None, seen_up=N
             info["debug_file"] = save_debug(debug_dir, facts)
     elif uptime is None:
         info["problem"] = "Read the switch over SNMP, but its uptime couldn't be read."
-    info["problem"] = _with_missing(info["problem"], facts)
+    info["problem"] = _with_missing(info["problem"], facts, "analyzer")
     return info
 
 
@@ -475,7 +517,7 @@ def _vlan_with_name(vlan, names):
     return f"{vlan} {names[vlan]}" if vlan in names else vlan
 
 
-def document_switch(switch, creds, months, snmp_settings, now=None, facts=None):
+def document_switch(switch, creds, months, snmp_settings, now=None, facts=None, seen_up=None):
     """portdocs.document_switch over SNMP: {"name", "rows", "problem", "macs", "hostname", "snmp_location"}.
     Never raises, never opens a telnet/SSH session."""
     if facts is None:
@@ -486,7 +528,7 @@ def document_switch(switch, creds, months, snmp_settings, now=None, facts=None):
     if facts.get("problem"):
         out["problem"] = facts["problem"]
         return out
-    info = check_switch(switch, creds, months, snmp_settings, facts=facts)
+    info = check_switch(switch, creds, months, snmp_settings, facts=facts, seen_up=seen_up)
     out["name"] = info["name"]
     rows = portdocs.rows_from_check(info, {}, portdocs._with_location(switch, out["snmp_location"]), now)
     names = facts.get("vlan_names", {})
@@ -519,7 +561,7 @@ def document_switch(switch, creds, months, snmp_settings, now=None, facts=None):
         else:
             out["problem"] = ("The MAC address table couldn't be read over SNMP, so that column is empty. "
                               + facts.get("mac_problem", "")).strip()
-    out["problem"] = _with_missing(out["problem"], facts)
+    out["problem"] = _with_missing(out["problem"], facts, "docs")
     return out
 
 
@@ -555,7 +597,7 @@ def lldp_switch(switch, creds, snmp_settings, facts=None):
         elif not facts.get("neighbors") and not facts.get("lldp_ok", True):
             problem = "LLDP (and CDP) gave nothing over SNMP. Is LLDP turned on (lldp run)?"
     if not facts.get("problem"):
-        problem = _with_missing(problem, facts)
+        problem = _with_missing(problem, facts, "lldp")
     return {
         "name": hostname or switch.get("name") or switch["address"], "address": switch["address"],
         "type": switch["type"], "building": switch.get("building", ""), "location": switch.get("location") or snmp,

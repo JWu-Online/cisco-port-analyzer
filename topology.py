@@ -1032,8 +1032,9 @@ def build_stack_snmp(facts, host, months=6, history=None, now=None, where=""):
                            f"failure will split it.")
     if vendor == "dell_powerconnect":
         warnings.append(DELL_NO_CABLES)
-    if facts.get("missing"):
-        warnings.append("Not shared over SNMP: " + "; ".join(facts["missing"]) + ".")
+    note = snmpread.missing_note(facts, "topology")       # only the tables this page uses
+    if note:
+        warnings.append(note)
 
     vlan_names = facts.get("vlan_names") or {}
     tagged_seen = {v for m in members_out for p in m["ports"] for v in p.get("tagged", [])}

@@ -697,7 +697,9 @@ def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label
                 where = s["address"] if name == s["address"] else f"{name} ({s['address']})"
                 found = res["read"]["neighbors"]
                 job.log(f"{where}: {len(found)} switch/router neighbor(s)"
-                        + ("" if found else ", none by CDP or LLDP"), "info" if found else "warn")
+                        + ("" if found else ", none by CDP or LLDP")
+                        + (f". What the switch shared over SNMP is saved in {res['debug_file']}"
+                           if res.get("debug_file") else ""), "info" if found else "warn")
                 if not found and debug_dir and res.get("outputs"):
                     save_debug(debug_dir, s["address"], res["outputs"])
         if job.stop_requested.is_set():
@@ -730,9 +732,10 @@ def _read_one(job, switch, login, timeout, snmp=None, debug_dir=None):
         import snmpread
         facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
         read, problem = snmpread.map_read(switch, snmp["creds"], snmp["settings"], facts=facts)
+        kept = ""
         if read is not None and not read["neighbors"] and debug_dir:
-            snmpread.save_debug(debug_dir, facts)
-        return {"switch": switch, "outputs": None, "read": read, "problem": problem}
+            kept = snmpread.save_debug(debug_dir, facts)
+        return {"switch": switch, "outputs": None, "read": read, "problem": problem, "debug_file": kept}
     try:
         outputs = collect(switch, login, timeout)
         return {"switch": switch, "outputs": outputs, "read": read_from_outputs(outputs, switch["type"]),

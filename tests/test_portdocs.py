@@ -375,8 +375,48 @@ def snmp_run(client, base, addr):
     return ok
 
 
+def snmp_history():
+    """Over SNMP, a Cisco or Dell switch shares the Stack topology page's history, like a CLI run does."""
+    from datetime import datetime, timedelta
+    ok = True
+    print("\nOver SNMP: the Stack topology history")
+    folder = Path(tempfile.mkdtemp(prefix="pa-docs-history-"))
+    switch = {"address": "10.0.1.11", "type": "cisco_ios", "protocol": "telnet", "building": "C", "location": "C4",
+              "name": ""}
+    hist = T.empty_history("10.0.1.11")
+    hist["ports"]["Gi2/0/1"] = {"last_seen_up": (datetime.now() - timedelta(days=10)).isoformat(timespec="seconds")}
+    T.save_history(folder, "10.0.1.11", hist)
+    snmp = {"creds": {"community": "x"}, "settings": {"timeout": 1, "retries": 0}}
+    with F.SnmpSwitches() as fake:
+        try:
+            res = P._document_snmp(switch, snmp, 6, None, history_dir=folder)
+        except TypeError as exc:
+            res = {"rows": [], "problem": f"TypeError: {exc}"}
+        plain = P._document_snmp(switch, snmp, 6, None) if not res["problem"].startswith("TypeError") else res
+    by = {r["interface"]: r for r in res["rows"]}
+    ok &= check("a port the history saw up 10 days ago is Active (not Unsure)",
+                by.get("Gi2/0/1", {}).get("result") == "Active", by.get("Gi2/0/1") or res["problem"])
+    ok &= check("without the history it's Unsure", {r["interface"]: r for r in plain["rows"]}.get("Gi2/0/1", {})
+                .get("result") == "Unsure", plain["problem"])
+    saved = T.load_history(folder, "10.0.1.11")
+    today = datetime.now().strftime("%Y-%m-%d")
+    ok &= check("the history now has today's up ports, and counts the run",
+                saved["runs"] == 1 and saved["ports"].get("Gi1/0/1", {}).get("last_seen_up", "").startswith(today)
+                and saved["ports"]["Gi2/0/1"] == hist["ports"]["Gi2/0/1"], saved)
+    ok &= check("no login", fake.logins == [], fake.logins)
+    aruba = dict(switch, address="10.0.3.13", type="aruba_mas")
+    with F.SnmpSwitches():
+        try:
+            P._document_snmp(aruba, snmp, 6, None, history_dir=folder)
+        except TypeError:
+            pass
+    ok &= check("an Aruba (not drawable) gets no history file", not (folder / "history" / "10.0.3.13.json").exists())
+    return ok
+
+
 def main():
-    ok = mac_tables()
+    ok = snmp_history()
+    ok &= mac_tables()
     ok &= full_run()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)

@@ -450,16 +450,19 @@ def run_job(job, switches, logins, settings, out_dir, debug_dir, scope_label, le
                 job.progress["done"] += 1
                 if res is None:
                     continue
+                kept = res.pop("debug_file", "")
+                kept = f" What the switch shared over SNMP is saved in {kept}" if kept else ""
                 results.append(res)
                 where = res["address"] if res["name"] == res["address"] else f"{res['name']} ({res['address']})"
                 if not res["ports"]:
-                    job.log(f"Couldn't read {where}: {res['problem']}", "error")
+                    job.log(f"Couldn't read {where}: {res['problem']}{kept}", "error")
                     continue
                 found = sum(res["counts"].values())
                 parts = [f"{n} {KIND_WORDS[k][n != 1]}" for k, n in res["counts"].items() if n]
                 msg = f"{where}: {len(res['ports'])} ports, {found} device{'' if found == 1 else 's'}" + \
                       (f" ({', '.join(parts)})" if parts else "")
-                job.log(msg + (f". {res['problem']}" if res["problem"] else ""), "warn" if res["problem"] else "info")
+                job.log(msg + (f". {res['problem']}" if res["problem"] else "") + kept,
+                        "warn" if res["problem"] else "info")
         if job.stop_requested.is_set():
             job.state = "stopped"
             job.log("Stopped. Nothing was saved.", "warn")
@@ -493,7 +496,7 @@ def _read_snmp(switch, snmp, debug_dir):
     facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
     data = snmpread.lldp_switch(switch, snmp["creds"], snmp["settings"], facts=facts)
     if data["problem"] and not facts.get("problem") and debug_dir:
-        snmpread.save_debug(debug_dir, facts)
+        data["debug_file"] = snmpread.save_debug(debug_dir, facts)
     return data
 
 

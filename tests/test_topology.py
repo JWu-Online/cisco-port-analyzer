@@ -890,11 +890,17 @@ def snmp_stack():
     ok &= check("... and that cable is drawn as down", sorted(l["ok"] for l in bdata["links"]) == [False, True],
                 bdata["links"])
 
-    gaps = dict(facts, missing=["VLANs (no VLAN MIB answered)", "PoE (power MIB) (no answer: timeout)"])
+    gaps = dict(facts, missing=[{"table": "vlans", "text": "VLANs (no VLAN MIB answered)"},
+                                {"table": "poe", "text": "PoE (power MIB) (no answer: timeout)"},
+                                {"table": "chassis", "text": "Chassis ID (no answer: timeout)"},
+                                {"table": "uptime", "text": "Engine time (no answer: timeout)"},
+                                {"table": "hardware", "text": "Hardware (no entity MIB answered)"},
+                                {"table": "stack", "text": "Stack ports (StackWise MIB) (no answer: timeout)"}])
     gdata, _ = T.build_stack_snmp(gaps, "10.0.1.11", 6, now=NOW)
-    ok &= check("missing notes -> one 'Not shared over SNMP' warning",
+    ok &= check("missing notes -> one 'Not shared over SNMP' warning, only the tables this page uses",
                 [w for w in gdata["warnings"] if w.startswith("Not shared over SNMP")]
-                == ["Not shared over SNMP: VLANs (no VLAN MIB answered); PoE (power MIB) (no answer: timeout)."],
+                == ["Not shared over SNMP: VLANs (no VLAN MIB answered); PoE (power MIB) (no answer: timeout); "
+                    "Hardware (no entity MIB answered); Stack ports (StackWise MIB) (no answer: timeout)."],
                 gdata["warnings"])
     novlan = json_copy(facts)
     for p in novlan["ports"].values():

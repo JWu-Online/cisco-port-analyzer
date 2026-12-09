@@ -3,7 +3,7 @@
 
    The page has (see any of those templates):
      <fieldset class="read-with" id="readWith"> ... two radios named "readWith" (values "snmp" and "cli") ...
-       <p class="notice error" id="snmpMissing" hidden>Set up the SNMP login on the <a href="/tracker">Device tracker tab</a> first.</p>
+       <p class="notice error snmp-missing" hidden>Set up the SNMP login on the <a href="/tracker">Device tracker tab</a> first.</p>
      </fieldset>
      and the login fields in elements that show only for "Log in (CLI)".
 

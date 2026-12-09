@@ -499,7 +499,7 @@ def test_switch():
     if snmp is None:
         login = logins_from(payload)[rows[0]["protocol"]]
         if not login.password:
-            return jsonify({"ok": False, "message": "Enter the login under Log in and run first."}), 400
+            return jsonify({"ok": False, "message": "Enter the password under Log in (CLI) first."}), 400
     started = datetime.now()
     if snmp:
         import snmpread

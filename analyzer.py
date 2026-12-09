@@ -602,15 +602,17 @@ def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, sco
                 infos.append(info)
                 c = Counter(p["result"] for p in info["ports"])
                 where = info["address"] if info["name"] == info["address"] else f"{info['name']} ({info['address']})"
+                kept = ""
+                if info["debug_file"]:      # (SNMP keeps the facts it read; a login keeps what the switch printed)
+                    kept = (f" What the switch shared over SNMP is saved in {info['debug_file']}" if snmp
+                            else f" What it printed is saved in {info['debug_file']}")
                 if info["problem"] and not info["ports"]:
-                    job.log(f"Couldn't check {where}: {info['problem']}", "error")
+                    job.log(f"Couldn't check {where}: {info['problem']}{kept}", "error")
                 else:
                     msg = (f"{where}: {len(info['ports'])} ports, {c['INACTIVE']} inactive"
                            + (f", {c['UNSURE']} unsure" if c["UNSURE"] else ""))
                     if info["problem"]:
-                        msg += f". {info['problem']}"
-                        if info["debug_file"]:
-                            msg += f" What it printed is saved in {info['debug_file']}"
+                        msg += f". {info['problem']}" + kept
                     job.log(msg, "warn" if info["problem"] else "info")
         if job.stop_requested.is_set():
             job.state = "stopped"

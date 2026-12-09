@@ -26,6 +26,7 @@ from mock_switch import MockCLI, SSHSwitch, TelnetSwitch  # noqa: E402
 import samples as S  # noqa: E402
 import snmp_fakes as F  # noqa: E402
 import analyzer  # noqa: E402
+import snmpread  # noqa: E402
 import app as webapp  # noqa: E402
 
 F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
@@ -106,6 +107,21 @@ def snmp_runs(client, base, addr, switches):
                     "over SNMP" in {s["address"]: s for s in client.get("/api/report", **base).json["switches"]}
                     [addr["dell"]]["problem"])
 
+    class NoPorts(F.SnmpSwitches):
+        def read(self, switch, creds, snmp_settings):
+            return snmpread._empty(switch)                # answered, but no interface table
+    with NoPorts() as fake:
+        client.post("/api/run", json={"months": 6, "scope": f"s:{addr['ios']}", "read": "snmp"}, **base)
+        snap = wait(client, base)
+        line = next((ln["msg"] for ln in snap["lines"] if ln["msg"].startswith("Couldn't check")), "")
+        ok &= check("a switch with no ports over SNMP: the log names the file of what it shared over SNMP",
+                    "What the switch shared over SNMP is saved in " in line and line.endswith("-snmp.json")
+                    and "What it printed" not in line, line)
+    r = client.post("/api/test-switch", json={"switch": switches[0], "read": "cli", "username": "netops"}, **base)
+    ok &= check("test with Log in (CLI) and no password: names the right place",
+                r.status_code == 400 and r.json.get("message") == "Enter the password under Log in (CLI) first.", r.json)
+
+    with F.SnmpSwitches():
         job = analyzer.Job()
         job.stop_requested.set()
         reports = sorted(webapp.REPORTS_DIR.glob("report-*.json"))

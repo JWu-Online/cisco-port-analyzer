@@ -384,6 +384,9 @@ def zip_bytes(folder):
 # ---------------------------------------------------------------------------
 # A run over many switches, reported through an analyzer.Job
 # ---------------------------------------------------------------------------
+SNMP_DEBUG_SAVED = "What the switch shared over SNMP is saved in "
+
+
 def run_job(job, switches, logins, months, settings, out_dir, history_dir, debug_dir, scope_label, learn=None,
             snmp=None):
     """snmp: {"creds", "settings"} reads every switch over read-only SNMP (`logins` is ignored and may be {})."""
@@ -408,10 +411,12 @@ def run_job(job, switches, logins, months, settings, out_dir, history_dir, debug
                     continue
                 s = futures[fut]
                 res["switch"] = s
+                kept = res.pop("debug_file", "")
+                kept = f" {SNMP_DEBUG_SAVED}{kept}" if kept else ""
                 results.append(res)
                 where = s["address"] if res["name"] == s["address"] else f"{res['name']} ({s['address']})"
                 if not res["rows"]:
-                    job.log(f"Couldn't document {where}: {res['problem']}", "error")
+                    job.log(f"Couldn't document {where}: {res['problem']}{kept}", "error")
                 else:
                     msg = f"{where}: {len(res['rows'])} ports, {res['macs']} MAC address{'' if res['macs'] == 1 else 'es'}"
                     job.log(msg + (f". {res['problem']}" if res["problem"] else ""), "warn" if res["problem"] else "info")
@@ -439,15 +444,37 @@ def _unless_stopped(job, switch, login, months, timeout, history_dir, debug_dir,
     if job.stop_requested.is_set():
         return None
     if snmp:
-        return _document_snmp(switch, snmp, months, debug_dir)
+        return _document_snmp(switch, snmp, months, debug_dir, history_dir)
     return document_switch(switch, login, months, timeout, history_dir, debug_dir)
 
 
-def _document_snmp(switch, snmp, months, debug_dir):
-    """document_switch over read-only SNMP. What the switch said is kept in data/debug when no ports came back."""
+def _document_snmp(switch, snmp, months, debug_dir, history_dir=None, now=None):
+    """document_switch over read-only SNMP. What the switch said is kept in data/debug when no ports came back
+    (res["debug_file"]).
+
+    A Cisco Catalyst or Dell (one the Stack topology page draws) shares that page's history, like a CLI run: the
+    dates its ports were last seen up help decide them, and this run's up ports are added to it."""
     import snmpread
+    now = now or datetime.now()
     facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
-    res = snmpread.document_switch(switch, snmp["creds"], months, snmp["settings"], facts=facts)
+    history = None
+    seen_up = {}
+    if history_dir and switch["type"] in topology.VENDORS and not facts.get("problem"):
+        history = topology.load_history(history_dir, switch["address"])
+        for name, hist in (history.get("ports") or {}).items():
+            try:
+                seen_up[name] = datetime.fromisoformat(hist["last_seen_up"])
+            except (KeyError, TypeError, ValueError):
+                pass
+    res = snmpread.document_switch(switch, snmp["creds"], months, snmp["settings"], now=now, facts=facts,
+                                   seen_up=seen_up)
+    if history is not None and res["rows"]:
+        try:                            # the same history update the Stack topology page makes over SNMP
+            data, history = topology.build_stack_snmp(facts, switch["address"], months, history, now=now)
+            if data["summary"]["total"]:
+                topology.save_history(history_dir, switch["address"], history)
+        except (ValueError, OSError):
+            pass                        # no front-panel ports to remember, or a full disk: the CSVs still come
     if not res["rows"] and not facts.get("problem") and debug_dir:
-        snmpread.save_debug(debug_dir, facts)
+        res["debug_file"] = snmpread.save_debug(debug_dir, facts)
     return res

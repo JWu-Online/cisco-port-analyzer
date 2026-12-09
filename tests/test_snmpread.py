@@ -94,8 +94,8 @@ def test_dell():
     check("VLAN names from Q-BRIDGE", f["vlan_names"] == {"20": "Phones", "30": "Cameras"}, f["vlan_names"])
     check("HC octets kept for the Dell rule", p["Gi1/0/3"]["in_octets"] == 0 and p["Gi1/0/1"]["in_octets"] == 123456)
     check("no engine time: uptime from sysUpTime", f["uptime_s"] == 40000 and f["uptime_ticks"] == 4000000)
-    check("no entity MIB: a note, no members", f["members"] == [] and any("Hardware" in m for m in f["missing"]),
-          f["missing"])
+    check("no entity MIB: a hardware note, no members", f["members"] == []
+          and any(m["table"] == "hardware" and "Hardware" in m["text"] for m in f["missing"]), f["missing"])
 
 
 def test_review_fixes():
@@ -116,13 +116,13 @@ def test_review_fixes():
     p = f["ports"]
     check("no untagged table: PVID used, nothing is a trunk", p["Eth1/1"]["vlan"] == "10" and p["Eth1/2"]["vlan"] == "10"
           and p["Eth1/1"]["tagged"] == [] and p["Eth1/2"]["tagged"] == [], p)
-    check("no untagged table: a note says so", any("untagged" in m for m in f["missing"]), f["missing"])
+    check("no untagged table: a note says so", any("untagged" in m["text"] and m["table"] == "vlans" for m in f["missing"]), f["missing"])
 
     sw = S.catalyst_stack()
     sw[None][f"{T.IF_NAME}.8"] = b"Gi2/0/2"              # no vmVlan, no trunk status
     f = snmpread.read_facts(S.walker(sw), CISCO)
     check("Cisco port with no VLAN and no trunk: vlan is empty, not routed", f["ports"]["Gi2/0/2"]["vlan"] == "", f["ports"]["Gi2/0/2"])
-    check("... and a note says so", any("neither" in m for m in f["missing"]), f["missing"])
+    check("... and a note says so", any("neither" in m["text"] and m["table"] == "vlans" for m in f["missing"]), f["missing"])
 
     def failing(*prefixes):
         inner = S.walker(S.catalyst_stack())
@@ -138,7 +138,7 @@ def test_review_fixes():
     f = snmpread.read_facts(failing(*add_ons), CISCO)
     check("add-on walks failing: the switch is kept", f["problem"] == "" and "Gi1/0/1" in f["ports"]
           and f["ports"]["Gi1/0/1"]["admin"] == "up", f["problem"])
-    check("add-on walks failing: each table is named", all(any(w in m for m in f["missing"]) for w in
+    check("add-on walks failing: each table is named", all(any(w in m["text"] for m in f["missing"]) for w in
           ("entity", "StackWise", "PoE", "EtherLike", "CONFIG-MAN", "Engine time", "Chassis ID", "VTP", "Trunk")), f["missing"])
     check("add-on walks failing: uptime falls back to sysUpTime", f["uptime_s"] == 8639000)
     broke = False
@@ -167,7 +167,7 @@ def test_aruba():
     f = snmpread.read_facts(S.walker(S.aruba(vlans=False)), ARUBA)
     check("no VLAN MIB: ports still listed", sorted(f["ports"]) == ["GE0/0/1", "GE0/0/2", "GE0/0/48"], sorted(f["ports"]))
     check("no VLAN MIB: VLAN is empty", all(p["vlan"] == "" for p in f["ports"].values()))
-    check("no VLAN MIB: a note says so", any("VLAN" in m for m in f["missing"]), f["missing"])
+    check("no VLAN MIB: a note says so", any("VLAN" in m["text"] and m["table"] == "vlans" for m in f["missing"]), f["missing"])
     check("no VLAN MIB: no problem", f["problem"] == "")
 
 
@@ -484,21 +484,83 @@ def test_documentation():
     check("LLDP gave nothing at all", data["problem"].startswith("LLDP (and CDP) gave nothing over SNMP"))
     af = snmpread.read_facts(S.walker(S.aruba(vlans=False)), ARUBA)
     check("the no-VLAN Aruba has a missing note", af["missing"] and af["ports"], af["missing"])
-    note = "Not shared over SNMP: " + "; ".join(af["missing"]) + "."
+    note = "Not shared over SNMP: VLANs (no VLAN MIB answered)."
     d = snmpread.document_switch(ARUBA, None, 6, {}, now=NOW, facts=af)
     check("documentation says what is missing, ports still there", note in d["problem"] and d["rows"], d["problem"])
     l = snmpread.lldp_switch(ARUBA, None, {}, facts=af)
     check("LLDP page says it too", note in l["problem"] and l["ports"], l["problem"])
     c = snmpread.check_switch(ARUBA, None, 6, {}, facts=af)
-    check("the analyzer check says it too", note in c["problem"] and c["ports"], c["problem"])
-    with_problem = snmpread.check_switch(ARUBA, None, 6, {}, facts={**af, "uptime_s": None})
-    check("added after an existing problem with a space", with_problem["problem"].startswith("Read the switch over SNMP, "
-          "but its uptime couldn't be read. Not shared"), with_problem["problem"])
+    check("the analyzer check doesn't (it doesn't use VLANs to decide)", c["problem"] == "" and c["ports"], c["problem"])
+    lost = {**af, "uptime_s": None, "missing": af["missing"] + [{"table": "uptime", "text": "Engine time (no answer: x)"}]}
+    with_problem = snmpread.check_switch(ARUBA, None, 6, {}, facts=lost)
+    check("added after an existing problem with a space", with_problem["problem"] == "Read the switch over SNMP, "
+          "but its uptime couldn't be read. Not shared over SNMP: Engine time (no answer: x).", with_problem["problem"])
     check("map_read gives the reason when it can't read", snmpread.map_read(CISCO, None, {}, facts=_facts(problem="x"))
           == (None, "x"))
 
 
+CISCO_ONLY = (snmpread.CSW_SWITCH, snmpread.CSW_STACK_PORT, snmpread.VTP_VLAN_NAME, snmpread.VLAN_TRUNK_STATUS,
+              T.CISCO_PORT_VLAN, snmpread.VM_VOICE_VLAN, snmpread.CCM_RUNNING_CHANGED)
+
+
+def test_relevant_notes():
+    print("Missing tables: only the ones a tab uses, and no Cisco-only walks on other switches")
+    for label, sample, switch in (("Dell", S.dell, DELL), ("Aruba", S.aruba, ARUBA)):
+        walked, inner = [], S.walker(sample())
+
+        def walk(oid, vlan=None, inner=inner, walked=walked):
+            walked.append(oid)
+            return inner(oid, vlan)
+        f = snmpread.read_facts(walk, switch)
+        check(f"{label}: no Cisco-only table is walked", not [o for o in walked if o in CISCO_ONLY],
+              [o for o in walked if o in CISCO_ONLY])
+        check(f"{label}: no entity MIB -> a 'hardware' note (for Stack topology only)",
+              [m["table"] for m in f["missing"]] == ["hardware"], f["missing"])
+        c = snmpread.check_switch(switch, None, 6, {}, facts=f)
+        d = snmpread.document_switch(switch, None, 6, {}, now=NOW, facts=f)
+        l = snmpread.lldp_switch(switch, None, {}, facts=f)
+        _read, why = snmpread.map_read(switch, None, {}, facts=f)
+        check(f"{label}: no 'Not shared' on Port Analyzer, Port documentation, LLDP or the map",
+              "Not shared" not in c["problem"] + d["problem"] + l["problem"] + why,
+              (c["problem"], d["problem"], l["problem"], why))
+    walked, inner = [], S.walker(S.catalyst_stack())
+
+    def cisco_walk(oid, vlan=None):
+        walked.append(oid)
+        return inner(oid, vlan)
+    snmpread.read_facts(cisco_walk, CISCO)
+    check("a Catalyst still gets its Cisco tables", set(CISCO_ONLY) <= set(walked), set(CISCO_ONLY) - set(walked))
+
+    f = _facts(ports={"Gi1/0/1": {"oper": "up"}}, missing=[
+        {"table": t, "text": t.upper()} for t in
+        ("hardware", "vlans", "poe", "duplex", "uptime", "last_change", "counters", "stack", "chassis", "config")])
+    said = {
+        "analyzer": snmpread.check_switch(CISCO, None, 6, {}, facts=f)["problem"],
+        "docs": snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=f)["problem"],
+        "lldp": snmpread.lldp_switch(CISCO, None, {}, facts=f)["problem"],
+        "map": snmpread.map_read(CISCO, None, {}, facts=f)[1],
+    }
+    named = {k: {t for t in ("hardware", "vlans", "poe", "duplex", "uptime", "last_change", "counters", "stack",
+                             "chassis", "config") if t.upper() in v.split("SNMP: ")[-1]} for k, v in said.items()}
+    check("each tab names only the tables it uses", named == {
+        "analyzer": {"uptime", "last_change", "counters"}, "docs": {"vlans", "poe", "duplex"},
+        "lldp": {"vlans"}, "map": set()}, named)
+
+    import lldp
+    import tempfile as _t
+    real = snmpread.read
+    snmpread.read = lambda sw, c, st: snmpread.read_facts(S.walker(S.dell()), sw)
+    try:
+        folder = Path(_t.mkdtemp(prefix="pa-lldp-debug-"))
+        data = lldp._read_snmp(DELL, {"creds": {}, "settings": {}}, folder)
+    finally:
+        snmpread.read = real
+    check("LLDP over SNMP: no debug file for a Dell with neighbors and no entity MIB",
+          data["problem"] == "" and list(folder.iterdir()) == [], (data["problem"], list(folder.iterdir())))
+
+
 def main():
+    test_relevant_notes()
     test_catalyst_stack()
     test_dell()
     test_nexus()
