@@ -20,6 +20,7 @@ from pathlib import Path
 
 import analyzer
 import lldp
+import network
 import portdocs
 import snmpwalk
 import tracker
@@ -453,3 +454,110 @@ def check_switch(switch, creds, months, snmp_settings, debug_dir=None, seen_up=N
     elif uptime is None:
         info["problem"] = "Read the switch over SNMP, but its uptime couldn't be read."
     return info
+
+
+# ---------------------------------------------------------------------------
+# Port documentation over SNMP
+# ---------------------------------------------------------------------------
+def _vlan_with_name(vlan, names):
+    return f"{vlan} {names[vlan]}" if vlan in names else vlan
+
+
+def document_switch(switch, creds, months, snmp_settings, now=None, facts=None):
+    """portdocs.document_switch over SNMP: {"name", "rows", "problem", "macs", "hostname", "snmp_location"}.
+    Never raises, never opens a telnet/SSH session."""
+    if facts is None:
+        facts = read(switch, creds, snmp_settings)
+    now = now or datetime.now()
+    out = {"name": facts.get("name") or switch.get("name") or switch["address"], "rows": [], "problem": "",
+           "macs": 0, "hostname": facts.get("name", ""), "snmp_location": facts.get("location", "")}
+    if facts.get("problem"):
+        out["problem"] = facts["problem"]
+        return out
+    info = check_switch(switch, creds, months, snmp_settings, facts=facts)
+    out["name"] = info["name"]
+    rows = portdocs.rows_from_check(info, {}, portdocs._with_location(switch, out["snmp_location"]), now)
+    names = facts.get("vlan_names", {})
+    by_port = {}
+    for p in facts["ports"]:
+        by_port[analyzer.match_key(p)] = facts["ports"][p]
+    macs = {}
+    for entry in facts.get("macs", []):
+        bucket = macs.setdefault(analyzer.match_key(entry["port"]), [])
+        if (entry["mac"], entry["vlan"]) not in bucket:
+            bucket.append((entry["mac"], entry["vlan"]))
+    for r in rows:
+        port = by_port.get(r["_key"], {})
+        r["vlan_name"] = names.get(r["_vlan"], "")
+        r["speed"] = str(port["speed"]) if port.get("speed") else ""
+        r["duplex"] = port.get("duplex", "")
+        if r["_vlan"] == "trunk":
+            r["tagged"] = ", ".join(_vlan_with_name(v, names) for v in port.get("tagged", []))
+        elif port.get("voice_vlan"):
+            r["tagged"] = _vlan_with_name(port["voice_vlan"], names)
+        r["power"] = "Yes" if port.get("poe") == "delivering" else ""
+        r["macs"], r["mac_count"] = portdocs.mac_columns(r["_vlan"], macs.get(r["_key"], []))
+        out["macs"] += r["mac_count"] or 0
+    out["rows"] = rows
+    if not rows:
+        out["problem"] = "Read over SNMP, but no ports came back. Is SNMP allowed to see the interface tables?"
+    elif not facts.get("macs"):
+        out["problem"] = "The MAC address table couldn't be read over SNMP, so that column is empty."
+    return out
+
+
+# ---------------------------------------------------------------------------
+# LLDP neighbors over SNMP
+# ---------------------------------------------------------------------------
+def lldp_switch(switch, creds, snmp_settings, facts=None):
+    """What lldp.document() returns, from the facts: each port with what's plugged into it."""
+    if facts is None:
+        facts = read(switch, creds, snmp_settings)
+    ports = []
+    for name, info in facts.get("ports", {}).items():
+        state = "up" if info.get("oper") == "up" else "disabled" if info.get("admin") == "down" else "down"
+        ports.append({"port": name, "description": info.get("description", ""), "status": lldp.status_word(state),
+                      "vlan": info.get("vlan", "")})
+    by_key = {analyzer.match_key(p["port"]): p for p in ports}
+    heard = {}
+    for nb in facts.get("neighbors", []):
+        key = analyzer.match_key(nb["local"])
+        if key not in by_key:                    # a port the port list didn't show (a management port, say)
+            by_key[key] = {"port": analyzer.short_port(nb["local"]), "description": "", "status": "", "vlan": ""}
+            ports.append(by_key[key])
+        heard.setdefault(key, []).append(nb)
+    for p in ports:
+        p["neighbors"] = [lldp._device(nb) for nb in lldp.merge(heard.get(analyzer.match_key(p["port"]), []))]
+    ports.sort(key=lambda p: analyzer.port_key(p["port"]))
+    hostname = facts.get("name", "") if not facts.get("problem") else ""
+    snmp = facts.get("location", "")
+    problem = facts.get("problem", "")
+    if not problem:
+        if not ports:
+            problem = "Read over SNMP, but no ports came back."
+        elif not facts.get("neighbors"):
+            problem = "LLDP (and CDP) gave nothing over SNMP. Is LLDP turned on (lldp run)?"
+    return {
+        "name": hostname or switch.get("name") or switch["address"], "address": switch["address"],
+        "type": switch["type"], "building": switch.get("building", ""), "location": switch.get("location") or snmp,
+        "snmp_location": snmp, "hostname": hostname, "problem": problem, "ports": ports,
+        "counts": lldp.counts(ports),
+    }
+
+
+# ---------------------------------------------------------------------------
+# The network map over SNMP
+# ---------------------------------------------------------------------------
+def map_read(switch, creds, snmp_settings, facts=None):
+    """network.read_from_outputs's dict from the facts, or None when the switch couldn't be read."""
+    if facts is None:
+        facts = read(switch, creds, snmp_settings)
+    if facts.get("problem"):
+        return None
+    hardware = facts.get("hardware") or [{}]
+    return {"hostname": facts.get("name", ""), "model": hardware[0].get("model", ""),
+            "macs": {facts["chassis_mac"]} if facts.get("chassis_mac") else set(),
+            "location": facts.get("location", ""),
+            "neighbors": [nb for nb in facts.get("neighbors", []) if network.is_network_gear(nb)],
+            "arp": {ip: mac for mac, ip in facts.get("arp", {}).items()},
+            "sightings": [(m["mac"], str(m["vlan"]), m["port"]) for m in facts.get("macs", [])]}

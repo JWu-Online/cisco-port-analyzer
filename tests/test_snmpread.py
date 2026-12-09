@@ -19,6 +19,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-snmpread-test-")
 
 import analyzer  # noqa: E402
+import lldp  # noqa: E402
+import network  # noqa: E402
+import portdocs  # noqa: E402
 import snmp_samples as S  # noqa: E402
 import switches  # noqa: E402
 import snmpread  # noqa: E402
@@ -367,6 +370,100 @@ def test_check_switch():
           calls == [(sw_, "creds", {"timeout": 3})] and info["problem"] == "down")
 
 
+KEYS_21 = [key for _, key in portdocs.COLUMNS]
+
+
+def test_documentation():
+    print("Port documentation, LLDP and map data")
+    sw = S.catalyst_stack()
+    f = snmpread.read_facts(S.walker(sw), CISCO)
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=f)
+    check("result keys and no problem", sorted(out) == sorted(["name", "rows", "problem", "macs", "hostname",
+                                                              "snmp_location"]) and out["problem"] == "", out["problem"])
+    check("name, hostname and SNMP location", out["name"] == "C449_2960S" and out["hostname"] == "C449_2960S"
+          and out["snmp_location"] == "C449 closet")
+    rows = {r["interface"]: r for r in out["rows"]}
+    check("a row per port", sorted(rows) == sorted(f["ports"]), sorted(rows))
+    r = rows["Gi1/0/1"]
+    check("every CSV key and the private ones", all(k in r for k in KEYS_21 + ["_vlan", "_key"]), sorted(r))
+    check("21+ CSV columns come from portdocs.COLUMNS", len(KEYS_21) == 22 and "macs" in KEYS_21)
+    check("tagged is the voice VLAN with its name", r["tagged"] == "40 Voice", r["tagged"])
+    check("VLAN, name, status, speed, duplex", (r["vlan"], r["vlan_name"], r["status"], r["speed"], r["duplex"])
+          == ("10", "Data", "connected", "1000", "Full"), r)
+    check("location comes from the switch when the list has none", r["location"] == "C449 closet"
+          and r["snmp_location"] == "C449 closet" and r["switch"] == "C449_2960S" and r["address"] == "10.0.1.11")
+    check("member and port", (r["member"], r["port"]) == ("1", "1"), (r["member"], r["port"]))
+    check("power Yes only when delivering", r["power"] == "Yes" and rows["Gi1/0/2"]["power"] == ""
+          and rows["Gi2/0/1"]["power"] == "")
+    want = {m["mac"] for m in f["macs"] if m["port"] == "Gi1/0/1"}
+    check("MACs on the port from facts", want and r["mac_count"] == len(want)
+          and r["macs"] == ", ".join(sorted(want)), (r["macs"], want))
+    check("a trunk says so and tags its VLANs", rows["Gi1/1/1"]["macs"] == "Trunk port" and rows["Gi1/1/1"]["mac_count"] == "")
+    check("last active is a date for an up port, '' when SNMP can't say (the sample's engine time disagrees with sysUpTime)", r["last_active"] == "2026-12-09"
+          and rows["Gi1/0/4"]["last_active"] == "", (r["last_active"], rows["Gi1/0/4"]["last_active"]))
+    check("total MAC count", out["macs"] == sum(x["mac_count"] or 0 for x in out["rows"]) and out["macs"] > 0)
+    csv = portdocs.csv_text(out["rows"])
+    check("goes through the CSV writer", csv.startswith("Switch,Address") and "40 Voice" in csv)
+
+    f2 = _facts(ports={"Gi1/0/1": {"vlan": "trunk", "tagged": ["10", "99"]}, "Gi1/0/2": {"speed": None}},
+                vlan_names={"10": "Data"}, macs=[{"mac": "0011.2233.4455", "port": "Gi1/0/2", "vlan": 10}])
+    rows2 = {x["interface"]: x for x in snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=f2)["rows"]}
+    check("trunk tagged VLANs joined with names where known", rows2["Gi1/0/1"]["tagged"] == "10 Data, 99", rows2["Gi1/0/1"])
+    check("no speed -> ''", rows2["Gi1/0/2"]["speed"] == "")
+
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts(problem="No answer."))
+    check("facts problem -> problem, no rows", out["problem"] == "No answer." and out["rows"] == [], out)
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts())
+    check("no ports -> a problem", out["rows"] == [] and out["problem"].startswith("Read over SNMP, but no ports"), out["problem"])
+    out = snmpread.document_switch(CISCO, None, 6, {}, now=NOW, facts=_facts(ports={"Gi1/0/1": {}}))
+    check("no MACs -> the column is empty, said so", out["problem"] == "The MAC address table couldn't be read over "
+          "SNMP, so that column is empty.", out["problem"])
+
+    # ---- LLDP ----
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=f)
+    real = lldp.document(CISCO, None)
+    check("same keys as lldp.document", sorted(data) == sorted(real), sorted(data))
+    ports = {p["port"]: p for p in data["ports"]}
+    check("ports with status words and vlan", ports["Gi1/0/1"]["status"] == lldp.status_word("up")
+          and ports["Gi1/0/4"]["status"] == lldp.status_word("down") and ports["Gi1/0/1"]["vlan"] == "10"
+          and ports["Gi1/0/1"]["description"] == "C449-12 phone", ports["Gi1/0/1"])
+    phone = [d for d in ports["Gi1/0/1"]["neighbors"] if d["kind"] == "phone"]
+    check("the CDP phone is on Gi1/0/1", len(phone) == 1 and phone[0]["name"] == "SEP001122334401", ports["Gi1/0/1"]["neighbors"])
+    check("counts, hostname, location", data["counts"]["phone"] == 1 and data["hostname"] == "C449_2960S"
+          and data["snmp_location"] == "C449 closet" and data["location"] == "C449 closet" and data["problem"] == ""
+          and data["name"] == "C449_2960S", data["counts"])
+    check("the list's location wins", snmpread.lldp_switch({**CISCO, "location": "Room 9"}, None, {}, facts=f)["location"]
+          == "Room 9")
+    odd = _facts(ports={"Gi1/0/1": {}}, neighbors=[{"local": "Gi0/0", "source": "LLDP", "name": "SW-9", "chassis": "",
+                                                    "port": "Gi1/0/48", "ip": "10.0.9.9", "caps": "B", "platform": "",
+                                                    "model": "", "kind": "network"}])
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=odd)
+    check("a neighbor on an unlisted port adds the port", [p["port"] for p in data["ports"]] == ["Gi0/0", "Gi1/0/1"]
+          and data["ports"][0]["neighbors"][0]["name"] == "SW-9", data["ports"])
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts(ports={"Gi1/0/1": {}}))
+    check("no neighbors at all -> is LLDP on?", data["problem"] == "LLDP (and CDP) gave nothing over SNMP. "
+          "Is LLDP turned on (lldp run)?", data["problem"])
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts())
+    check("no ports -> a problem", data["problem"] == "Read over SNMP, but no ports came back.", data["problem"])
+    data = snmpread.lldp_switch(CISCO, None, {}, facts=_facts(problem="No answer."))
+    check("facts problem", data["problem"] == "No answer." and data["ports"] == [])
+
+    # ---- the network map ----
+    m = snmpread.map_read(CISCO, None, {}, facts=f)
+    check("map_read keys", {"hostname", "model", "macs", "location", "neighbors"} <= set(m), sorted(m))
+    check("model from the hardware, MAC from the chassis", m["model"] == "WS-C2960S-48FPS-L"
+          and m["macs"] == {"0011.2233.9999"} and m["hostname"] == "C449_2960S" and m["location"] == "C449 closet")
+    check("only network gear as neighbors: the core uplink", [n["name"] for n in m["neighbors"]] == ["CORE-1"]
+          and m["neighbors"][0]["local"] == "Gi1/1/1", m["neighbors"])
+    check("arp is ip -> mac, sightings are the MAC table", m["arp"] and all(k.count(".") == 3 for k in m["arp"])
+          and len(m["sightings"]) == len(f["macs"]))
+    check("no problem-free read -> None", snmpread.map_read(CISCO, None, {}, facts=_facts(problem="x")) is None)
+    outputs = {"prompt": "SW-1", "version": "Model Number : WS-C2960X-48FPD-L\n", "cdp": "", "lldp": "", "location": "Rm 1"}
+    r = network.read_from_outputs(outputs, "cisco_ios")
+    check("read_from_outputs: the same keys", r["hostname"] == "SW-1" and r["model"] == "WS-C2960X-48FPD-L"
+          and r["location"] == "Rm 1" and r["neighbors"] == [] and r["macs"] == set(), r)
+
+
 def main():
     test_catalyst_stack()
     test_dell()
@@ -377,6 +474,7 @@ def main():
     test_misc()
     test_analyzer_ports()
     test_check_switch()
+    test_documentation()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     sys.exit(0 if ok else 1)
 

@@ -310,7 +310,7 @@ def demo_map():
                                "problem": "login failed (check the username and password)"}], sg["fix"])
     lonely = ND.demo_results()
     lonely.append({"switch": {"address": "10.0.9.9", "type": "cisco_ios", "protocol": "telnet", "building": "B Building",
-                              "location": "B9 IDF", "name": "B9-IDF"}, "outputs": None, "problem": "timed out"})
+                              "location": "B9 IDF", "name": "B9-IDF"}, "outputs": None, "read": None, "problem": "timed out"})
     ok &= check("a switch on the list nothing answers for and nobody sees: maybe gone",
                 N.build_map(lonely, {}, "test")["suggestions"]["gone"] ==
                 [{"name": "B9-IDF", "address": "10.0.9.9", "problem": "timed out"}])
