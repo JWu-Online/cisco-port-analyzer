@@ -92,6 +92,57 @@ def test_dell():
           f["missing"])
 
 
+def test_review_fixes():
+    print("Review fixes")
+    f = snmpread.read_facts(S.walker(S.catalyst_standalone()), CISCO)
+    p = f["ports"]
+    check("standalone Catalyst: Fa0/n is PoE group 1", p["Fa0/1"]["poe"] == "delivering"
+          and p["Fa0/2"]["poe"] == "searching", [x["poe"] for x in p.values()])
+    check("standalone Catalyst: an uplink gets no PoE", p["Gi0/1"]["poe"] == "", p["Gi0/1"])
+    d = snmpread.read_facts(S.walker(S.dell()), DELL)["ports"]
+    check("Dell: Gi1/0/1 has PoE, Te1/0/1 does not take it", d["Gi1/0/1"]["poe"] == "delivering"
+          and d["Te1/0/1"]["poe"] == "", (d["Gi1/0/1"]["poe"], d["Te1/0/1"]["poe"]))
+
+    nx = S.nexus()
+    for k in [k for k in nx[None] if k.startswith(snmpread.QBRIDGE_UNTAGGED)]:
+        del nx[None][k]
+    f = snmpread.read_facts(S.walker(nx), NEXUS)
+    p = f["ports"]
+    check("no untagged table: PVID used, nothing is a trunk", p["Eth1/1"]["vlan"] == "10" and p["Eth1/2"]["vlan"] == "10"
+          and p["Eth1/1"]["tagged"] == [] and p["Eth1/2"]["tagged"] == [], p)
+    check("no untagged table: a note says so", any("untagged" in m for m in f["missing"]), f["missing"])
+
+    sw = S.catalyst_stack()
+    sw[None][f"{T.IF_NAME}.8"] = b"Gi2/0/2"              # no vmVlan, no trunk status
+    f = snmpread.read_facts(S.walker(sw), CISCO)
+    check("Cisco port with no VLAN and no trunk: vlan is empty, not routed", f["ports"]["Gi2/0/2"]["vlan"] == "", f["ports"]["Gi2/0/2"])
+    check("... and a note says so", any("neither" in m for m in f["missing"]), f["missing"])
+
+    def failing(*prefixes):
+        inner = S.walker(S.catalyst_stack())
+
+        def walk(oid, vlan=None):
+            if any(oid.startswith(x) for x in prefixes):
+                raise snmpwalk.SnmpError("Timed out.")
+            return inner(oid, vlan)
+        return walk
+    add_ons = (snmpread.ENT_PHYSICAL, snmpread.CSW_SWITCH, snmpread.CSW_STACK_PORT, snmpread.PETH_STATUS,
+               snmpread.PETH_MAIN_POWER, snmpread.DOT3_DUPLEX, snmpread.CCM_RUNNING_CHANGED, snmpread.SNMP_ENGINE_TIME,
+               snmpread.LLDP_LOC_CHASSIS_ID, snmpread.VTP_VLAN_NAME, snmpread.VLAN_TRUNK_STATUS)
+    f = snmpread.read_facts(failing(*add_ons), CISCO)
+    check("add-on walks failing: the switch is kept", f["problem"] == "" and "Gi1/0/1" in f["ports"]
+          and f["ports"]["Gi1/0/1"]["admin"] == "up", f["problem"])
+    check("add-on walks failing: each table is named", all(any(w in m for m in f["missing"]) for w in
+          ("entity", "StackWise", "PoE", "EtherLike", "CONFIG-MAN", "Engine time", "Chassis ID", "VTP", "Trunk")), f["missing"])
+    check("add-on walks failing: uptime falls back to sysUpTime", f["uptime_s"] == 86400)
+    broke = False
+    try:
+        snmpread.read_facts(failing(snmpread.SYS_UPTIME), CISCO)
+    except snmpwalk.SnmpError:
+        broke = True
+    check("a core walk failing still fails the switch", broke)
+
+
 def test_nexus():
     print("Nexus")
     f = snmpread.read_facts(S.walker(S.nexus()), NEXUS)
@@ -170,6 +221,7 @@ def main():
     test_catalyst_stack()
     test_dell()
     test_nexus()
+    test_review_fixes()
     test_aruba()
     test_read()
     test_misc()

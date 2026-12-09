@@ -138,6 +138,7 @@ def dell():
     d[f"{R.QBRIDGE_UNTAGGED}.0.20"] = bytes([0xC0, 0x00, 0x01])     # 1, 2, 24 (3 is tagged)
     d[f"{R.QBRIDGE_EGRESS}.0.30"] = bytes([0x20, 0x00, 0x00])
     d[f"{R.QBRIDGE_UNTAGGED}.0.30"] = bytes([0x00, 0x00, 0x00])
+    d[f"{R.PETH_STATUS}.1.1"] = 3                     # PoE group 1, port 1: Gi1/0/1 (Te1/0/1 must not take it)
     for i in names:
         d[f"{R.IF_ADMIN}.{i}"] = 1
         d[f"{R.IF_OPER}.{i}"] = 1 if i != 51 else 2
@@ -217,6 +218,23 @@ def catalyst_stack():
         d[f"{R.CSW_STACK_PORT}.1.{i}"] = 1
         d[f"{R.CSW_STACK_PORT}.2.{i}"] = nb
     return sw
+
+
+def catalyst_standalone():
+    """A standalone PoE Catalyst (2960-24PC style): names with no member number, PoE group 1."""
+    d = {}
+    d[T.SYS_NAME + ".0"] = b"B1-IDF.lgcc.cuny.edu"
+    d[R.SYS_DESCR + ".0"] = b"Cisco IOS Software, C2960 Software"
+    d[R.SYS_UPTIME + ".0"] = 1000000
+    _ifnames(d, {1: "Fa0/1", 2: "Fa0/2", 25: "Gi0/1"})
+    for i in (1, 2, 25):
+        d[f"{R.IF_ADMIN}.{i}"] = 1
+        d[f"{R.IF_OPER}.{i}"] = 1
+        d[f"{T.CISCO_PORT_VLAN}.{i}"] = 10
+    d[f"{R.PETH_STATUS}.1.1"] = 3
+    d[f"{R.PETH_STATUS}.1.2"] = 2
+    d[f"{R.PETH_MAIN_POWER}.1"] = 370
+    return {None: d}
 
 
 def nexus():

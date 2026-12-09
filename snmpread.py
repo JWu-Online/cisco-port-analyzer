@@ -76,6 +76,33 @@ def _empty(switch, problem=""):
             "neighbors": [], "macs": [], "arp": {}, "missing": [], "problem": problem}
 
 
+_LABELS = {SNMP_ENGINE_TIME: "Engine time", LLDP_LOC_CHASSIS_ID: "Chassis ID", LLDP_LOC_CHASSIS_SUBTYPE: "Chassis ID",
+           DOT3_DUPLEX: "Duplex (EtherLike MIB)", ENT_PHYSICAL: "Hardware (entity MIB)",
+           CSW_SWITCH: "Stack members (StackWise MIB)", CSW_STACK_PORT: "Stack ports (StackWise MIB)",
+           VTP_VLAN_NAME: "VLAN names (VTP MIB)", QBRIDGE_VLAN_NAME: "VLAN names (Q-BRIDGE MIB)",
+           tracker.CISCO_PORT_VLAN: "Port VLANs (Cisco)", VLAN_TRUNK_STATUS: "Trunk status (Cisco)",
+           VM_VOICE_VLAN: "Voice VLANs (Cisco)", tracker.QBRIDGE_PVID: "Port VLANs (Q-BRIDGE)",
+           QBRIDGE_EGRESS: "Tagged VLANs (Q-BRIDGE)", QBRIDGE_UNTAGGED: "Tagged VLANs (Q-BRIDGE)",
+           tracker.BRIDGE_PORTS: "Bridge ports", PETH_STATUS: "PoE (power MIB)", PETH_MAIN_POWER: "PoE budget",
+           PETH_MAIN_USED: "PoE budget", CCM_RUNNING_CHANGED: "Config change time (CONFIG-MAN MIB)",
+           IF_ADMIN: "Port state", IF_OPER: "Port state", IF_SPEED: "Port speed", IF_LAST_CHANGE: "Last change",
+           IF_HC_IN: "Port counters", IF_HC_OUT: "Port counters", IF_IN_ERR: "Port errors", IF_OUT_ERR: "Port errors",
+           tracker.IF_ALIAS: "Port descriptions"}
+
+
+def _soft(walk, missing):
+    """A walk that turns an SnmpError into a note in `missing` (once per table) and no rows."""
+    def soft(oid, vlan=None):
+        try:
+            return walk(oid, vlan=vlan) if vlan is not None else walk(oid)
+        except snmpwalk.SnmpError as exc:
+            note = f"{_LABELS.get(oid, oid)} (no answer: {exc})"
+            if note not in missing:
+                missing.append(note)
+            return []
+    return soft
+
+
 def _first_int(rows):
     for _idx, v in rows:
         if isinstance(v, int):
@@ -107,12 +134,16 @@ def _vlan_key(text):
 
 
 def _poe_key(name):
-    """'Gi1/0/5' -> (member 1, port 5); 'Gi1/5' -> (1, 5); an uplink (slot 1 and up) or odd name -> None."""
+    """A copper access port's (PoE group, port number), or None. 'Gi1/0/5' -> (1, 5) (member 1); 'Fa0/5' and
+    'Gi0/5' (a standalone switch) -> (1, 5); 'GE0/0/5' -> (1, 5). Uplinks (slot 1 and up) and 10G+ names
+    (Te, Tw, Fo, Hu) get None, so they never take a copper port's state."""
+    if not re.match(r"(?i)(gi|fa|eth|ge)\d", name):
+        return None
     nums = [int(n) for n in re.findall(r"\d+", name)]
     if len(nums) == 3 and nums[1] == 0:
-        return nums[0], nums[2]
+        return nums[0] or 1, nums[2]
     if len(nums) == 2:
-        return nums[0], nums[1]
+        return nums[0] or 1, nums[1]
     return None
 
 
@@ -121,17 +152,13 @@ def read_facts(walk, switch):
     facts = _empty(switch)
     missing = facts["missing"]
 
-    def optional(oid, label):
-        try:
-            return walk(oid)
-        except snmpwalk.SnmpError as exc:
-            missing.append(f"{label} ({exc})")
-            return []
+    core = walk
+    walk = _soft(core, missing)             # add-on tables: a failure is a `missing` note, never the whole switch
 
-    facts["descr"] = _first_text(walk(SYS_DESCR))
-    facts["location"] = _first_text(walk(SYS_LOCATION))
-    ticks = _first_int(walk(SYS_UPTIME))
-    engine = _first_int(optional(SNMP_ENGINE_TIME, "Engine time"))
+    facts["descr"] = _first_text(core(SYS_DESCR))
+    facts["location"] = _first_text(core(SYS_LOCATION))
+    ticks = _first_int(core(SYS_UPTIME))
+    engine = _first_int(walk(SNMP_ENGINE_TIME))
     facts["uptime_ticks"] = ticks
     facts["uptime_s"] = engine if engine else (ticks // 100 if ticks is not None else None)
     chassis = walk(LLDP_LOC_CHASSIS_ID)
@@ -140,15 +167,15 @@ def read_facts(walk, switch):
         facts["chassis_mac"] = portdocs.mac_dotted(chassis[0][1].hex())
 
     # ---- neighbors, MAC table and ARP: the Device tracker's own read ----
-    read = tracker.read_switch(walk, switch)
+    read = tracker.read_switch(core, switch)
     for key in ("neighbors", "macs", "arp"):
         facts[key] = read[key]
     facts["name"] = read["name"]
 
     # ---- interfaces ----
-    names = {i: analyzer.short_port(tracker._text(v)) for i, v in _by_index(walk(IF_NAME)).items() if tracker._text(v)}
+    names = {i: analyzer.short_port(tracker._text(v)) for i, v in _by_index(core(IF_NAME)).items() if tracker._text(v)}
     if not names:
-        names = {i: analyzer.short_port(tracker._text(v)) for i, v in _by_index(walk(tracker.IF_DESCR)).items()
+        names = {i: analyzer.short_port(tracker._text(v)) for i, v in _by_index(core(tracker.IF_DESCR)).items()
                  if tracker._text(v)}
     if not names:
         missing.append("Interfaces (no interface table answered)")
@@ -204,16 +231,19 @@ def _read_vlans(walk, facts, by_if, missing):
     trunk = {i for i, v in _by_index(walk(VLAN_TRUNK_STATUS)).items() if v == 1}
     if access or trunk:                                                    # Cisco's own VLAN MIBs
         voice = _by_index(walk(VM_VOICE_VLAN))
+        unknown = []
         for i, port in by_if.items():
             if i in trunk:
                 port["vlan"] = "trunk"
             elif i in access:
                 port["vlan"] = str(access[i])
             else:
-                port["vlan"] = "routed"                                     # no VLAN, not a trunk: no switchport
+                unknown.append(port)                                        # neither: don't guess (routed? down?)
             v = voice.get(i)
             if isinstance(v, int) and v not in (0, 4096):
                 port["voice_vlan"] = str(v)
+        if unknown:
+            missing.append(f"VLANs of {len(unknown)} ports (they gave neither a VLAN nor a trunk status)")
         return
 
     pvid = _by_index(walk(tracker.QBRIDGE_PVID))
@@ -228,6 +258,9 @@ def _read_vlans(walk, facts, by_if, missing):
         return bridge.get(bport, bport if not bridge else None)
 
     tagged = {}
+    if egress and not untagged:
+        missing.append("Tagged VLANs (no untagged-port table answered, so trunks can't be told apart)")
+        egress = {}
     for idx, bits in egress.items():
         for bport in _bitmap(bits) - _bitmap(untagged.get(idx)):
             tagged.setdefault(to_ifindex(bport), set()).add(str(idx[1]))
@@ -246,10 +279,17 @@ def _read_poe(walk, facts, ports):
     for idx, v in walk(PETH_STATUS):
         if len(idx) == 2 and isinstance(v, int):
             status[(idx[0], idx[1])] = _POE.get(v, str(v))
-    for name, port in ports.items():
-        key = _poe_key(name)
-        if key in status:
-            port["poe"] = status[key]
+    owners = {}
+    for name in ports:
+        owners.setdefault(_poe_key(name), []).append(name)
+    for key, names in owners.items():
+        if key not in status:
+            continue
+        if len(names) > 1:                           # 'Fa0/1' and 'Gi0/1' both say (1, 1): the Fast Ethernet one is
+            names = [n for n in names if n.lower().startswith("fa")]    # the PoE port, a Gi uplink is not
+            if len(names) != 1:
+                continue
+        ports[names[0]]["poe"] = status[key]
     total, used = _by_index(walk(PETH_MAIN_POWER)), _by_index(walk(PETH_MAIN_USED))
     for group, watts in total.items():
         if isinstance(watts, int):
@@ -273,7 +313,7 @@ def _read_hardware(walk, facts, names):
         stack_ports[ifindex] = {"status": _STACK_PORT_STATE.get(cols.get(1), str(cols.get(1, ""))),
                                 "neighbor": names.get(nb, str(nb) if nb else "")}
     switches = sorted(((cols.get(1), index, cols) for (index,), cols in tracker._table(walk(CSW_SWITCH)).items()
-                       if isinstance(cols.get(1), int)))
+                       if isinstance(cols.get(1), int)), key=lambda t: t[:2])
     if switches:
         for number, index, cols in switches:
             facts["members"].append({"number": number, "role": _ROLE.get(cols.get(3), str(cols.get(3, ""))),
