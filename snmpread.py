@@ -389,7 +389,9 @@ def _last_use(port, facts, dell):
         return None, False, None, "Down, couldn't tell when it went down (SNMP)"
     if last == 0:
         return None, True, window, "Down since the switch started (SNMP)"
-    if not isinstance(ticks, int) or last > ticks:          # no uptime, or sysUpTime wrapped
+    wrapped = (isinstance(ticks, int) and isinstance(uptime_s, int)
+               and abs(ticks / 100 - uptime_s) > 86400)    # engine time and sysUpTime disagree: sysUpTime wrapped
+    if not isinstance(ticks, int) or last > ticks or wrapped:
         return None, False, None, "Down, couldn't tell when it went down (SNMP)"
     days = (ticks - last) / 100 / 86400
     return days, False, None, f"Went down {_days_text(days)} (SNMP)"
@@ -415,6 +417,8 @@ def analyzer_ports(facts, seen_up=None, now=None):
         days, never, window, how = _last_use(info, facts, dell)
         seen = seen_up.get(p["port"])
         if seen is not None:
+            if seen.tzinfo is not None:
+                seen = seen.astimezone().replace(tzinfo=None)
             seen_days = max(0.0, (now - seen).total_seconds() / 86400)
             if days is None or seen_days < days:
                 days, never, window = seen_days, False, None

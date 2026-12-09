@@ -311,6 +311,17 @@ def test_analyzer_ports():
     p = _one(f, seen_up=seen)
     check("seen_up beats never", not p["never"] and abs(p["last_used_days"] - 3) < 0.01)
 
+    f = _facts(uptime_days=600, ticks=100 * DAY * 100 // 10, ports={"Gi1/0/1": {"last_change": 1000}})
+    p = _one(f)
+    check("wrapped sysUpTime (engine time 600 days) with small ifLastChange: UNSURE, not ACTIVE",
+          p["result"] == "UNSURE" and p["last_used_days"] is None and not p["never"]
+          and "couldn't tell" in p["how"], p)
+    from datetime import timezone
+    f = _facts(uptime_days=300, ports={"Gi1/0/1": {"last_change": 100 * DAY * 100 // 2}})
+    aware = {"Gi1/0/1": datetime.now(timezone.utc) - timedelta(days=3)}
+    p = snmpread.analyzer_ports(f, seen_up=aware)[0]
+    check("a timezone-aware seen_up doesn't raise", p["how"].startswith("Seen up on") and p["last_used_days"] < 4, p)
+
 
 def test_check_switch():
     print("snmpread.check_switch")
