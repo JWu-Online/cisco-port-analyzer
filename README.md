@@ -47,7 +47,7 @@ You can also **Paste a list** (`address, type, ssh or telnet, location, building
 
 **Names:** the **Name** column is yours, to keep a big list organized; type whatever you call the switch (usually its hostname). Reports still use the name the switch itself gives when it's logged into; your name is used when a switch can't be read, and the Network map also uses it to recognise a switch by name. **Find by name, address, building…** above the list narrows it to the rows that match every word you type.
 
-**Picking a switch fast:** everywhere you choose switches (Port Analyzer, Stack topology, Port documentation, Network map, and the Switch filter on the results), click the **Switches** box and start typing part of a name, an address, a building or a location, like `b3`, `10.0.2` or `c bldg 9300`. The list shrinks as you type; pick with the mouse, or the arrow keys and **Enter**. **Esc** puts it back the way it was. For the type you can write the model, like `2960x`, `N7k`, `5548P` or `S3500`. Use **Test login** on a row to check its type and login: it reads the switch's ports and tells you how many look unused.
+**Picking a switch fast:** everywhere you choose switches (Port Analyzer, Stack topology, Port documentation, Network map, and the Switch filter on the results), click the **Switches** box and start typing part of a name, an address, a building or a location, like `b3`, `10.0.2` or `c bldg 9300`. The list shrinks as you type; pick with the mouse, or the arrow keys and **Enter**. **Esc** puts it back the way it was. For the type you can write the model, like `2960x`, `N7k`, `5548P` or `S3500`. Use **Test** on a row to check its type and that it can be read (with the **Read with** choice above the run button): it reads the switch's ports and tells you how many look unused.
 
 | Type | Use it for |
 |---|---|
@@ -60,10 +60,24 @@ You can also **Paste a list** (`address, type, ssh or telnet, location, building
 - **Switches:** every switch, one building, or one switch. Type part of its name or address to find it.
 - **Unused for at least:** how many months counts as unused (6 by default).
 
-### 3. Log in and run
-Enter your username and password, plus the enable password if your switches ask for one. If the SSH switches (the Nexus cores) use a different login than the telnet switches, tick **SSH switches use a different login**. Click **Check ports**. You can watch each switch being read in the log.
+### 3. Pick how to read the switches, and run
+**Read with: SNMP (no login)** is the default: nothing to type, it uses the Device tracker's saved SNMP login (see [Read with](#read-with-snmp-no-login-or-log-in-cli) below). For **Log in (CLI)**, enter your username and password, plus the enable password if your switches ask for one. If the SSH switches (the Nexus cores) use a different login than the telnet switches, tick **SSH switches use a different login**. Click **Check ports**. You can watch each switch being read in the log.
 
 Passwords are only kept in memory for the run. They are never written to disk.
+
+### Read with: SNMP (no login) or Log in (CLI)
+Port Analyzer, Stack topology, Port documentation, LLDP neighbors and Network map each have a **Read with** choice above their run button:
+- **SNMP (no login)**, the default. Reads each switch over read-only SNMP and **logs in to nothing**, so there's nothing to type. It uses the SNMP login saved on the **Device tracker** tab (and that tab's timeout and retries). Set it up there first: until it's saved, these tabs say "Set up the SNMP login on the Device tracker tab first." and nothing starts. The SNMP login is never typed on these tabs.
+- **Log in (CLI)**. Logs in to each switch over telnet or SSH with the username and password you type, the way the app always has. The login fields only show when this is picked.
+
+Each tab remembers the choice of its last run (in `data\settings.json`).
+
+**When to pick Log in (CLI):**
+- **Stack topology, to copy port configs** (and use the move list). Only a login can read a port's config. Dell stack cables aren't shared over SNMP either.
+- **A switch that doesn't share something over SNMP.** Its log line and its result end with "Not shared over SNMP: ..." (for example VLANs on some Aruba or Dell switches). Run that switch again with Log in to get it.
+- **A switch that doesn't answer SNMP** (its SNMP access list doesn't let your PC in, say). Over SNMP it's listed with that problem; the app never logs in instead by itself.
+
+The **cable test** on a Stack topology drawing always logs in (its button says **Log in and run cable test**): it's an action on the switch, not a read.
 
 ### Reading the results
 
@@ -87,7 +101,7 @@ Click a switch to see only its ports. The table below starts on **Inactive** por
 Click **Stack topology** at the top of the page to draw one **Cisco Catalyst** or **Dell PowerConnect 5500** (5524, 5548, 5548P) stack. A chassis such as a Catalyst 4506/4507 is drawn slot by slot, each line card as its own panel. Every member is drawn as its own front panel with ports 1–48, and each port shows its VLAN. Color the ports by **Use** (green in use, empty socket unused, amber can't tell) or by **VLAN**. The stack cables between members are drawn on the left, and you get a warning if the stack ring is broken.
 
 1. Pick a Cisco or Dell switch from your switch list (type part of its name or address to find it), or choose **Another address…** and type one (and pick its type). Typing an address that isn't on the list and pressing **Enter** picks **Another address…** with it filled in.
-2. Enter your login and click **Draw stack**.
+2. Pick **Read with** (SNMP, or Log in to also get each port's config; see [Read with](#read-with-snmp-no-login-or-log-in-cli)) and click **Draw stack**.
 
 Hover over a port for its description, VLAN number and name (from `show vlan brief`), status and why it got its result. Switch to **Table** for a sortable list, or click **Download CSV**.
 
@@ -106,7 +120,7 @@ It won't let you copy or print while two rows share a new port or a name isn't a
 - **Power:** PoE fault (often a damaged cable or jack, or a bad device), power denied (the switch is out of PoE budget), PoE shut off. A switch with less than 10% of its PoE power left gets a warning at the top, and every member shows how much it's using. The port panel says what each port powers (like `IP Phone 8845 · 5.9 W`).
 - **Slow connection:** lots of damaged (CRC) packets received, late collisions (a duplex mismatch), lots of output drops, half duplex, or a link stuck at 10 Mb. A gigabit port linked at only 100 Mb is mentioned in its panel but not flagged, since old phones and printers do that normally. Small error counts are ignored: it takes at least 100 errors and 0.01% of traffic. Dell drawings don't include error counters, so on a Dell only power, duplex and speed are checked.
 
-**Cable test:** at the bottom of a port's panel (below its config), **Run cable test** runs the switch's own cable test (TDR, `test cable-diagnostics tdr`) on that port and tells you in plain words what it found: cable good and about how long, or which pair is open, shorted or damaged and how far away. It also reads that port's error counters and power again. Things to know:
+**Cable test:** at the bottom of a port's panel (below its config), **Log in and run cable test** logs in to the switch (telnet or SSH, even on a drawing read over SNMP) and runs the switch's own cable test (TDR, `test cable-diagnostics tdr`) on that port and tells you in plain words what it found: cable good and about how long, or which pair is open, shorted or damaged and how far away. It also reads that port's error counters and power again. Things to know:
 - It **interrupts the port**: the link drops for about 6 seconds (about a minute on a 4500 line card) and PoE is cut, so a phone or access point restarts. The panel says who is plugged in, and makes you tick a box first.
 - It only works on copper gigabit ports. Fiber and most 10G ports can't be tested, and some switches won't test a shut-down port. When the switch refuses, you see what it said.
 - "All pairs open" at the same distance on a port with no link usually just means nothing is plugged in at the far end; the distance is how long the run is.
@@ -137,7 +151,7 @@ From the command line:
 
 ## Port documentation
 
-Click **Port documentation** at the top of the page to make CSVs of every port on every switch in your list (or one building, or one switch), for documentation. Enter the login like on the main page and click **Make CSVs**. Each switch is logged into once, several at a time, and the log shows how each one went. When it's done you get two downloads:
+Click **Port documentation** at the top of the page to make CSVs of every port on every switch in your list (or one building, or one switch), for documentation. Pick **Read with** like on the main page (SNMP by default, or Log in) and click **Make CSVs**. Each switch is read once, several at a time, and the log shows how each one went. When it's done you get two downloads:
 - **One CSV, every switch**: every port of every switch in one file.
 - **One CSV per switch (.zip)**: a file per switch, named after it.
 
@@ -151,7 +165,7 @@ The CSVs are saved in `data\docs\<date-time>\`, and earlier runs stay listed on 
 
 ## LLDP neighbors
 
-Click **LLDP neighbors** at the top of the page to see **what's plugged into each port**: every phone, access point, switch, router, computer and other device that tells the switch who it is over LLDP (and CDP, on Cisco). Pick the switches (all of them, one building or one switch), enter the login like on the main page and click **Read neighbors**. Each switch is logged into once, several at a time. **See a made-up building** shows the page without logging in anywhere.
+Click **LLDP neighbors** at the top of the page to see **what's plugged into each port**: every phone, access point, switch, router, computer and other device that tells the switch who it is over LLDP (and CDP, on Cisco). Pick the switches (all of them, one building or one switch), pick **Read with** like on the main page (SNMP by default, or Log in) and click **Read neighbors**. Each switch is read once, several at a time. **See a made-up building** shows the page without logging in anywhere.
 
 Each run is saved in `data\lldp\` and listed on the page. **Open** shows it:
 - **Totals** by type: phones, access points, switches or routers, computers, other devices (printers, cameras...), and ports with a link where nothing said who it is. Click a total to show only that type.
@@ -204,7 +218,7 @@ How each switch is read: LLDP-MIB for LLDP, CISCO-CDP-MIB for CDP, Q-BRIDGE-MIB 
 
 ## Names and locations filled in from the switches
 
-The first time a switch is logged into (Check ports, Port documentation, LLDP neighbors, Network map, or **Test login** in the switch list), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
+The first time a switch is read (Check ports, Port documentation, LLDP neighbors, Network map, or **Test** in the switch list, over SNMP or with a login), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
 - **Name**: the switch's hostname, the same name the Switch column shows.
 - **Location**: its SNMP location, the `snmp-server location` line in its config (`show running-config | include snmp-server location`; `show snmp location` if the login can't see the config; `syslocation` on an Aruba).
 
@@ -214,7 +228,7 @@ Anything you've typed is never changed. The log says how many it filled in. To h
 
 Click **Network map** at the top of the page to see **which of your switches connect to which**. Each switch on your switch list is logged into once (several at a time) and asked who it's plugged into, using CDP and LLDP. **Only switches are drawn**: the ones on your list, plus any other switch they see whose address is in **Also draw switches found in** (`10.0.0.0/16` to start with; `10.0.x.x` works too, and several ranges can be separated with commas). Those extra switches are drawn with a **dashed outline** and say "not on your list": they aren't logged into, so you only see their links to your switches. Routers, phones, access points, wireless controllers and switches outside the range are left out. Empty the range to draw only your list.
 
-**Drawing one:** pick which switches (all of them, or one building), enter the login like on the main page, and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
+**Drawing one:** pick which switches (all of them, or one building), pick **Read with** like on the main page (SNMP by default, or Log in), and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
 
 **How it's laid out:** the **Nexus switches are the core** at the top (they do distribution too, so it's labelled **Core / distribution**), and every other switch is **access**, grouped by building underneath. A closet plugged into another closet (a daisy chain) hangs under that one; if it has no uplink of its own, it's drawn with the closet it's plugged into, even when that one is in another building. If a switch is in the wrong layer, click it and pick the right one; that's saved (in `data\network\layers.json`) and every map uses it from then on. **Automatic** puts it back.
 
@@ -249,6 +263,8 @@ Each type of switch keeps track differently:
 | Cisco Nexus | `show interface`: Last link flapped (when a down port went down). |
 | Aruba S3500 | `show interface`: link status last changed. |
 | Dell 5548P | No timestamp at all. A down port with 0 packets since the switch started hasn't been used since then. A down port that did have traffic is **Unsure**, because the switch doesn't record when. |
+
+**Over SNMP** (Read with: SNMP) every type is read the same way: a port that's up is Active; a down port went down when its `ifLastChange` says (since the switch started); a Dell down port with no traffic since the switch started hasn't been used since then, and one with traffic is Unsure. The Why column ends with "(SNMP)".
 
 "Never used" only reaches back to when the switch last restarted (or its counters were cleared). So a never-used port is only **Inactive** if the switch has been up longer than the months you picked. Otherwise it's **Unsure**, and the reason says how long the switch has been up. The old version called these inactive no matter what.
 
@@ -377,7 +393,7 @@ Wrong username or password, or the switch wants an enable password. If the Nexus
 Wrong address, the wrong SSH/Telnet choice, or a firewall in the way. Check that you can reach it from your PC with PuTTY using the same settings.
 
 **"Read the switch, but no ports could be read. Is the type right?"**
-The app logged in but didn't recognise what the switch printed. (The Stack topology page says "couldn't place any of them as front-panel ports" for the same kind of problem.) The type is usually wrong; try **Test login** with another type. If the type is right, the switch printed something in a layout the app hasn't seen. What it printed is saved in `data\debug\` (Stack topology saves `<address>-topology-<type>.txt` there too, with the passwords already taken out of the config); send that file to whoever maintains this repo.
+The app logged in but didn't recognise what the switch printed. (The Stack topology page says "couldn't place any of them as front-panel ports" for the same kind of problem.) The type is usually wrong; try **Test** with another type. If the type is right, the switch printed something in a layout the app hasn't seen. What it printed is saved in `data\debug\` (Stack topology saves `<address>-topology-<type>.txt` there too, with the passwords already taken out of the config); send that file to whoever maintains this repo.
 
 **A full run is slow**
 Each switch takes a few seconds, and one that doesn't answer waits for the login timeout. Raise **Switches at once** under **More settings** (for example to 20), or check one building.
@@ -414,6 +430,7 @@ lldp.py             LLDP neighbors: what's plugged into each port (LLDP + CDP), 
 lldp_demo.py        the made-up building (switch outputs) for the sample page and the tests
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
+snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
 tracker_demo.py     the made-up campus (five daily scans) for the sample page
 server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
 SetupServer.bat     sets up or removes the server on the VM (server/setup.ps1); ServerTask.bat is what the scheduled tasks run
@@ -421,7 +438,8 @@ network.py          Network map: CDP/LLDP from the switches on the list, plus un
 network_demo.py     the made-up campus (switch outputs) for the sample map and the tests
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
 topology_demo.py    made-up Cisco and Dell stacks for the example pages and the tests
-templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog)
+templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog;
+                    static/readwith.js: the Read with: SNMP / Log in (CLI) choice)
 examples/           a made-up switch list
 tests/              pretend switches, sample output for each type, end-to-end tests
 ```
@@ -436,6 +454,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_saved.py
 .venv\Scripts\python tests\test_tracker.py
 .venv\Scripts\python tests\test_server.py
+.venv\Scripts\python tests\test_snmpread.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.

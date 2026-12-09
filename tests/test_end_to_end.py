@@ -24,7 +24,11 @@ os.environ.setdefault("PA_DATA_DIR", tempfile.mkdtemp(prefix="pa-test-"))
 
 from mock_switch import MockCLI, SSHSwitch, TelnetSwitch  # noqa: E402
 import samples as S  # noqa: E402
+import snmp_fakes as F  # noqa: E402
+import analyzer  # noqa: E402
 import app as webapp  # noqa: E402
+
+F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
 
 
 def check(label, condition, detail=""):
@@ -37,6 +41,98 @@ def wait(client, base):
     while client.get("/api/job", **base).json["state"] == "running" and time.time() - started < 180:
         time.sleep(0.3)
     return client.get("/api/job", **base).json
+
+
+def snmp_runs(client, base, addr, switches):
+    """Read with: SNMP. The default; it uses the Device tracker's saved SNMP login and never logs in."""
+    ok = True
+    print("\nRead with: SNMP (no login)")
+    state = client.get("/api/state", **base).json
+    ok &= check("the page is told no SNMP login is saved", state.get("snmp_login") is False, state.get("snmp_login"))
+    ok &= check("the CLI runs above were remembered as this tab's choice",
+                state["settings"].get("read_with", {}).get("analyzer") == "cli", state["settings"].get("read_with"))
+    F.forget_login()
+    before = client.get("/api/job", **base).json
+    with F.SnmpSwitches() as fake:
+        for body in ({"months": 6, "read": "snmp"}, {"months": 6}):
+            r = client.post("/api/run", json=body, **base)
+            ok &= check(f"no SNMP login saved -> refused, nothing starts ({body.get('read', 'read missing')})",
+                        r.status_code == 400
+                        and r.json.get("problems") == ["Set up the SNMP login on the Device tracker tab first."]
+                        and client.get("/api/job", **base).json["next"] == before["next"] and not fake.asked, r.json)
+        r = client.post("/api/test-switch", json={"switch": switches[0], "read": "snmp"}, **base)
+        ok &= check("test (SNMP) with no SNMP login saved -> the same sentence", r.status_code == 400
+                    and r.json.get("message") == "Set up the SNMP login on the Device tracker tab first.", r.json)
+
+        F.save_login()
+        ok &= check("the page is told the SNMP login is saved",
+                    client.get("/api/state", **base).json.get("snmp_login") is True)
+        r = client.post("/api/test-switch", json={"switch": switches[0], "read": "snmp"}, **base)
+        ok &= check("test over SNMP: the switch's ports, name and location, no password asked",
+                    r.status_code == 200 and r.json.get("ok") and r.json.get("ports", 0) > 0
+                    and r.json.get("hostname") == "C449_2960S" and r.json.get("snmp_location") == "C449 closet", r.json)
+        r = client.post("/api/run", json={"months": 6, "scope": "", "read": "snmp"}, **base)
+        ok &= check("SNMP run starts with no password typed", r.status_code == 200, r.json)
+        snap = wait(client, base)
+        for line in snap["lines"]:
+            print(f"    {line['t']} [{line['level']}] {line['msg']}")
+        ok &= check("SNMP run finished", snap["state"] == "done", snap["state"])
+        ok &= check("its first log line says it reads over SNMP",
+                    snap["lines"] and snap["lines"][0]["msg"] == "Reading over SNMP (no logins).", snap["lines"][:1])
+        ok &= check("every switch was asked over SNMP with the saved login and the tracker's settings",
+                    {a for a, _, _ in fake.asked} == set(addr.values())
+                    and all(c.get("community") == F.COMMUNITY and "timeout" in st and "retries" in st
+                            for _, c, st in fake.asked), [a for a, _, _ in fake.asked])
+        ok &= check("no telnet/SSH session was opened", fake.logins == [], fake.logins)
+    rep = client.get("/api/report", **base).json
+    by_addr = {s["address"]: s for s in rep["switches"]}
+    ok &= check("a report like a CLI one: every switch summarised, ports with results",
+                set(by_addr) == set(addr.values()) and by_addr[addr["ios"]]["ports"] > 0
+                and by_addr[addr["nxos"]]["ports"] > 0 and by_addr[addr["dell"]]["ports"] > 0
+                and all(p["result"] in ("ACTIVE", "INACTIVE", "UNSURE") for p in rep["ports"])
+                and all(p["how"].endswith("(SNMP)") for p in rep["ports"] if p["result"] != "ACTIVE"), by_addr)
+    ok &= check("Excel works from it", client.post("/api/excel", json={"file": rep["file"]}, **base).status_code == 200)
+    ok &= check("the choice is remembered for next time",
+                client.get("/api/state", **base).json["settings"].get("read_with", {}).get("analyzer") == "snmp")
+
+    with F.SnmpSwitches(dead={addr["dell"]}) as fake:
+        client.post("/api/run", json={"months": 6, "scope": "", "read": "snmp"}, **base)
+        snap = wait(client, base)
+        ok &= check("a switch that doesn't answer SNMP: its problem is in the log, and no login is tried",
+                    snap["state"] == "done" and fake.logins == []
+                    and any("Couldn't check" in ln["msg"] and addr["dell"] in ln["msg"] and "over SNMP" in ln["msg"]
+                            for ln in snap["lines"]), [ln["msg"] for ln in snap["lines"]])
+        ok &= check("... and in the report",
+                    "over SNMP" in {s["address"]: s for s in client.get("/api/report", **base).json["switches"]}
+                    [addr["dell"]]["problem"])
+
+        job = analyzer.Job()
+        job.stop_requested.set()
+        reports = sorted(webapp.REPORTS_DIR.glob("report-*.json"))
+        try:
+            analyzer.run_job(job, webapp.load_switches(), {}, 6, {"parallel": 2}, webapp.REPORTS_DIR,
+                             webapp.DEBUG_DIR, "every switch",
+                             snmp={"creds": {"community": "x"}, "settings": {"timeout": 1, "retries": 0}})
+        except TypeError as exc:
+            job.state = f"TypeError: {exc}"
+        ok &= check("Stop works the same over SNMP: stopped, no report saved",
+                    job.state == "stopped" and sorted(webapp.REPORTS_DIR.glob("report-*.json")) == reports, job.state)
+
+    print("\nRead with: an old settings.json")
+    saved_settings = webapp.SETTINGS_FILE.read_text(encoding="utf-8")
+    webapp.SETTINGS_FILE.write_text('{"months": 6, "default_protocol": "telnet", "parallel": 6, "timeout": 10}',
+                                    encoding="utf-8")
+    ok &= check("a settings file from before 'read_with' -> SNMP on every tab",
+                webapp.load_settings().get("read_with") == {"analyzer": "snmp", "docs": "snmp", "lldp": "snmp",
+                                                            "network": "snmp", "topology": "snmp"})
+    webapp.SETTINGS_FILE.write_text('{"read_with": {"docs": "cli", "lldp": "telnet", "x": "cli"}}', encoding="utf-8")
+    ok &= check("only known tabs and choices are kept",
+                webapp.load_settings().get("read_with") == {"analyzer": "snmp", "docs": "cli", "lldp": "snmp",
+                                                            "network": "snmp", "topology": "snmp"})
+    webapp.SETTINGS_FILE.write_text('{"read_with": "cli"}', encoding="utf-8")
+    ok &= check("a broken one -> the defaults", webapp.load_settings().get("read_with", {}).get("docs") == "snmp")
+    webapp.SETTINGS_FILE.write_text(saved_settings, encoding="utf-8")
+    return ok
 
 
 def main():
@@ -95,11 +191,11 @@ def main():
     r = client.post("/api/settings", json={"default_protocol": "telnet", "parallel": 6, "timeout": 10}, **base)
     ok &= check("settings saved", r.status_code == 200, r.json)
 
-    login = {"username": "netops", "password": "sw-pass", "secret": "en-secret",
+    login = {"read": "cli", "username": "netops", "password": "sw-pass", "secret": "en-secret",
              "ssh_different": True, "ssh_username": "admin", "ssh_password": "core-pass"}
 
     print("\nChecking the run's own checks")
-    r = client.post("/api/run", json={"months": 6, "username": "netops"}, **base)
+    r = client.post("/api/run", json={"months": 6, "username": "netops", "read": "cli"}, **base)
     ok &= check("missing password refused", r.status_code == 400 and "Enter the password." in r.json["problems"])
     r = client.post("/api/run", json={"months": "lots", **login}, **base)
     ok &= check("bad months refused", r.status_code == 400)
@@ -200,11 +296,14 @@ def main():
     ok &= check("Excel refuses a made-up report name", client.post("/api/excel", json={"file": "../settings.json"},
                                                                      **base).status_code == 404)
 
+    ok &= snmp_runs(client, base, addr, switches)
+
     print("\nSafety")
     data_dir = Path(webapp.DATA_DIR)
     saved = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in data_dir.rglob("*") if p.is_file()
                     and p.suffix in (".json", ".csv", ".txt"))
-    ok &= check("no password written to disk", not any(pw in saved for pw in ("sw-pass", "core-pass", "en-secret")))
+    ok &= check("no password written to disk", not any(pw in saved for pw in ("sw-pass", "core-pass", "en-secret",
+                                                                              F.COMMUNITY)))
     ok &= check("other host names refused", client.get("/api/state", base_url="http://evil.example:5000").status_code == 403)
     ok &= check("non-JSON posts refused", client.post("/api/run", data={"months": 6}, **base).status_code == 415)
     ok &= check("page loads", client.get("/", **base).status_code == 200)

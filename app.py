@@ -44,7 +44,10 @@ NETWORK_DIR = DATA_DIR / "network"
 LLDP_DIR = DATA_DIR / "lldp"
 TRACKER = tracker.Store(DATA_DIR)
 
-DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20}
+READ_TABS = ("analyzer", "docs", "lldp", "network", "topology")    # the tabs with "Read with: SNMP / Log in (CLI)"
+DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20,
+                    "read_with": {tab: "snmp" for tab in READ_TABS}}
+NO_SNMP_LOGIN = "Set up the SNMP login on the Device tracker tab first."
 SWITCH_FIELDS = ["address", "type", "protocol", "building", "location", "name"]
 
 app = Flask(__name__)
@@ -78,11 +81,16 @@ def local_only():
 # ---------------------------------------------------------------------------
 def load_settings():
     settings = dict(DEFAULT_SETTINGS)
+    settings["read_with"] = dict(DEFAULT_SETTINGS["read_with"])
     if SETTINGS_FILE.exists():
         try:
             saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            settings.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS})
-        except ValueError:
+            settings.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS and k != "read_with"})
+            chosen = saved.get("read_with")
+            if isinstance(chosen, dict):          # (a settings file from before "read_with" simply has none)
+                settings["read_with"].update({tab: chosen[tab] for tab in READ_TABS
+                                              if chosen.get(tab) in ("snmp", "cli")})
+        except (ValueError, AttributeError):
             pass
     return settings
 
@@ -164,6 +172,62 @@ def logins_from(payload):
         ssh = sw.Login(str(payload.get("ssh_username", "")).strip(),
                        str(payload.get("ssh_password", "")), str(payload.get("ssh_secret", "")))
     return {"telnet": main, "ssh": ssh}
+
+
+def read_choice(payload):
+    """'cli' only when the page asked to log in; anything else (or nothing) reads over SNMP."""
+    return "cli" if payload.get("read") == "cli" else "snmp"
+
+
+def _snmp_for_run(payload):
+    """(snmp, problems). For "Read with: SNMP": {"creds", "settings"} from the Device tracker's saved SNMP login and
+    its settings (timeout, retries). Nothing typed on these tabs is ever used as an SNMP secret.
+    For "Log in (CLI)": (None, []); the route checks the typed telnet/SSH login itself."""
+    if read_choice(payload) == "cli":
+        return None, []
+    settings = TRACKER.settings()
+    try:
+        creds = tracker.credentials(settings)
+    except Exception as exc:                                    # noqa: BLE001 - Credential Manager trouble
+        return None, [NO_SNMP_LOGIN, f"(Couldn't read the saved SNMP login: {exc})"]
+    if tracker.missing_login(creds):
+        return None, [NO_SNMP_LOGIN]
+    return {"creds": creds, "settings": settings}, []
+
+
+def _snmp_login_saved():
+    try:
+        return not tracker.missing_login(tracker.credentials(TRACKER.settings()))
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+def _cli_problems(payload, chosen, logins):
+    """The typed telnet/SSH login is there for every protocol the chosen switches use."""
+    problems = []
+    used = {s["protocol"] for s in chosen}
+    if "telnet" in used and not logins["telnet"].password:
+        problems.append("Enter the password.")
+    if "ssh" in used and not logins["ssh"].password:
+        problems.append("Enter the SSH password." if payload.get("ssh_different") else "Enter the password.")
+    return problems
+
+
+def _read_setup(payload, chosen):
+    """(snmp or None, logins, problems) for a run over the chosen switches."""
+    if read_choice(payload) == "snmp":
+        snmp, problems = _snmp_for_run(payload)
+        return snmp, {}, problems
+    logins = logins_from(payload)
+    return None, logins, _cli_problems(payload, chosen, logins)
+
+
+def remember_read(tab, choice, settings=None):
+    """Save this tab's Read with choice, so the page picks it next time."""
+    settings = settings or load_settings()
+    settings["read_with"][tab] = choice
+    save_settings(settings)
+    return settings
 
 
 def pick_switches(scope, all_switches):
@@ -276,7 +340,7 @@ def index():
 def state():
     latest = report_path()
     return jsonify({"settings": load_settings(), "switches": load_switches(),
-                    "types": sw.TYPES, "models": sw.MODELS,
+                    "types": sw.TYPES, "models": sw.MODELS, "snmp_login": _snmp_login_saved(),
                     "latest_report": latest.name if latest else None, "job": job.snapshot(0)})
 
 
@@ -327,22 +391,17 @@ def run():
         chosen, label = pick_switches(str(payload.get("scope", "")), load_switches())
         if not chosen:
             problems.append("Add your switches first." if not load_switches() else "No switches match that choice.")
-        logins = logins_from(payload)
-        used = {s["protocol"] for s in chosen}
-        if "telnet" in used and not logins["telnet"].password:
-            problems.append("Enter the password.")
-        if "ssh" in used and not logins["ssh"].password:
-            problems.append("Enter the SSH password." if payload.get("ssh_different") else "Enter the password.")
-        problems = list(dict.fromkeys(problems))
+        snmp, logins, more = _read_setup(payload, chosen)
+        problems = list(dict.fromkeys(problems + more))
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
         settings = load_settings()
         settings["months"] = months
-        save_settings(settings)
+        remember_read("analyzer", read_choice(payload), settings)
         job = analyzer.Job()
         threading.Thread(target=analyzer.run_job,
                          args=(job, chosen, logins, months, settings, REPORTS_DIR, DEBUG_DIR, label),
-                         kwargs={"learn": learn_from_switches}, daemon=True).start()
+                         kwargs={"learn": learn_from_switches, "snmp": snmp}, daemon=True).start()
     return jsonify({"ok": True})
 
 
@@ -433,12 +492,20 @@ def test_switch():
     rows, problems = clean_switch_rows([payload.get("switch", {})], load_settings()["default_protocol"])
     if problems or not rows:
         return jsonify({"ok": False, "message": (problems or ["Enter an address."])[0]}), 400
-    login = logins_from(payload)[rows[0]["protocol"]]
-    if not login.password:
-        return jsonify({"ok": False, "message": "Enter the login under Log in and run first."}), 400
-    started = datetime.now()
     settings = load_settings()
-    info = analyzer.check_switch(rows[0], login, float(settings["months"]), settings["timeout"], DEBUG_DIR)
+    snmp, problems = _snmp_for_run(payload)
+    if problems:
+        return jsonify({"ok": False, "message": " ".join(problems)}), 400
+    if snmp is None:
+        login = logins_from(payload)[rows[0]["protocol"]]
+        if not login.password:
+            return jsonify({"ok": False, "message": "Enter the login under Log in and run first."}), 400
+    started = datetime.now()
+    if snmp:
+        import snmpread
+        info = snmpread.check_switch(rows[0], snmp["creds"], float(settings["months"]), snmp["settings"], DEBUG_DIR)
+    else:
+        info = analyzer.check_switch(rows[0], login, float(settings["months"]), settings["timeout"], DEBUG_DIR)
     seconds = round((datetime.now() - started).total_seconds(), 1)
     if info["problem"] and not info["ports"]:
         return jsonify({"ok": False, "message": info["problem"]})
@@ -483,16 +550,25 @@ def topology_run():
     except (TypeError, ValueError):
         months = None
         problems.append("Months must be a number from 0.5 to 120.")
+    snmp, more = _snmp_for_run(payload)
+    problems += more
     login = logins_from(payload)["telnet"]
-    if not login.password:
+    if snmp is None and not more and not login.password:
         problems.append("Enter the password.")
     if problems:
         return jsonify({"ok": False, "problems": problems}), 400
+    remember_read("topology", read_choice(payload))
     where = ", ".join(x for x in ((saved or {}).get("building"), (saved or {}).get("location")) if x)
     try:
-        data, _, path = topology.run_topology(address, protocol, login, months, int(settings["timeout"]),
-                                              TOPOLOGY_DIR, where=where, progress=lambda msg: None,
-                                              vendor=vendor)
+        if snmp:          # the switch list's protocol (or the default) is kept on the page for the cable test
+            data, _, path = topology.run_topology_snmp(address, vendor, snmp["creds"], snmp["settings"], months,
+                                                       TOPOLOGY_DIR, where=where, protocol=protocol)
+        else:
+            data, _, path = topology.run_topology(address, protocol, login, months, int(settings["timeout"]),
+                                                  TOPOLOGY_DIR, where=where, progress=lambda msg: None,
+                                                  vendor=vendor)
+    except ValueError as exc:            # (run_topology_snmp: the switch didn't answer SNMP, and why)
+        return jsonify({"ok": False, "problems": [f"Couldn't read {address}: {exc}"]}), 502
     except Exception as exc:
         return jsonify({"ok": False, "problems": [f"Couldn't read {address}: {sw.friendly_error(exc)}"]}), 502
     return jsonify({"ok": True, "url": f"/topology/page/{path.name}", "summary": data["summary"]})
@@ -500,7 +576,8 @@ def topology_run():
 
 @app.post("/api/topology/cable-test")
 def topology_cable_test():
-    """Run the cable test (TDR) on one port. The page asks the user to confirm first: the link drops."""
+    """Run the cable test (TDR) on one port. The page asks the user to confirm first: the link drops.
+    It always logs in (telnet/SSH), whatever the page was drawn with: a test is an action, not a read."""
     payload = request.json or {}
     address = str(payload.get("address", "")).strip()
     port = str(payload.get("port", "")).strip()
@@ -575,20 +652,16 @@ def docs_run():
         if not chosen:
             problems.append("Add your switches on the Port Analyzer page first." if not load_switches()
                             else "No switches match that choice.")
-        logins = logins_from(payload)
-        used = {s["protocol"] for s in chosen}
-        if "telnet" in used and not logins["telnet"].password:
-            problems.append("Enter the password.")
-        if "ssh" in used and not logins["ssh"].password:
-            problems.append("Enter the SSH password." if payload.get("ssh_different") else "Enter the password.")
-        problems = list(dict.fromkeys(problems))
+        snmp, logins, more = _read_setup(payload, chosen)
+        problems = list(dict.fromkeys(problems + more))
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
+        settings = remember_read("docs", read_choice(payload))
         docs_job = analyzer.Job()
         threading.Thread(target=portdocs.run_job,
-                         args=(docs_job, chosen, logins, months, load_settings(), DOCS_DIR, TOPOLOGY_DIR,
+                         args=(docs_job, chosen, logins, months, settings, DOCS_DIR, TOPOLOGY_DIR,
                                DEBUG_DIR, label),
-                         kwargs={"learn": learn_from_switches}, daemon=True).start()
+                         kwargs={"learn": learn_from_switches, "snmp": snmp}, daemon=True).start()
     return jsonify({"ok": True})
 
 
@@ -642,19 +715,15 @@ def lldp_run():
         if not chosen:
             problems.append("Add your switches on the Port Analyzer page first." if not load_switches()
                             else "No switches match that choice.")
-        logins = logins_from(payload)
-        used = {s["protocol"] for s in chosen}
-        if "telnet" in used and not logins["telnet"].password:
-            problems.append("Enter the password.")
-        if "ssh" in used and not logins["ssh"].password:
-            problems.append("Enter the SSH password." if payload.get("ssh_different") else "Enter the password.")
-        problems = list(dict.fromkeys(problems))
+        snmp, logins, more = _read_setup(payload, chosen)
+        problems = list(dict.fromkeys(problems + more))
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
+        settings = remember_read("lldp", read_choice(payload))
         lldp_job = analyzer.Job()
         threading.Thread(target=lldp.run_job,
-                         args=(lldp_job, chosen, logins, load_settings(), LLDP_DIR, DEBUG_DIR, label),
-                         kwargs={"learn": learn_from_switches}, daemon=True).start()
+                         args=(lldp_job, chosen, logins, settings, LLDP_DIR, DEBUG_DIR, label),
+                         kwargs={"learn": learn_from_switches, "snmp": snmp}, daemon=True).start()
     return jsonify({"ok": True})
 
 
@@ -979,12 +1048,8 @@ def network_run():
         if not chosen:
             problems.append("Add your switches on the Port Analyzer page first." if not load_switches()
                             else "No switches match that choice.")
-        logins = logins_from(payload)
-        used = {s["protocol"] for s in chosen}
-        if "telnet" in used and not logins["telnet"].password:
-            problems.append("Enter the password.")
-        if "ssh" in used and not logins["ssh"].password:
-            problems.append("Enter the SSH password." if payload.get("ssh_different") else "Enter the password.")
+        snmp, logins, more = _read_setup(payload, chosen)
+        problems += more
         try:
             also_draw = network.parse_ranges(str(payload.get("also_draw", ""))[:500])
         except ValueError as exc:
@@ -992,10 +1057,12 @@ def network_run():
         problems = list(dict.fromkeys(problems))
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
+        settings = remember_read("network", read_choice(payload))
         net_job = analyzer.Job()
         threading.Thread(target=network.run_job,
-                         args=(net_job, chosen, logins, load_settings(), NETWORK_DIR, DEBUG_DIR, label),
-                         kwargs={"also_draw": also_draw, "whole_list": load_switches(), "learn": learn_from_switches},
+                         args=(net_job, chosen, logins, settings, NETWORK_DIR, DEBUG_DIR, label),
+                         kwargs={"also_draw": also_draw, "whole_list": load_switches(), "learn": learn_from_switches,
+                                 "snmp": snmp},
                          daemon=True).start()
     return jsonify({"ok": True})
 

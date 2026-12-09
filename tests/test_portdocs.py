@@ -29,7 +29,10 @@ import portdocs as P  # noqa: E402
 import switches as S_  # noqa: E402
 import topology as T  # noqa: E402
 from topology_demo import demo_outputs, dell_demo_outputs  # noqa: E402
+import snmp_fakes as F  # noqa: E402
 import app as webapp  # noqa: E402
+
+F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
 
 
 def check(label, condition, detail=""):
@@ -201,13 +204,13 @@ def full_run():
     base = {"base_url": "http://127.0.0.1:5000"}
     client.post("/api/switches", json={"switches": switch_list}, **base)
     client.post("/api/settings", json={"default_protocol": "telnet", "parallel": 5, "timeout": 10}, **base)
-    login = {"username": "netops", "password": "sw-pass", "secret": "en-secret", "ssh_different": True,
+    login = {"read": "cli", "username": "netops", "password": "sw-pass", "secret": "en-secret", "ssh_different": True,
              "ssh_username": "admin", "ssh_password": "core-pass"}
 
     ok &= check("page loads, and the main page has a button for it",
                 client.get("/port-docs", **base).status_code == 200
                 and b'href="/port-docs"' in client.get("/", **base).data)
-    r = client.post("/api/docs/run", json={"scope": "", "months": 6, "username": "netops"}, **base)
+    r = client.post("/api/docs/run", json={"scope": "", "months": 6, "username": "netops", "read": "cli"}, **base)
     ok &= check("no password -> asked for it", r.status_code == 400 and "password" in r.json["problems"][0].lower(), r.json)
     r = client.post("/api/docs/run", data="{}", **base)
     ok &= check("non-JSON posts refused", r.status_code == 415)
@@ -314,6 +317,61 @@ def full_run():
                 and "show mac-address-table" in aruba_cli.commands and "show vlan brief" in nxos_cli.commands)
     hist = T.load_history(webapp.TOPOLOGY_DIR, addr["ios"])
     ok &= check("the stacks' history is shared with the Stack topology page", hist["runs"] == 1, hist.get("runs"))
+    ok &= check("the CLI choice was remembered for this tab",
+                webapp.load_settings().get("read_with", {}).get("docs") == "cli")
+    ok &= snmp_run(client, base, addr)
+    for server in clis["_servers"].values():
+        server.stop()
+    return ok
+
+
+def wait_docs(client, base):
+    started = time.time()
+    while client.get("/api/docs/job", **base).json["state"] == "running" and time.time() - started < 240:
+        time.sleep(0.2)
+    return client.get("/api/docs/job", **base).json
+
+
+def snmp_run(client, base, addr):
+    """Read with: SNMP (no login): the same CSVs from the switches' SNMP tables, and never a telnet/SSH session."""
+    ok = True
+    print("\nMaking CSVs over SNMP")
+    F.forget_login()
+    before = client.get("/api/docs/job", **base).json["next"]
+    with F.SnmpSwitches(dead={addr["bad"]}) as fake:
+        for body in ({"scope": "", "months": 6, "read": "snmp"}, {"scope": "", "months": 6}):
+            r = client.post("/api/docs/run", json=body, **base)
+            ok &= check(f"no SNMP login saved -> refused with the Device tracker sentence ({body.get('read', 'read missing')})",
+                        r.status_code == 400
+                        and r.json.get("problems") == ["Set up the SNMP login on the Device tracker tab first."]
+                        and client.get("/api/docs/job", **base).json["next"] == before and not fake.asked, r.json)
+        F.save_login()
+        r = client.post("/api/docs/run", json={"scope": "", "months": 6, "read": "snmp"}, **base)
+        ok &= check("SNMP run starts, no password typed", r.status_code == 200, r.json)
+        job = wait_docs(client, base)
+        log = [ln["msg"] for ln in job["lines"]]
+        ok &= check("SNMP run finished, first line says SNMP",
+                    job["state"] == "done" and log[0] == "Reading over SNMP (no logins).", log)
+        ok &= check("no telnet/SSH session was opened", fake.logins == [], fake.logins)
+        ok &= check("the switch that doesn't answer SNMP is reported with why",
+                    any("Couldn't document" in m and addr["bad"] in m and "over SNMP" in m for m in log), log)
+    runs = client.get("/api/docs/runs", **base).json["runs"]
+    run = runs[0]
+    ok &= check("the run is listed like a CLI one", run["run"] == job["report_file"] and run["switches"] == 4
+                and run["failed"][0]["address"] == addr["bad"], run)
+    r = client.get(f"/port-docs/download/{run['run']}/all", **base)
+    rows = list(csv.DictReader(io.StringIO(r.data.decode("utf-8-sig"))))
+    ok &= check("same columns", rows and list(rows[0]) == [c[0] for c in P.COLUMNS], list(rows[0]) if rows else rows)
+    by = {(row["Address"], row["Interface"]): row for row in rows}
+    gi1 = by.get((addr["ios"], "Gi1/0/1"), {})
+    ok &= check("Cisco desk port from SNMP: VLAN and its name, voice VLAN, MACs, result",
+                gi1.get("Switch") == "C449_2960S" and gi1.get("VLAN") == "10" and gi1.get("VLAN name") == "Data"
+                and gi1.get("Tagged VLANs") == "40 Voice" and gi1.get("MAC addresses") == "0011.2233.4401, a4bb.6d00.0001"
+                and gi1.get("MAC count") == "2" and gi1.get("Result") == "Active", gi1)
+    ok &= check("every switch that answered has rows", {a for a, _ in by} == {addr[k] for k in ("ios", "dell", "nxos", "aruba")},
+                sorted({a for a, _ in by}))
+    ok &= check("the SNMP choice was remembered", webapp.load_settings()["read_with"]["docs"] == "snmp")
+    ok &= check("no SNMP community in the CSV", F.COMMUNITY.encode() not in r.data)
     return ok
 
 

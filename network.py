@@ -668,15 +668,20 @@ def save_debug(debug_dir, address, outputs):
 
 
 def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label, also_draw=None, whole_list=None,
-            learn=None):
-    """Read every switch, a few at a time, then draw and save the map."""
+            learn=None, snmp=None):
+    """Read every switch, a few at a time, then draw and save the map.
+
+    snmp: {"creds", "settings"} reads every switch over read-only SNMP (`logins` is ignored and may be {})."""
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(switch_list)}
+        if snmp:
+            job.log("Reading over SNMP (no logins).")
         job.log(f"Mapping {scope_label}...")
         results = []
         with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
-            futures = {pool.submit(_read_one, job, s, logins[s["protocol"]], int(settings.get("timeout", 20))): s
+            futures = {pool.submit(_read_one, job, s, None if snmp else logins[s["protocol"]],
+                                   int(settings.get("timeout", 20)), snmp, debug_dir): s
                        for s in switch_list}
             for fut in as_completed(futures):
                 res = fut.result()
@@ -718,9 +723,16 @@ def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label
         job.log(f"The map stopped with an error: {sw.friendly_error(exc)}", "error")
 
 
-def _read_one(job, switch, login, timeout):
+def _read_one(job, switch, login, timeout, snmp=None, debug_dir=None):
     if job.stop_requested.is_set():
         return None
+    if snmp:                # read-only SNMP: no outputs to keep; the facts go to data/debug when no neighbors came back
+        import snmpread
+        facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
+        read, problem = snmpread.map_read(switch, snmp["creds"], snmp["settings"], facts=facts)
+        if read is not None and not read["neighbors"] and debug_dir:
+            snmpread.save_debug(debug_dir, facts)
+        return {"switch": switch, "outputs": None, "read": read, "problem": problem}
     try:
         outputs = collect(switch, login, timeout)
         return {"switch": switch, "outputs": outputs, "read": read_from_outputs(outputs, switch["type"]),

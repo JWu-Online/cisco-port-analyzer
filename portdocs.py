@@ -384,10 +384,14 @@ def zip_bytes(folder):
 # ---------------------------------------------------------------------------
 # A run over many switches, reported through an analyzer.Job
 # ---------------------------------------------------------------------------
-def run_job(job, switches, logins, months, settings, out_dir, history_dir, debug_dir, scope_label, learn=None):
+def run_job(job, switches, logins, months, settings, out_dir, history_dir, debug_dir, scope_label, learn=None,
+            snmp=None):
+    """snmp: {"creds", "settings"} reads every switch over read-only SNMP (`logins` is ignored and may be {})."""
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(switches)}
+        if snmp:
+            job.log("Reading over SNMP (no logins).")
         job.log(f"Documenting {scope_label}...")
         results = []
         with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
@@ -395,8 +399,8 @@ def run_job(job, switches, logins, months, settings, out_dir, history_dir, debug
             for s in switches:
                 if job.stop_requested.is_set():
                     break
-                futures[pool.submit(_unless_stopped, job, s, logins[s["protocol"]], months,
-                                    int(settings.get("timeout", 20)), history_dir, debug_dir)] = s
+                futures[pool.submit(_unless_stopped, job, s, None if snmp else logins[s["protocol"]], months,
+                                    int(settings.get("timeout", 20)), history_dir, debug_dir, snmp)] = s
             for fut in as_completed(futures):
                 res = fut.result()
                 job.progress["done"] += 1
@@ -431,7 +435,19 @@ def run_job(job, switches, logins, months, settings, out_dir, history_dir, debug
         job.log(f"The run stopped with an error: {sw.friendly_error(exc)}", "error")
 
 
-def _unless_stopped(job, switch, login, months, timeout, history_dir, debug_dir):
+def _unless_stopped(job, switch, login, months, timeout, history_dir, debug_dir, snmp=None):
     if job.stop_requested.is_set():
         return None
+    if snmp:
+        return _document_snmp(switch, snmp, months, debug_dir)
     return document_switch(switch, login, months, timeout, history_dir, debug_dir)
+
+
+def _document_snmp(switch, snmp, months, debug_dir):
+    """document_switch over read-only SNMP. What the switch said is kept in data/debug when no ports came back."""
+    import snmpread
+    facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
+    res = snmpread.document_switch(switch, snmp["creds"], months, snmp["settings"], facts=facts)
+    if not res["rows"] and not facts.get("problem") and debug_dir:
+        snmpread.save_debug(debug_dir, facts)
+    return res

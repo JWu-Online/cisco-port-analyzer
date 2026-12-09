@@ -1370,6 +1370,8 @@
       box.appendChild(el("p", "warn-line", "Open this drawing from the Port Analyzer app (Stack topology page) to run a cable test."));
       return;
     }
+    if (!SAMPLE) box.appendChild(el("p", "muted", "The cable test logs in to the switch (" +
+      (D.protocol === "ssh" ? "SSH" : "telnet") + ") with the login below, even when this drawing was read over SNMP."));
     if (/^(Te|Fo|Hu|Twe|te|fo)/.test(p.name) || /SFP|fiber|10G|1000BaseSX|1000BaseLX/i.test(p.ptype || "")) {
       box.appendChild(el("p", "warn-line", "This looks like a fiber or 10G port. Most switches can only test copper " +
         "gigabit ports, so the switch will probably refuse."));
@@ -1411,7 +1413,8 @@
       box.appendChild(lab);
     }
     var row = el("div", "btn-row");
-    var run = el("button", "btn primary", "Run cable test");
+    // The test always logs in to the switch (telnet/SSH), even on a page drawn over SNMP: it's an action, not a read
+    var run = el("button", "btn primary", SAMPLE ? "Run cable test" : "Log in and run cable test");
     run.type = "button";
     var msg = el("span", "ct-status");
     row.appendChild(run); row.appendChild(msg);

@@ -27,8 +27,11 @@ from mock_switch import MockCLI, SSHSwitch, TelnetSwitch  # noqa: E402
 import samples as S  # noqa: E402
 import lldp as L  # noqa: E402
 import lldp_demo as LD  # noqa: E402
+import snmp_fakes as F  # noqa: E402
 import app as webapp  # noqa: E402
 from test_network import IOS_CDP, IOS_LLDP, DELL_LLDP, ARUBA_LLDP  # noqa: E402
+
+F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
 
 
 def check(label, condition, detail=""):
@@ -207,14 +210,14 @@ def full_run():
     base = {"base_url": "http://127.0.0.1:5000"}
     client.post("/api/switches", json={"switches": switch_list}, **base)
     client.post("/api/settings", json={"default_protocol": "telnet", "parallel": 6, "timeout": 10}, **base)
-    login = {"username": "netops", "password": "sw-pass", "secret": "en-secret", "ssh_different": True,
+    login = {"read": "cli", "username": "netops", "password": "sw-pass", "secret": "en-secret", "ssh_different": True,
              "ssh_username": "admin", "ssh_password": "core-pass"}
 
     ok &= check("page loads, and the main page has a button for it", client.get("/lldp", **base).status_code == 200
                 and b'href="/lldp"' in client.get("/", **base).data)
     ok &= check("the made-up building opens", client.get("/lldp/demo", **base).status_code == 200
                 and b"made-up sample building" in client.get("/lldp/demo", **base).data)
-    r = client.post("/api/lldp/run", json={"scope": "", "username": "netops"}, **base)
+    r = client.post("/api/lldp/run", json={"scope": "", "username": "netops", "read": "cli"}, **base)
     ok &= check("no password -> asked for it", r.status_code == 400 and "password" in r.json["problems"][0].lower(), r.json)
     ok &= check("non-JSON posts refused", client.post("/api/lldp/run", data="{}", **base).status_code == 415)
 
@@ -280,6 +283,60 @@ def full_run():
                 and "show lldp neighbor" in clis["M2-ARUBA"].commands)
     ok &= check("no passwords in what was saved", not any(b"sw-pass" in p.read_bytes() for p in
                                                           Path(webapp.LLDP_DIR).rglob("*") if p.is_file()))
+    ok &= check("the CLI choice was remembered for this tab",
+                webapp.load_settings().get("read_with", {}).get("lldp") == "cli")
+    ok &= snmp_run(client, base, switch_list)
+    for server in servers.values():
+        server.stop()
+    return ok
+
+
+def wait_lldp(client, base):
+    started = time.time()
+    while client.get("/api/lldp/job", **base).json["state"] == "running" and time.time() - started < 240:
+        time.sleep(0.2)
+    return client.get("/api/lldp/job", **base).json
+
+
+def snmp_run(client, base, switch_list):
+    """Read with: SNMP (no login): the same page and CSVs from the switches' SNMP tables, never a telnet/SSH session."""
+    ok = True
+    print("\nReading neighbors over SNMP")
+    dead = next(s["address"] for s in switch_list if s["name"] == "E4-IDF")
+    F.forget_login()
+    before = client.get("/api/lldp/job", **base).json["next"]
+    with F.SnmpSwitches(dead={dead}) as fake:
+        for body in ({"scope": "", "read": "snmp"}, {"scope": ""}):
+            r = client.post("/api/lldp/run", json=body, **base)
+            ok &= check(f"no SNMP login saved -> refused with the Device tracker sentence ({body.get('read', 'read missing')})",
+                        r.status_code == 400
+                        and r.json.get("problems") == ["Set up the SNMP login on the Device tracker tab first."]
+                        and client.get("/api/lldp/job", **base).json["next"] == before and not fake.asked, r.json)
+        F.save_login()
+        r = client.post("/api/lldp/run", json={"scope": "", "read": "snmp"}, **base)
+        ok &= check("SNMP run starts, no password typed", r.status_code == 200, r.json)
+        job = wait_lldp(client, base)
+        log = [ln["msg"] for ln in job["lines"]]
+        for m in log:
+            print("    " + m)
+        ok &= check("SNMP run finished, first line says SNMP",
+                    job["state"] == "done" and log[0] == "Reading over SNMP (no logins).", log)
+        ok &= check("no telnet/SSH session was opened", fake.logins == [], fake.logins)
+        ok &= check("the switch that doesn't answer SNMP is reported with why",
+                    any("Couldn't read" in m and dead in m and "over SNMP" in m for m in log), log)
+    run = client.get("/api/lldp/runs", **base).json["runs"][0]
+    ok &= check("the run is listed like a CLI one", run["run"] == job["report_file"] and run["switches"] == 5
+                and len(run["failed"]) == 1, run)
+    ok &= check("its page opens", client.get(f"/lldp/view/{run['run']}", **base).status_code == 200)
+    r = client.get(f"/lldp/download/{run['run']}/devices", **base)
+    rows = list(csv.DictReader(io.StringIO(r.data.decode("utf-8-sig"))))
+    kinds = {row["Device type"] for row in rows if row["Switch"] == "C449_2960S"}
+    ok &= check("Devices CSV: same columns; the Catalyst's phone, AP, PC and uplink came from SNMP",
+                bool(rows) and list(rows[0]) == [c[0] for c in L.COLUMNS]
+                and kinds >= {"Phone", "Access point", "Switch or router", "Computer"}, kinds)
+    ok &= check("the SNMP choice was remembered", webapp.load_settings()["read_with"]["lldp"] == "snmp")
+    ok &= check("no SNMP community saved anywhere", not any(F.COMMUNITY.encode() in p.read_bytes() for p in
+                                                            Path(webapp.DATA_DIR).rglob("*") if p.is_file()))
     return ok
 
 

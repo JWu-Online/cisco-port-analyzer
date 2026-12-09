@@ -23,7 +23,10 @@ from mock_switch import MockCLI, TelnetSwitch  # noqa: E402
 import topology as T  # noqa: E402
 from topology_demo import demo_outputs, dell_demo_outputs  # noqa: E402
 import samples as S  # noqa: E402
+import snmp_fakes as F  # noqa: E402
 import app as webapp  # noqa: E402
+
+F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
 
 NOW = datetime(2026, 11, 16, 9, 0)
 SIX_MONTHS = timedelta(days=6 * T.DAYS_PER_MONTH)
@@ -658,7 +661,7 @@ def end_to_end():
         {"address": f"127.0.0.1:{dell.port}", "type": "5548P", "protocol": "telnet", "building": "B Building"},
         {"address": f"127.0.0.1:{aruba.port}", "type": "S3500", "protocol": "telnet"}]}, **base)
     client.post("/api/settings", json={"default_protocol": "telnet", "parallel": 4, "timeout": 10}, **base)
-    login = {"username": "netops", "password": "sw-pass", "secret": "en-secret"}
+    login = {"read": "cli", "username": "netops", "password": "sw-pass", "secret": "en-secret"}
 
     ok &= check("form page loads", client.get("/topology", **base).status_code == 200)
     ok &= check("main page links to it", b'href="/topology"' in client.get("/", **base).data)
@@ -718,6 +721,10 @@ def end_to_end():
         ok &= check("test, then the result (asked again while running), then errors and power", sent == [
             "test cable-diagnostics tdr interface Gi1/0/5", "show cable-diagnostics tdr interface Gi1/0/5",
             "show cable-diagnostics tdr interface Gi1/0/5", "show interfaces Gi1/0/5", "show power inline Gi1/0/5"], sent)
+        r = client.post("/api/topology/cable-test", json={"address": addr, "port": "Gi1/0/5", **login, "read": "snmp"},
+                        **base)
+        ok &= check("the cable test always logs in, whatever the page was read with", r.status_code == 200
+                    and r.json.get("verdict") == "problem", r.json)
         r = client.post("/api/topology/cable-test", json={"address": addr, "port": "Te1/1/1", **login}, **base)
         ok &= check("a port that can't be tested -> the switch's own words", r.status_code == 409
                     and "not supported" in r.json["problems"][0], r.json)
@@ -752,9 +759,10 @@ def end_to_end():
     r = client.post("/api/topology", json={"address": f"127.0.0.1:{aruba.port}", **login}, **base)
     ok &= check("an Aruba in the switch list is refused", r.status_code == 400 and "Aruba" in r.json["problems"][0],
                 r.json)
-    r = client.post("/api/topology", json={"address": addr, "username": "netops"}, **base)
+    r = client.post("/api/topology", json={"address": addr, "username": "netops", "read": "cli"}, **base)
     ok &= check("no password -> asked for it", r.status_code == 400 and "password" in r.json["problems"][0])
-    r = client.post("/api/topology", json={"address": addr, "username": "netops", "password": "wrong"}, **base)
+    r = client.post("/api/topology", json={"address": addr, "username": "netops", "password": "wrong", "read": "cli"},
+                    **base)
     ok &= check("wrong password -> friendly error", r.status_code == 502 and "login failed" in r.json["problems"][0],
                 r.json)
     ok &= check("pages outside the folder can't be opened",
@@ -769,9 +777,47 @@ def end_to_end():
                     for p in Path(webapp.DATA_DIR).rglob("*") if p.is_file())
     ok &= check("no password written to disk",
                 not any(pw in saved for pw in ("sw-pass", "en-secret", "FAKE-SECRET-HASH", "FAKE-COMMUNITY")))
+    ok &= check("the CLI choice was remembered for this tab",
+                webapp.load_settings().get("read_with", {}).get("topology") == "cli")
+    ok &= snmp_draw(client, base, addr, f"127.0.0.1:{aruba.port}", cli)
     stack.stop()
     dell.stop()
     aruba.stop()
+    return ok
+
+
+def snmp_draw(client, base, addr, aruba_addr, cli):
+    """Read with: SNMP (no login): the stack drawn from its SNMP tables; never a telnet/SSH session."""
+    ok = True
+    print("\nDrawing a stack over SNMP")
+    F.forget_login()
+    with F.SnmpSwitches(dead={"10.0.9.9"}) as fake:
+        for body in ({"address": addr, "months": 6, "read": "snmp"}, {"address": addr, "months": 6}):
+            r = client.post("/api/topology", json=body, **base)
+            ok &= check(f"no SNMP login saved -> refused with the Device tracker sentence ({body.get('read', 'read missing')})",
+                        r.status_code == 400
+                        and r.json.get("problems") == ["Set up the SNMP login on the Device tracker tab first."]
+                        and not fake.asked, r.json)
+        F.save_login()
+        before = len(cli.commands)
+        r = client.post("/api/topology", json={"address": addr, "months": 6, "read": "snmp"}, **base)
+        ok &= check("stack read over SNMP and drawn, no password typed", r.status_code == 200 and r.json.get("ok"), r.json)
+        page = client.get(r.json["url"], **base).data.decode("utf-8") if r.status_code == 200 else ""
+        ok &= check("the page: its SNMP name, where it is, and says port configs need a login",
+                    "C449_2960S" in page and "E Building, E3 IDF" in page and "Log in (CLI) to see port configs." in page)
+        ok &= check("the switch list's protocol is kept for the cable test", '"protocol": "telnet"' in page)
+        ok &= check("no telnet/SSH session was opened", fake.logins == [] and len(cli.commands) == before, fake.logins)
+        ok &= check("asked with the saved SNMP login", fake.asked and fake.asked[-1][0] == addr
+                    and fake.asked[-1][1].get("community") == F.COMMUNITY, fake.asked[-1:])
+        r = client.post("/api/topology", json={"address": "10.0.9.9", "months": 6, "read": "snmp"}, **base)
+        ok &= check("a stack that doesn't answer SNMP -> its problem, no login", r.status_code == 502
+                    and "over SNMP" in r.json["problems"][0] and fake.logins == [], r.json)
+        r = client.post("/api/topology", json={"address": aruba_addr, "read": "snmp"}, **base)
+        ok &= check("an Aruba is still refused", r.status_code == 400 and "Aruba" in r.json["problems"][0], r.json)
+    ok &= check("the SNMP choice was remembered", webapp.load_settings()["read_with"]["topology"] == "snmp")
+    ok &= check("the form has the Read with choice and the cable test says it logs in",
+                'name="readWith"' in client.get("/topology", **base).data.decode("utf-8")
+                and "Log in and run cable test" in client.get("/topology/demo", **base).data.decode("utf-8"))
     return ok
 
 

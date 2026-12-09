@@ -575,11 +575,16 @@ class Job:
                     "report_file": self.report_file.name if self.report_file else None}
 
 
-def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, scope_label, learn=None):
-    """Check every switch in `switches`, then save a report. Updates `job` as it goes."""
+def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, scope_label, learn=None, snmp=None):
+    """Check every switch in `switches`, then save a report. Updates `job` as it goes.
+
+    snmp: {"creds", "settings"} to read every switch over read-only SNMP instead (`logins` is then ignored and may
+    be {}); None logs in to each one with logins[its protocol]."""
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(switches)}
+        if snmp:
+            job.log("Reading over SNMP (no logins).")
         job.log(f"Checking {scope_label} for ports unused for {months:g}+ months...")
         infos = []
         with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
@@ -587,8 +592,8 @@ def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, sco
             for s in switches:
                 if job.stop_requested.is_set():
                     break
-                futures[pool.submit(_check_unless_stopped, job, s, logins[s["protocol"]], months,
-                                    int(settings.get("timeout", 20)), debug_dir)] = s
+                futures[pool.submit(_check_unless_stopped, job, s, None if snmp else logins[s["protocol"]], months,
+                                    int(settings.get("timeout", 20)), debug_dir, snmp)] = s
             for fut in as_completed(futures):
                 info = fut.result()
                 job.progress["done"] += 1
@@ -654,9 +659,12 @@ def share_learned(job, learn, found):
                 "themselves (only where the list was empty).")
 
 
-def _check_unless_stopped(job, switch, login, months, timeout, debug_dir):
+def _check_unless_stopped(job, switch, login, months, timeout, debug_dir, snmp=None):
     if job.stop_requested.is_set():
         return None
+    if snmp:
+        import snmpread
+        return snmpread.check_switch(switch, snmp["creds"], months, snmp["settings"], debug_dir)
     return check_switch(switch, login, months, timeout, debug_dir)
 
 
