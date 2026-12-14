@@ -36,6 +36,10 @@
             <span class="state" data-state>{% if r.settings.on %}<span class="mark ok"></span>On{% else %}<span class="mark none"></span>Off{% endif %}</span>
           </h3>
           <p class="info">{{ r.info }}</p>
+          {% if r.name == "config" %}
+          <p class="info">Needs the switch login: run <span class="mono">python -m server set-logins --cli</span> on the VM before turning this on.
+             Without it, each run is skipped and noted (no switch is contacted).</p>
+          {% endif %}
           <div class="controls">
             <label class="check"><input type="checkbox" data-key="on" {% if r.settings.on %}checked{% endif %}> On</label>
             {% if r.name == "inactive" %}

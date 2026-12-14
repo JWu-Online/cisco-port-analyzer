@@ -138,11 +138,18 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   - **Config diffs** (`changes.py`): per day, `config/<dir>/config.txt`, else the old `nightly/<dir>/config.txt`; the
     diff goes against the newest earlier day that has either. When today has no config there's no diff; the earlier
     side is the newest day that has one. If
-    `config_changed_s` says it changed after the previous snapshot and there's no text to diff, the report says
-    "The configuration changed (turn on config backup to see what)."
+    `config_changed_s` says it changed after the previous snapshot and there's no text to diff (and no config that
+    day), the report says "The configuration changed (turn on config backup to see what)."; with config backup on,
+    "The configuration changed (the config backup didn't run or failed today)." `nightly` writes the day's changes,
+    and a `config` run that saved at least one config writes them again (`failed` rebuilt from that day's nightly
+    run record), so the config diff gets in. A switch with no nightly snapshot that day still gets its config diff.
   - **`check-access`** tests SNMP on every switch; the CLI login only when `collections.config.on` (else the CLI column
-    says "not used (config backup is off)" and no CLI session opens). **`set-logins`** asks for the SNMP login; the
-    CLI login too when config is on or `--cli` is given.
+    says "not used (config backup is off)" and no CLI session opens) and a CLI login is saved. **`set-logins`** asks
+    for the SNMP login; the CLI login too when config is on or `--cli` is given.
+  - **No blank logins:** with `config` on and no CLI login saved (`logins.has_cli_login()`), `collect.run` records
+    "skipped: no switch login saved (run set-logins --cli on the VM)" before the lock, contacting no switch, and
+    check-access says the same. The web page only says so in words (IIS may not read the account's Credential
+    Manager), it doesn't block the toggle.
   - **Existing installs:** only `setup.ps1` creates tasks (it needs the account's password); `tasks sync` only
     /Changes. A missing `config` task gives `tasks.CONFIG_NOT_SET_UP` ("run SetupServer.bat again") and the page puts
     the old settings back.

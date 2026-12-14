@@ -21,6 +21,7 @@ _DAY = re.compile(r"\d{4}-\d{2}-\d{2}$")
 # Lines that change every night without anyone touching the switch.
 _NOISE = ("Current configuration", "Last configuration change", "NVRAM config last updated", "ntp clock-period")
 CONFIG_CHANGED = "The configuration changed (turn on config backup to see what)."
+CONFIG_NOT_BACKED_UP = "The configuration changed (the config backup didn't run or failed today)."
 
 
 def _read_json(folder, name, default):
@@ -104,9 +105,10 @@ def _config_diff(old, new):
     return {"added": added, "removed": removed}, True
 
 
-def _config_note(old_meta, new_meta):
-    """CONFIG_CHANGED when the switch says (config_changed_s, Cisco only) its config changed after the previous
-    snapshot was taken; else ""."""
+def _config_note(old_meta, new_meta, config_on=False):
+    """When the switch says (config_changed_s, Cisco only) its config changed after the previous snapshot was
+    taken: CONFIG_CHANGED, or CONFIG_NOT_BACKED_UP when config backup is on (it didn't run or failed that day).
+    Else ""."""
     secs = new_meta.get("config_changed_s")
     if isinstance(secs, bool) or not isinstance(secs, (int, float)):
         return ""
@@ -115,7 +117,9 @@ def _config_note(old_meta, new_meta):
         before = datetime.fromisoformat(old_meta["when"])
     except (KeyError, TypeError, ValueError):
         return ""
-    return CONFIG_CHANGED if now - timedelta(seconds=secs) > before else ""
+    if now - timedelta(seconds=secs) <= before:
+        return ""
+    return CONFIG_NOT_BACKED_UP if config_on else CONFIG_CHANGED
 
 
 def _port_changes(old, new):
@@ -165,9 +169,10 @@ def _neighbor_set(folder):
             for n in _read_json(folder, "neighbors.json", [])}
 
 
-def diff_switch(old, new, failed_since="", old_config=None):
+def diff_switch(old, new, failed_since="", old_config=None, config_on=False):
     """Compare two snapshot folders (either may be None). failed_since: the first night the switch was unreachable.
-    old_config: the older config file to compare with; by default the old snapshot's day's, else the newest before."""
+    old_config: the older config file to compare with; by default the old snapshot's day's, else the newest before.
+    config_on: config backup is turned on (only changes the wording of the "configuration changed" note)."""
     old_meta = _read_json(old, "meta.json", {}) if old else {}
     new_meta = _read_json(new, "meta.json", {}) if new else {}
     d = {"address": new_meta.get("address") or old_meta.get("address", ""),
@@ -181,9 +186,10 @@ def diff_switch(old, new, failed_since="", old_config=None):
     old_root, old_day, _ = _snapshot_place(old)
     if old_config is None:
         old_config = _config_in(old_root, old_day, dirname) or _config_before(old_root, dirname, old_day)
-    d["config"], compared = _config_diff(old_config, _config_in(root, new_day, dirname))
-    if not compared:
-        d["config_note"] = _config_note(old_meta, new_meta)
+    new_config = _config_in(root, new_day, dirname)
+    d["config"], compared = _config_diff(old_config, new_config)
+    if not compared and new_config is None:          # that day's config is there: never say to turn backup on
+        d["config_note"] = _config_note(old_meta, new_meta, config_on)
     d["ports"] = _port_changes(old, new)
     d["members"] = _member_changes(old_meta, new_meta)
     d["rebooted"] = _rebooted(old_meta, new_meta)
@@ -258,18 +264,31 @@ def _section(d):
     return out
 
 
-def write_changes(root, day, switches, failed):
-    """Write <day>/nightly/changes.json and changes.md. failed: {address: first failed night} for unreachable switches."""
+def write_changes(root, day, switches, failed, config_on=False):
+    """Write <day>/nightly/changes.json and changes.md. failed: {address: first failed night} for unreachable switches.
+    The nightly run writes them, and the config backup run writes them again (it runs later, so its config diff
+    gets in). A switch with no snapshot that day still gets its config diff when that day's config is there.
+    config_on: config backup is turned on (see _config_note)."""
     results = []
     for sw in switches:
         address = sw["address"]
-        folder = Path(root) / day / "nightly" / switch_dir_name(address)
+        dirname = switch_dir_name(address)
+        folder = Path(root) / day / "nightly" / dirname
         new = folder if (folder / "meta.json").is_file() else None
         old = previous_snapshot(root, address, day)
         if new is None and address not in failed:
-            continue                      # no snapshot and not reported failed: nothing to say
-        before = _config_before(root, switch_dir_name(address), day) if new else None
-        d = diff_switch(old, new, failed.get(address, ""), old_config=before)
+            today_config = _config_in(root, day, dirname)
+            if today_config is None:
+                continue                  # no snapshot, no config and not reported failed: nothing to say
+            d = diff_switch(old, None)    # config only (no nightly snapshot that day)
+            d["config"], _ = _config_diff(_config_before(root, dirname, day), today_config)
+            d["address"] = d["address"] or address
+            d["name"] = d["name"] or sw.get("name", "")
+            if _has_change(d):
+                results.append(d)
+            continue
+        before = _config_before(root, dirname, day) if new else None
+        d = diff_switch(old, new, failed.get(address, ""), old_config=before, config_on=config_on)
         d["address"] = d["address"] or address
         d["name"] = d["name"] or sw.get("name", "")
         if _has_change(d):

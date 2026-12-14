@@ -288,7 +288,9 @@ Both live in this same folder. A work PC just never runs `SetupServer.bat`.
 
 The times are spread out so two collections don't read the switches at once; keep them apart when you change them. `nightly` keeps its name in the folders and settings, but it now runs during the day.
 
-**Config backup is the one that logs in.** The other four never open a telnet or SSH session; if a switch doesn't answer SNMP, that switch is recorded as failed and nothing falls back to a login. Turn `config` on only if you want the configuration text saved and compared day to day. With it off, the daily changes still say *The configuration changed (turn on config backup to see what).* when a Cisco switch reports that its running config changed since the last snapshot, but not what changed.
+**Config backup is the one that logs in.** The other four never open a telnet or SSH session; if a switch doesn't answer SNMP, that switch is recorded as failed and nothing falls back to a login. Turn `config` on only if you want the configuration text saved and compared day to day. When the config backup finishes (12:30, after `nightly`), it writes the day's changes again, so they list the configuration lines added and removed since the newest earlier day that has a config. Before it runs, or for a switch whose backup failed that day, a Cisco switch that reports a changed running config gets *The configuration changed (the config backup didn't run or failed today).* With config backup off, the daily changes still say *The configuration changed (turn on config backup to see what).*, but not what changed.
+
+**Config backup needs the switch login saved first** (`set-logins --cli`, below). If config backup is on but no switch login is saved, each run is skipped and noted as *skipped: no switch login saved (run set-logins --cli on the VM)*, and no switch is contacted. The Collections page says this on the `config` row.
 
 **Changing the business hours.** If the rule changes, edit `data\server\settings.json` on the VM: `"hours": {"start": "09:00", "end": "17:00", "days": ["MON", "TUE", "WED", "THU", "FRI"]}`. A start time must be at or after `start` and before `end`. Then run `SetupServer.bat` again so the scheduled tasks use the new days.
 
@@ -312,7 +314,7 @@ All five start **off**. Turn them on once the access check passes. A run never o
 
    Enter keeps anything already saved. To change the SNMP version or the logins later, run `set-logins` again the same way (the setup prints the `runas` command). To turn config backup on later, run `set-logins --cli` once to save the switch login, then turn `config` on in the Collections page.
 
-**The access check** (`check-access`) reads each switch over SNMP and prints one line each: SNMP ok or failed, and why. The CLI column tries the switch login (ok or failed, and why) only when config backup is on; when it's off the line says `CLI not used (config backup is off)` and no telnet or SSH session is opened. Run it before you turn the collections on, and any time later. The setup prints the `runas` command to use for that, or to type the logins again.
+**The access check** (`check-access`) reads each switch over SNMP and prints one line each: SNMP ok or failed, and why. The CLI column tries the switch login (ok or failed, and why) only when config backup is on and a switch login is saved; when config backup is off the line says `CLI not used (config backup is off)`, and when no switch login is saved it says `CLI skipped: no switch login saved (run set-logins --cli on the VM)`. Either way no telnet or SSH session is opened. Run it before you turn the collections on, and any time later. The setup prints the `runas` command to use for that, or to type the logins again.
 
 Where the logins live: **only in the service account's Windows Credential Manager** on the VM. They are never in a file, a folder, a log or a web page, and the website never asks for or shows one. The website only says which logins are saved.
 
@@ -337,7 +339,7 @@ Under the log folder, one folder per day:
 2026-12-08\
   nightly\<switch address>\   topology.json, vlans.json, portdocs.json, neighbors.json, version.txt, meta.json
   config\<switch address>\    config.txt, secrets masked (only when config backup is on)
-  nightly\changes.md          what changed since the last snapshot, switch by switch, in plain words (config lines from the newest earlier day that has a config)
+  nightly\changes.md          what changed since the last snapshot, switch by switch, in plain words (config lines from the newest earlier day that has a config; written by nightly, then again by config backup)
   nightly\changes.json        the same, for a program
   macs\1030\<address>.json    one file per switch, in a folder named for the run's start time
   status\status.jsonl         one line per switch from that day's status run

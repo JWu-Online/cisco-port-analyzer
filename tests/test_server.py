@@ -645,6 +645,7 @@ def collections():
         s["collections"][name]["limit"] = lim
     s["cli_timeout"], s["snmp_timeout"] = 5, 3
     st.save_settings(s)
+    save("cli_username", "netops"); save("cli_password", "sw-pass")      # config needs a saved login to run
     collect.for_each_switch = spy
     try:
         for name in COLLECTIONS:
@@ -986,6 +987,129 @@ def collections():
         server.stop()
 
 
+def config_in_changes():
+    """I-2: with config backup on, the day's changes.md shows the config diff (config runs after nightly)."""
+    global ok
+    print("config diffs in the daily changes")
+    from server import collect
+    keyring.set_keyring(FakeKeyring())
+    save("cli_username", "netops")
+    save("cli_password", "sw-pass")
+    data_dir = Path(tempfile.mkdtemp(prefix="pa-server-cfgdiff-"))
+    root = Path(tempfile.mkdtemp(prefix="pa-server-cfgdiff-logs-"))
+    st = Store(data_dir)
+    s = st.settings()
+    s["log_root"] = str(root)
+    for name in ("nightly", "config"):
+        s["collections"][name]["on"] = True
+    st.save_settings(s)
+    st.save_switches([{"address": a, "type": "cisco_ios", "protocol": "telnet", "building": "", "location": "",
+                       "name": n} for a, n in (("10.0.4.1", "sw1"), ("10.0.4.2", "sw2"), ("10.0.4.3", "sw3"))])
+    cfg = lambda vlan: f"Current configuration : 100 bytes\ninterface Gi1/0/5\n switchport access vlan {vlan}\nend\n"
+    state = {"changed": None, "uptime": 1000, "dead": set(), "configs": {}}
+
+    def nightly(sw, creds, settings):
+        if sw["address"] in state["dead"]:
+            raise RuntimeError("No answer from the switch.")
+        return {"version": "", "vlans": {}, "neighbors": [], "hostname": sw["name"],
+                "uptime_seconds": state["uptime"], "members": {}, "config_changed_s": state["changed"],
+                "topology": None, "portdocs": [], "problem": ""}
+
+    def config(sw, login, settings):
+        text = state["configs"].get(sw["address"])
+        if text is None:
+            raise RuntimeError("refused")
+        return {"config": text, "hostname": sw["name"]}
+    readers = {"nightly": nightly, "config": config}
+    day1, day2, day3 = datetime(2026, 12, 7), datetime(2026, 12, 8), datetime(2026, 12, 9)
+    state["configs"] = {"10.0.4.1": cfg(20), "10.0.4.2": cfg(20), "10.0.4.3": cfg(20)}
+    collect.run("nightly", st, now=day1.replace(hour=11, minute=30), readers=readers)
+    collect.run("config", st, now=day1.replace(hour=12, minute=30), readers=readers)
+
+    state.update(changed=600, uptime=1000 + 86400, dead={"10.0.4.3"})
+    collect.run("nightly", st, now=day2.replace(hour=11, minute=30), readers=readers)
+    md = (root / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
+    ok &= check("before today's config run, config on: the note says the backup hasn't run, not 'turn it on'",
+                "turn on config backup" not in md
+                and "The configuration changed (the config backup didn't run or failed today)." in md, md)
+    state["configs"] = {"10.0.4.1": cfg(30), "10.0.4.3": cfg(20)}           # sw2's config backup fails today
+    rec = collect.run("config", st, now=day2.replace(hour=12, minute=30), readers=readers)
+    md = (root / "2026-12-08" / "nightly" / "changes.md").read_text("utf-8")
+    sections = {block.split(" (")[0]: block for block in md.split("## ")[1:]}
+    ok &= check("after nightly then config on the same day: changes.md lists the added and removed lines",
+                rec["ok"] == 2 and "- removed: switchport access vlan 20" in sections.get("sw1", "")
+                and "- added: switchport access vlan 30" in sections.get("sw1", ""), md)
+    ok &= check("no 'turn on config backup' note once that day's config.txt exists", "turn on config backup" not in md,
+                md)
+    ok &= check("a switch whose config backup failed today says so",
+                "The configuration changed (the config backup didn't run or failed today)." in sections.get("sw2", ""),
+                md)
+    ok &= check("the switch that failed nightly is still listed as unreachable (from nightly's run record)",
+                "unreachable since 2026-12-08" in sections.get("sw3", ""), md)
+    cj = json.loads((root / "2026-12-08" / "nightly" / "changes.json").read_text("utf-8"))
+    ok &= check("changes.json has the config lines too", any(d["address"] == "10.0.4.1" and d["config"]["added"]
+                                                            == [" switchport access vlan 30"] for d in cj), str(cj))
+
+    state["configs"] = {"10.0.4.1": cfg(40)}
+    try:
+        collect.run("config", st, now=day3.replace(hour=12, minute=30), readers=readers)
+        md3 = (root / "2026-12-09" / "nightly" / "changes.md").read_text("utf-8")
+        crashed = ""
+    except Exception as exc:                    # noqa: BLE001
+        md3, crashed = "", f"{type(exc).__name__}: {exc}"
+    ok &= check("a config run on a day with no nightly snapshot: no crash, and the config diff is still there",
+                not crashed and "- added: switchport access vlan 40" in md3
+                and "- removed: switchport access vlan 30" in md3, crashed or md3)
+
+
+NO_CLI_LOGIN = "skipped: no switch login saved (run set-logins --cli on the VM)"
+
+
+def config_needs_login():
+    """I-3: config backup with no saved CLI login records a skip and contacts no switch."""
+    global ok
+    print("config backup with no saved switch login")
+    import switches as swmod
+    from server import collect
+    keyring.set_keyring(FakeKeyring())
+    save("snmp_community", "COMMUNITY-SECRET")              # only the SNMP login, as SetupServer.bat leaves it
+    data_dir = Path(tempfile.mkdtemp(prefix="pa-server-nologin-"))
+    root = Path(tempfile.mkdtemp(prefix="pa-server-nologin-logs-"))
+    st = Store(data_dir)
+    s = st.settings()
+    s["log_root"] = str(root)
+    s["collections"]["config"]["on"] = True
+    st.save_settings(s)
+    st.save_switches([{"address": "10.0.4.1", "type": "cisco_ios", "protocol": "telnet", "building": "",
+                       "location": "", "name": "sw1"}])
+    opened = []
+
+    def never(*a, **k):
+        opened.append(a[0] if a else "?")
+        raise AssertionError("a CLI session was opened")
+    real = (swmod.connect, collect.sw.connect, collect.for_each_switch)
+    swmod.connect = collect.sw.connect = never
+    collect.for_each_switch = lambda *a, **k: never("for_each_switch")
+    try:
+        try:
+            rec = collect.run("config", st, now=datetime(2026, 12, 8, 12, 30))
+        except Exception as exc:             # noqa: BLE001
+            rec = {"note": f"{type(exc).__name__}: {exc}", "switches": None}
+    finally:
+        swmod.connect, collect.sw.connect, collect.for_each_switch = real
+    ok &= check("config on, no CLI login saved: the run is recorded as skipped and says why",
+                rec.get("note") == NO_CLI_LOGIN and rec.get("switches") == [], str(rec))
+    ok &= check("config on, no CLI login saved: no switch is contacted", opened == [], str(opened))
+    runs = (root / "2026-12-08" / "runs.jsonl")
+    ok &= check("the skip is in runs.jsonl", runs.exists() and NO_CLI_LOGIN in runs.read_text("utf-8"))
+    ok &= check("the skip doesn't use up the day", not store_mod.ran_today(root, "config", datetime(2026, 12, 8, 13)))
+    ok &= check("the skip took no run lock", not any((data_dir).rglob("*.lock")), str(list(data_dir.rglob("*"))))
+    save("cli_username", "netops")                          # a username alone isn't a login
+    rec = collect.run("config", st, now=datetime(2026, 12, 8, 12, 31), readers={"config": never})
+    ok &= check("a username without a password is still no login", rec.get("note") == NO_CLI_LOGIN and opened == [],
+                str(rec))
+
+
 def daily_prune():
     """M6: pruning runs once a day from whichever collection runs first, so it still happens with nightly off."""
     global ok
@@ -1293,6 +1417,19 @@ def commands():
                 text)
     ok &= check("check-access never prints a secret", "S3CRET-PW" not in text and "COMMUNITY-SECRET" not in text)
     forget_all()
+    save("snmp_community", "COMMUNITY-SECRET")              # config on, but no CLI login saved
+    sw.connect, sw.prompt_name, collect.snmpwalk.Session = never_connect, lambda conn: "PROMPT-NAME", FakeSession
+    try:
+        code, text = run_cli(["check-access"])
+    except AssertionError as exc:
+        code, text = 1, f"AssertionError: {exc}"
+    finally:
+        sw.connect, sw.prompt_name, collect.snmpwalk.Session = real
+    lines = text.strip().splitlines()
+    ok &= check("check-access with config on and no CLI login: says so, opens no CLI session, still tests SNMP",
+                code == 0 and len(lines) == 2 and all(NO_CLI_LOGIN in l for l in lines)
+                and lines[0].startswith("10.0.0.1  ") and "SNMP ok" in lines[0], text)
+    forget_all()
     if old_env is None:
         os.environ.pop("PA_DATA_DIR", None)
     else:
@@ -1410,6 +1547,9 @@ def pages():
                 c.get("/compare/10.0.5.1").status_code == 200 and b"2026-12-07" in c.get("/compare/10.0.5.1").data)
 
     col = c.get("/collections").get_data(as_text=True)
+    ok &= check("collections page: the config row says it needs the switch login, in words",
+                "Needs the switch login: run <span class=\"mono\">python -m server set-logins --cli</span> on the VM "
+                "before turning this on." in col, col[:200])
     ok &= check("collections page: each collection, on/off in words, task state, last run, seconds, disk, skips",
                 all(n in col for n in COLLECTIONS) and "not set up" in col and "12/8/2026 9:00:00 AM" in col
                 and "12.0 s" in col and "1 overlap skip" in col and "2.0 KB" in col and "Off" in col, col[:4000])
@@ -1682,6 +1822,8 @@ def main():
     logins()
     changes()
     collections()
+    config_in_changes()
+    config_needs_login()
     daily_prune()
     commands()
     pages()

@@ -368,6 +368,34 @@ def learn_names(store, results):
     return filled
 
 
+NO_CLI_LOGIN = "skipped: no switch login saved (run set-logins --cli on the VM)"
+
+
+def _failed_from(root, day, results):
+    """{address: the first night of its run of failures} for each switch that failed nightly (changes.write_changes)."""
+    return {r["address"]: changes.failed_since(root, r["address"], day) or day
+            for r in results if r.get("status") == "failed"}
+
+
+def _nightly_results(root, now):
+    """The switches of today's last real nightly run (from runs.jsonl), or [] when nightly hasn't run today."""
+    path = day_dir(root, now) / "runs.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("collection") == "nightly" and not rec.get("note") \
+                and isinstance(rec.get("switches"), list):
+            found = rec["switches"]
+    return [r for r in found if isinstance(r, dict) and r.get("address")]
+
+
 def run(collection, store, now=None, readers=None):
     """Run one collection over every switch and record it. Returns the run record (see store.record_run)."""
     now = now or datetime.now()
@@ -382,6 +410,8 @@ def run(collection, store, now=None, readers=None):
         return record_run(root, collection, now, now, [], note="skipped: " + why)
     if ran_today(root, collection, now):
         return record_run(root, collection, now, now, [], note="skipped: already ran today (once a day only)")
+    if collection == "config" and not logins.has_cli_login():
+        return record_run(root, collection, now, now, [], note=NO_CLI_LOGIN)    # never a blank login on every switch
     with run_lock(store.dir.parent, collection) as got:
         if not got:
             rec = record_run(root, collection, now, now, [], note="skipped: previous run still going")
@@ -409,11 +439,15 @@ def run(collection, store, now=None, readers=None):
         _save(collection, root, now, results)
         ended = now + timedelta(seconds=time.monotonic() - began)
         rec = record_run(root, collection, now, ended, results)
+        config_on = bool(settings["collections"]["config"]["on"])
         if collection == "nightly":
             day = now.strftime("%Y-%m-%d")
-            failed = {r["address"]: changes.failed_since(root, r["address"], day) or day
-                      for r in results if r["status"] == "failed"}
-            changes.write_changes(root, day, switches, failed)
+            changes.write_changes(root, day, switches, _failed_from(root, day, results), config_on=config_on)
+        elif collection == "config" and any(r["status"] == "ok" for r in results):
+            # config runs after nightly: write the day's changes again so they hold today's config diff
+            day = now.strftime("%Y-%m-%d")
+            changes.write_changes(root, day, switches, _failed_from(root, day, _nightly_results(root, now)),
+                                  config_on=config_on)
         learn_names(store, results)
         prune_once_a_day(store.dir, root, now)
         return rec

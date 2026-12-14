@@ -60,10 +60,11 @@ def cmd_collect(args, readers):
 CLI_NOT_USED = "not used (config backup is off)"
 
 
-def _access(switch, cli, creds, settings):
+def _access(switch, cli, creds, settings, not_used=CLI_NOT_USED):
     """One switch: can the SNMP read and (cli is not None) the CLI login get in? Never raises, never returns a
-    secret. cli None: config backup is off, so no CLI session is opened."""
-    out = {"name": switch.get("name", ""), "cli": "ok" if cli is not None else CLI_NOT_USED, "snmp": "ok"}
+    secret. cli None: config backup is off, or no switch login is saved, so no CLI session is opened; not_used
+    says which."""
+    out = {"name": switch.get("name", ""), "cli": "ok" if cli is not None else not_used, "snmp": "ok"}
     if cli is not None:
         try:
             with sw.connect(switch["address"], switch["type"], switch["protocol"], cli, collect.CONNECT_TIMEOUT) as conn:
@@ -88,15 +89,19 @@ def cmd_check_access(args, readers):
     settings = store.settings()
     rows = store.switches()
     config_on = bool(settings["collections"]["config"]["on"])
-    cli, creds = (logins.cli_login() if config_on else None), logins.snmp_creds(settings["snmp"])
-    limit = float(settings["snmp_timeout"]) + (float(settings["cli_timeout"]) if config_on else 0)
-    results = collect.for_each_switch(rows, lambda s: _access(s, cli, creds, settings), settings["parallel"], limit)
+    # Config on but no switch login saved: say so; never try a blank login on every switch.
+    not_used = CLI_NOT_USED if not config_on else collect.NO_CLI_LOGIN
+    use_cli = config_on and logins.has_cli_login()
+    cli, creds = (logins.cli_login() if use_cli else None), logins.snmp_creds(settings["snmp"])
+    limit = float(settings["snmp_timeout"]) + (float(settings["cli_timeout"]) if use_cli else 0)
+    results = collect.for_each_switch(rows, lambda s: _access(s, cli, creds, settings, not_used),
+                                      settings["parallel"], limit)
     for r in results:
         d = r["data"] or {}
         if r["status"] == "ok":
             print(f"{r['address']}  {d['name'] or r['name']}  CLI {d['cli']}  SNMP {d['snmp']}")
         else:
-            cli_part = f"CLI failed ({r['why']})" if config_on else f"CLI {CLI_NOT_USED}"
+            cli_part = f"CLI failed ({r['why']})" if use_cli else f"CLI {not_used}"
             print(f"{r['address']}  {r['name']}  {cli_part}  SNMP failed ({r['why']})")
     return 0
 

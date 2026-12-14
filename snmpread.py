@@ -436,10 +436,13 @@ def _last_use(port, facts, dell):
     return days, False, None, f"Went down {_days_text(days)} (SNMP)"
 
 
-def analyzer_ports(facts, seen_up=None, now=None):
+def analyzer_ports(facts, seen_up=None, now=None, threshold_days=None):
     """The facts' ports as analyzer.new_port records, before analyzer.classify.
 
-    seen_up: {port short name: datetime it was last seen up}. A later date than SNMP's answer wins."""
+    seen_up: {port short name: datetime it was last seen up}. A later date than SNMP's answer wins.
+    A seen_up date only ever makes a port *more* active: when SNMP couldn't date a down port, the date is used
+    only if it's newer than threshold_days (the port is then Active). An older one (or no threshold) leaves the
+    port undated (Unsure), since it may have been in use every day since; the how text still names the date."""
     now = now or datetime.now()
     seen_up = seen_up or {}
     dell = facts.get("type") == "dell_powerconnect"
@@ -459,7 +462,10 @@ def analyzer_ports(facts, seen_up=None, now=None):
             if seen.tzinfo is not None:
                 seen = seen.astimezone().replace(tzinfo=None)
             seen_days = max(0.0, (now - seen).total_seconds() / 86400)
-            if days is None or seen_days < days:
+            undated = days is None and not never
+            if undated and (threshold_days is None or seen_days >= threshold_days):
+                how = f"{how}; last seen up on {seen:%Y-%m-%d} (earlier runs)"
+            elif days is None or seen_days < days:
                 days, never, window = seen_days, False, None
                 how = f"Seen up on {seen:%Y-%m-%d} (earlier runs)"
         p.update(last_used_days=days, never=never, window_days=window, how=how)
@@ -497,7 +503,8 @@ def check_switch(switch, creds, months, snmp_settings, debug_dir=None, seen_up=N
     uptime = facts.get("uptime_s")
     info["uptime_days"] = round(uptime / 86400, 1) if isinstance(uptime, int) else None
     threshold = months * analyzer.DAYS_PER_MONTH
-    for p in sorted(analyzer_ports(facts, seen_up), key=lambda p: analyzer.port_key(p["port"])):
+    for p in sorted(analyzer_ports(facts, seen_up, threshold_days=threshold),
+                    key=lambda p: analyzer.port_key(p["port"])):
         info["ports"].append(analyzer.classify(p, threshold, months))
     if not info["ports"]:
         info["problem"] = ("Read the switch over SNMP, but no ports came back. "

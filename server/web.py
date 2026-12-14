@@ -459,7 +459,8 @@ def create_app(store, run_tasks=tasks._schtasks, user_fn=None):
             old, new = _snapshot(root(), frm, address), _snapshot(root(), to, address)
             if not (old and new):
                 abort(404)
-            result = changes.diff_switch(old, new)
+            result = changes.diff_switch(old, new,
+                                         config_on=bool(store.settings()["collections"]["config"]["on"]))
         else:
             to = days[0] if days else ""
             frm = days[1] if len(days) > 1 else to

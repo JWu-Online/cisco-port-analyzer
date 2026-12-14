@@ -37,6 +37,12 @@ def forget_all():
             pass
 
 
+def has_cli_login():
+    """Is a switch login (username and password) saved? Asks nothing and reads no value out."""
+    have = saved()
+    return bool(have["cli_username"] and have["cli_password"])
+
+
 def cli_login():
     """The switch login for CLI collections; a blank secret means 'same as the password'."""
     return switches.Login(username=_get("cli_username"), password=_get("cli_password"), secret=_get("cli_secret"))

@@ -245,7 +245,8 @@ NOW = datetime(2026, 12, 9, 12, 0)
 
 
 def _one(facts, name="Gi1/0/1", seen_up=None, months=3):
-    ports = snmpread.analyzer_ports(facts, seen_up=seen_up, now=NOW)
+    ports = snmpread.analyzer_ports(facts, seen_up=seen_up, now=NOW,
+                                    threshold_days=months * analyzer.DAYS_PER_MONTH)
     p = [x for x in ports if x["port"] == analyzer.short_port(name)][0]
     return analyzer.classify(p, months * analyzer.DAYS_PER_MONTH, months)
 
@@ -324,6 +325,51 @@ def test_analyzer_ports():
     aware = {"Gi1/0/1": datetime.now(timezone.utc) - timedelta(days=3)}
     p = snmpread.analyzer_ports(f, seen_up=aware)[0]
     check("a timezone-aware seen_up doesn't raise", p["how"].startswith("Seen up on") and p["last_used_days"] < 4, p)
+
+
+def test_undated_seen_up():
+    """A seen_up date may only make a port more active: an old one never turns an undated port Inactive."""
+    print("seen_up never makes an undated port Inactive")
+    old = {"Gi1/0/1": NOW - timedelta(days=300)}
+    f = _facts("dell_powerconnect", ports={"Gi1/0/1": {"in_octets": 9, "out_octets": 5}})
+    threshold = 6 * analyzer.DAYS_PER_MONTH
+    sw_ ={"address": "10.0.2.12", "type": "dell_powerconnect", "protocol": "telnet", "building": "B",
+           "location": "", "name": ""}
+    info = snmpread.check_switch(sw_, None, 6, {}, facts=f, seen_up=old)
+    check("check_switch: the same port is UNSURE", info["ports"][0]["result"] == "UNSURE", info["ports"])
+    f2 = _facts(uptime_days=400, ports={"Gi1/0/1": {"last_change": 0}})
+    info = snmpread.check_switch(dict(sw_, type="cisco_ios"), None, 6, {}, facts=f2, seen_up=old)
+    check("never=True with an old seen_up: dated by it, as before (INACTIVE)",
+          info["ports"][0]["result"] == "INACTIVE" and info["ports"][0]["how"].startswith("Seen up on"),
+          info["ports"])
+
+    import topology
+    folder = Path(tempfile.mkdtemp(prefix="pa-snmpread-undated-"))
+    hist = topology.empty_history("10.0.2.12")
+    hist["ports"]["Gi1/0/1"] = {"last_seen_up": (datetime.now() - timedelta(days=300)).isoformat(timespec="seconds")}
+    topology.save_history(folder, "10.0.2.12", hist)
+    dell_facts = _facts("dell_powerconnect", ports={"Gi1/0/1": {"in_octets": 9, "out_octets": 5},
+                                                    "Gi1/0/2": {"oper": "up"}})
+    dell_facts["address"] = "10.0.2.12"
+    real = snmpread.read
+    snmpread.read = lambda sw, c, st: dell_facts
+    try:
+        res = portdocs._document_snmp(sw_, {"creds": {}, "settings": {}}, 6, None, history_dir=folder)
+    finally:
+        snmpread.read = real
+    rows = {r["interface"]: r for r in res["rows"]}
+    check("Port documentation over SNMP: the Dell port with a 300-day-old history entry is Unsure",
+          rows.get("Gi1/0/1", {}).get("result") == "Unsure", rows.get("Gi1/0/1") or res["problem"])
+
+    p = snmpread.analyzer_ports(f, seen_up=old, now=NOW, threshold_days=threshold)[0]
+    p = analyzer.classify(p, threshold, 6)
+    check("analyzer_ports: Dell with traffic and a 300-day-old seen_up is UNSURE, not INACTIVE",
+          p["result"] == "UNSURE" and p["last_used_days"] is None and not p["never"], p)
+    check("the how text names the last time it was seen up", "2026-02-12" in p["how"], p["how"])
+    recent = {"Gi1/0/1": NOW - timedelta(days=3)}
+    p = snmpread.analyzer_ports(f, seen_up=recent, now=NOW, threshold_days=threshold)[0]
+    check("a recent seen_up still makes an undated port Active",
+          analyzer.classify(p, threshold, 6)["result"] == "ACTIVE", p)
 
 
 def test_check_switch():
@@ -569,6 +615,7 @@ def main():
     test_read()
     test_misc()
     test_analyzer_ports()
+    test_undated_seen_up()
     test_check_switch()
     test_documentation()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
