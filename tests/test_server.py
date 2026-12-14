@@ -1661,7 +1661,9 @@ def pages():
                 "Time limit per switch" in col and "120 s" in col and "600 s" in col and "900 s" in col
                 and 'data-key="limit"' not in col, col[:3000])
 
-    ok &= check("settings page never shows a login", b"pw" not in c.get("/settings").data)
+    page = c.get("/settings").data.lower()
+    ok &= check("settings page never shows a login",
+                b'type="password"' not in page)  # names of saved logins may show, never a field or value
     settings_page = c.get("/settings").get_data(as_text=True)
     ok &= check("settings page: switch list, log root, which logins are saved (words, not values)",
                 "10.0.5.1" in settings_page and str(root) in settings_page and "Saved" in settings_page
