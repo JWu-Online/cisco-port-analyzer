@@ -459,13 +459,17 @@ def _document_snmp(switch, snmp, months, debug_dir, history_dir=None, now=None):
     facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
     history = None
     seen_up = {}
+    history_trouble = False
     if history_dir and switch["type"] in topology.VENDORS and not facts.get("problem"):
-        history = topology.load_history(history_dir, switch["address"])
-        for name, hist in (history.get("ports") or {}).items():
-            try:
-                seen_up[name] = datetime.fromisoformat(hist["last_seen_up"])
-            except (KeyError, TypeError, ValueError):
-                pass
+        try:
+            history = topology.load_history(history_dir, switch["address"])
+            for name, hist in (history.get("ports") or {}).items():
+                try:
+                    seen_up[name] = datetime.fromisoformat(hist["last_seen_up"])
+                except (KeyError, TypeError, ValueError):
+                    pass
+        except Exception:               # an odd history file must not stop the documenting
+            history, seen_up, history_trouble = None, {}, True
     res = snmpread.document_switch(switch, snmp["creds"], months, snmp["settings"], now=now, facts=facts,
                                    seen_up=seen_up)
     if history is not None and res["rows"]:
@@ -475,6 +479,11 @@ def _document_snmp(switch, snmp, months, debug_dir, history_dir=None, now=None):
                 topology.save_history(history_dir, switch["address"], history)
         except (ValueError, OSError):
             pass                        # no front-panel ports to remember, or a full disk: the CSVs still come
+        except Exception:
+            history_trouble = True
+    if history_trouble and res["rows"]:
+        note = "The Stack topology history couldn't be used, so earlier runs weren't counted."
+        res["problem"] = f"{res['problem']} {note}" if res.get("problem") else note
     if not res["rows"] and not facts.get("problem") and debug_dir:
         res["debug_file"] = snmpread.save_debug(debug_dir, facts)
     return res

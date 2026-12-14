@@ -298,7 +298,7 @@ def test_analyzer_ports():
     seen = {"Gi1/0/1": NOW - timedelta(days=3)}
     p = _one(f, seen_up=seen)
     check("seen_up 3 days ago beats the SNMP answer", snmp_days > 100 and abs(p["last_used_days"] - 3) < 0.01
-          and not p["never"] and p["how"] == "Seen up on 2026-12-06 (server history)"
+          and not p["never"] and p["how"] == "Seen up on 2026-12-06 (earlier runs)"
           and p["result"] == "ACTIVE", (snmp_days, p))
     p = _one(f, seen_up={"Gi1/0/1": NOW - timedelta(days=290)})
     check("an older seen_up loses", p["how"].endswith("(SNMP)") and abs(p["last_used_days"] - snmp_days) < 0.01, p)

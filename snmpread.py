@@ -461,7 +461,7 @@ def analyzer_ports(facts, seen_up=None, now=None):
             seen_days = max(0.0, (now - seen).total_seconds() / 86400)
             if days is None or seen_days < days:
                 days, never, window = seen_days, False, None
-                how = f"Seen up on {seen:%Y-%m-%d} (server history)"
+                how = f"Seen up on {seen:%Y-%m-%d} (earlier runs)"
         p.update(last_used_days=days, never=never, window_days=window, how=how)
         ports.append(p)
     return ports

@@ -411,6 +411,37 @@ def snmp_history():
         except TypeError:
             pass
     ok &= check("an Aruba (not drawable) gets no history file", not (folder / "history" / "10.0.3.13.json").exists())
+    ok &= snmp_history_trouble(snmp, switch)
+    return ok
+
+
+def snmp_history_trouble(snmp, switch):
+    """An unexpected error with the history must not stop the switch from being documented."""
+    ok = True
+    print("\nOver SNMP: an unusable history")
+    folder = Path(tempfile.mkdtemp(prefix="pa-docs-badhistory-"))
+    path = T._history_path(folder, switch["address"])
+    path.parent.mkdir(parents=True)
+    path.write_text("[1, 2, 3]", encoding="utf-8")        # valid JSON, wrong shape: loading it blows up later
+    with F.SnmpSwitches():
+        res = P._document_snmp(switch, snmp, 6, None, history_dir=folder)
+    ok &= check("a history of the wrong shape: the switch is still documented, with one note",
+                bool(res["rows"]) and res["problem"].count("Stack topology history couldn't be used") == 1,
+                res["problem"])
+    good = Path(tempfile.mkdtemp(prefix="pa-docs-badsave-"))
+    real_save = T.save_history
+
+    def broken_save(*args, **kwargs):
+        raise RuntimeError("boom")
+    T.save_history = broken_save
+    try:
+        with F.SnmpSwitches():
+            res = P._document_snmp(switch, snmp, 6, None, history_dir=good)
+    finally:
+        T.save_history = real_save
+    ok &= check("a save that raises: the switch is still documented, with one note",
+                bool(res["rows"]) and res["problem"].count("Stack topology history couldn't be used") == 1,
+                res["problem"])
     return ok
 
 

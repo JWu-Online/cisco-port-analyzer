@@ -5,7 +5,8 @@ document the campus switches. Users start it with `RunAnalyzer.bat`. It serves o
 The user guide and the map of the files are in `README.md` (see "For maintainers"); read it before changing a feature.
 
 Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology, Port documentation (CSVs), LLDP neighbors,
-Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
+Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
+Device tracker (daily SNMP scans, what moved, names from DHCP).
 
 ## How we work
 
@@ -60,7 +61,7 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
   (tests only).
 - **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
-  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`.
+  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -74,7 +75,8 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
   - Cisco Nexus (`cisco_nxos`). It's both core and distribution: a collapsed core.
   - Dell PowerConnect (`dell_powerconnect`).
   - Aruba Mobility Access (`aruba_mas`).
-- **Logging in:** most switches over telnet, the core over SSH.
+- **Logging in** (the "Log in (CLI)" choice and the server's config backup): most switches over telnet, the core
+  over SSH. Everything else reads over SNMP.
 - **Addresses:** management IPs are `10.0.x.x`. The network map also draws unlisted switches in `10.0.0.0/16` by
   default.
 - **What devices announce:** Cisco phones and APs use CDP, other phones LLDP-MED. Windows 10/11 can announce itself
@@ -96,6 +98,13 @@ Network map, Device tracker (daily SNMP scans, what moved, names from DHCP).
   - `snmpwalk.py` uses pysnmp 7 (asyncio), one event loop per switch thread.
   - Where things are saved: the history in `data/tracker/history.json`, the scans in
     `data/tracker/scans/<YYYYMMDD-HHMMSS>/`.
+- **SNMP reading** (`snmpread.py`):
+  - One SNMP read per switch into a `facts` dict, then one converter per tab (Port Analyzer, Port documentation,
+    LLDP, Network map, Stack topology). The server's `nightly` and `inactive` use the same converters.
+  - `facts["missing"]` holds tagged `{table, text}` entries. Each tab reports only the tables it uses.
+  - Cisco-only MIBs are skipped on other vendors.
+  - The PC uses the Device tracker's saved SNMP login. There's no automatic fallback to a login: an SNMP failure
+    is that switch's problem, and a login happens only when the run says `"read": "cli"`.
 - **Design docs and plans:** `docs/superpowers/`.
 
 ## Planned next: a network monitor (idea only, nothing built)
@@ -109,7 +118,7 @@ piece (the collecting and keeping, with no rules, alerts or syslog yet).
 ## Server collector (built; the first piece of the network monitor)
 
 Runs on the department's Windows Server VM: scheduled collections (SNMP, plus an optional config backup over telnet/SSH) into dated folders, what changed each
-day, and web pages (IIS) to read it. The PC app is unchanged. The user guide is README's "Server (background
+day, and web pages (IIS) to read it. The PC tabs share its SNMP reader (`snmpread.py`). The user guide is README's "Server (background
 documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collector-design.md`.
 
 - **Where:** `server/` (`store.py` settings, switch list, folders, run lock, secret masking, pruning; `collect.py`;
@@ -127,7 +136,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
     only one that logs in: `<day>/config/<switch>/config.txt` through `mask_secrets`. `nightly` no longer writes
     `config.txt`; its meta.json has `config_changed_s` (Cisco).
   - **Config diffs** (`changes.py`): per day, `config/<dir>/config.txt`, else the old `nightly/<dir>/config.txt`; the
-    diff goes against the newest earlier day that has either. A missing config on either side is no diff. If
+    diff goes against the newest earlier day that has either. When today has no config there's no diff; the earlier
+    side is the newest day that has one. If
     `config_changed_s` says it changed after the previous snapshot and there's no text to diff, the report says
     "The configuration changed (turn on config backup to see what)."
   - **`check-access`** tests SNMP on every switch; the CLI login only when `collections.config.on` (else the CLI column
@@ -161,6 +171,10 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   Cisco Catalyst's per-VLAN MAC tables needs `context vlan- match prefix` on the switch's SNMP group.
 - **DHCP names:** the PowerShell script has only been checked by reading it. Its first real run is the Test button on
   the work PC.
+- **SNMP reading** behind every PC tab and the server's `nightly` / `inactive` collections is tested only with
+  made-up SNMP tables. These vendor MIBs need a check on real gear: ENTITY-MIB hardware, CISCO-STACKWISE,
+  VTP / vmVlan / vmVoiceVlan, Q-BRIDGE egress / untagged, POWER-ETHERNET, EtherLike duplex, CONFIG-MAN,
+  snmpEngineTime.
 - **The server collector** is tested only with pretend switches and a fake Task Scheduler. These run only on the VM:
   IIS hosting (HttpPlatformHandler, the app pool, the `web.config` authorization that lets only the group in),
   the Windows sign-in (`iis_user` reading the IIS token), the share, the scheduled tasks (`Register-ScheduledTask`

@@ -246,7 +246,7 @@ Click **Network map** at the top of the page to see **which of your switches con
 
 **Update your switch list from the map.** After a map is drawn, the Network map page shows **Update your switch list** with what the map found:
 - **Switches that aren't on your list** (the dashed ones, in your address range): name, address, model, a type worked out from the model, and the building of the closet it hangs off. Tick the ones to add (change the type or building if you need to) and click **Add**. They get the same connection (SSH or telnet) as your other switches of that type, and their Location fills in from the switch the first time it's read.
-- **Switches on your list whose neighbors see them at another address**: the map couldn't log in at the address on your list, but the switch next to it reports it somewhere else (it was probably moved or re-addressed). Tick one to change its address on your list.
+- **Switches on your list whose neighbors see them at another address**: the map couldn't read the address on your list, but the switch next to it reports it somewhere else (it was probably moved or re-addressed). Tick one to change its address on your list.
 - **Switches on your list that nothing answers and no switch sees**: listed so you can check them and delete the ones that are gone.
 
 Nothing on your list is ever replaced by this, and nothing is added twice: an address that's already on the list, or a name that's already on it at another address, is skipped and it says why. The map only logs into switches on your list, so draw it again after adding some: it reads them and may find more switches behind them.
@@ -270,7 +270,7 @@ Each type of switch keeps track differently:
 
 ## Server (background documentation)
 
-This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app is unchanged**: you still use `RunAnalyzer.bat` for reports and troubleshooting, with a login you type. The server is read-only too: it reads the switches over SNMP (GETBULK). Only the optional **config backup** logs in to a switch (telnet/SSH), and it runs `show` commands only.
+This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app stays as it is**: you still use `RunAnalyzer.bat` for reports and troubleshooting. It reads over SNMP with the Device tracker's saved login, or logs in with a login you type when you pick Log in (CLI). The server is read-only too: it reads the switches over SNMP (GETBULK). Only the optional **config backup** logs in to a switch (telnet/SSH), and it runs `show` commands only.
 
 Both live in this same folder. A work PC just never runs `SetupServer.bat`.
 
@@ -326,7 +326,7 @@ Where the logins live: **only in the service account's Windows Credential Manage
 ### Running it
 
 - **The server has no start button.** Windows runs it: Task Scheduler collects, and IIS serves the website, even after a reboot or sign-out. To pause, turn collections off on the website.
-- **The PC app** still starts with `RunAnalyzer.bat`, on a work PC or on the VM itself. On the VM both run side by side from the same folder: the PC app on `127.0.0.1:5000` with typed logins and its own `data` files, the server with its saved logins and `data\server`. Neither touches the other's settings or saved runs.
+- **The PC app** still starts with `RunAnalyzer.bat`, on a work PC or on the VM itself. On the VM both run side by side from the same folder: the PC app on `127.0.0.1:5000` with its own `data` files and its own logins, the server with its saved logins and `data\server`. Neither touches the other's settings or saved runs.
 - To run one collection by hand, start its task: `schtasks /Run /TN "Port Analyzer server - status"` (or `macs`, `nightly`, `inactive`, `config`). That runs it as the service account, with its saved logins. It only reads the switches on a weekday during business hours, and only if that collection hasn't already run today; otherwise it writes why in the run log. Don't run `ServerTask.bat status` as yourself: it would read *your* Credential Manager, which has no switch logins, so every switch would fail at the login.
 
 ### The folders

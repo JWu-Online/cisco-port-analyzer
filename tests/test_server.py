@@ -903,7 +903,7 @@ def collections():
         ok &= check("inactive: without history Gi2/0/1 is Inactive (never used in 400 days)",
                     {p["port"]: p for p in plain["ports"]}["Gi2/0/1"]["result"] == "INACTIVE")
         ok &= check("inactive: a port seen up in yesterday's status.jsonl is Active",
-                    by_port["Gi2/0/1"]["result"] == "ACTIVE" and "server history" in by_port["Gi2/0/1"]["how"]
+                    by_port["Gi2/0/1"]["result"] == "ACTIVE" and "earlier runs" in by_port["Gi2/0/1"]["how"]
                     and info["protocol"] == "snmp", str(by_port.get("Gi2/0/1")))
     finally:
         snmpread.read, swmod.connect, collect.sw.connect = real_read, real_connect, real_collect_connect
