@@ -56,7 +56,7 @@ _WORDS = {"up": "connected", "down": "notconnect", "notconnec": "notconnect", "x
           "err-disable": "err-disabled", "errdisabled": "err-disabled", "admin down": "disabled"}
 
 _AP = re.compile(r"(?i)\bAIR-(?!CT)|access point|\bAP[-\s]?\d{3}|\bC9\d{2,3}AX|\bAP Software\b|\bIAP\b|Aruba\s*AP"
-                 r"|\bMR\d{2}\b")
+                 r"|\bMR\d{2}\b|\(MODEL:\s*(?:AP-?)?\d{3}[A-Za-z]*\)")    # Aruba APs: 'ArubaOS (MODEL: 515)'
 _CAP_WORDS = (("WLAN ACCESS POINT", "W"), ("ACCESS POINT", "W"), ("TELEPHONE", "T"), ("BRIDGE", "B"),
               ("ROUTER", "R"), ("STATION ONLY", "S"), ("STATION", "S"), ("REPEATER", "P"), ("DOCSIS", "C"),
               ("OTHER", "O"))

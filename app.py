@@ -23,6 +23,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 
 import analyzer
 import lldp
+import aps
 import network
 import portdocs
 import report
@@ -42,11 +43,13 @@ TOPOLOGY_DIR = DATA_DIR / "topology"
 DOCS_DIR = DATA_DIR / "docs"
 NETWORK_DIR = DATA_DIR / "network"
 LLDP_DIR = DATA_DIR / "lldp"
+APS_DIR = DATA_DIR / "aps"
 TRACKER = tracker.Store(DATA_DIR)
 
 READ_TABS = ("analyzer", "docs", "lldp", "network", "topology")    # the tabs with "Read with: SNMP / Log in (CLI)"
 DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20,
-                    "read_with": {tab: "snmp" for tab in READ_TABS}}
+                    "read_with": {tab: "snmp" for tab in READ_TABS},
+                    "ap_prefixes": None}          # None: the Access points tab uses aps.DEFAULT_PREFIXES
 NO_SNMP_LOGIN = "Set up the SNMP login on the Device tracker tab first."
 SWITCH_FIELDS = ["address", "type", "protocol", "building", "location", "name"]
 
@@ -61,6 +64,8 @@ net_job = analyzer.Job()           # and so does the Network map
 net_lock = threading.Lock()
 lldp_job = analyzer.Job()          # and LLDP neighbors
 lldp_lock = threading.Lock()
+aps_job = analyzer.Job()           # and Access points
+aps_lock = threading.Lock()
 tracker_job = analyzer.Job()       # and the Device tracker's scan started from the page
 tracker_lock = threading.Lock()
 
@@ -259,6 +264,7 @@ SAVED = {   # kind: where it's saved and what its names look like. Nothing else 
     "topology": {"dir": TOPOLOGY_DIR / "pages", "name": r"[\w.-]+-\d{8}-\d{6}\.html"},
     "docs": {"dir": DOCS_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "lldp": {"dir": LLDP_DIR, "name": r"\d{8}-\d{6}", "folder": True},
+    "aps": {"dir": APS_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "network": {"dir": NETWORK_DIR / "pages", "name": r"network-\d{8}-\d{6}\.html"},
     "tracker": {"dir": TRACKER.scans, "name": r"\d{8}-\d{6}", "folder": True},
 }
@@ -770,6 +776,111 @@ def lldp_download(run, kind):
     else:
         body, mimetype, name = lldp.zip_bytes(folder), "application/zip", f"lldp-{run}-per-switch.zip"
     return Response(body, mimetype=mimetype, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# ---------------------------------------------------------------------------
+# Access points: which switch and port each one is on (over SNMP only), to plan replacing them
+# ---------------------------------------------------------------------------
+@app.get("/aps")
+def aps_page():
+    return render_template("aps.html")
+
+
+def _ap_prefix_state(settings=None):
+    settings = settings or load_settings()
+    return {"prefixes": [aps.shown_prefix(p) for p in aps.prefixes_from(settings)],
+            "custom": isinstance(settings.get("ap_prefixes"), list),
+            "default": [aps.shown_prefix(p) for p in aps.DEFAULT_PREFIXES]}
+
+
+@app.get("/api/aps/prefixes")
+def aps_prefixes():
+    return jsonify({"ok": True, **_ap_prefix_state()})
+
+
+@app.post("/api/aps/prefixes")
+def aps_prefixes_save():
+    """{"text": the prefixes, one per line} saves them; {"reset": true} goes back to the default list."""
+    payload = request.json or {}
+    settings = load_settings()
+    if payload.get("reset") is True:
+        settings["ap_prefixes"] = None
+    else:
+        good, bad = aps.parse_prefixes(payload.get("text", ""))
+        if bad:
+            return jsonify({"ok": False, "problems": ["Not a MAC prefix (6 hex digits, like 00:0B:86): "
+                                                      + ", ".join(bad[:10])]}), 400
+        if not good:
+            return jsonify({"ok": False, "problems": ["Enter at least one prefix, or go back to the default list."]}), 400
+        settings["ap_prefixes"] = good
+    save_settings(settings)
+    return jsonify({"ok": True, **_ap_prefix_state(settings)})
+
+
+@app.post("/api/aps/run")
+def aps_run():
+    global aps_job
+    payload = request.json or {}
+    with aps_lock:
+        if aps_job.state == "running":
+            return jsonify({"ok": False, "problems": ["Access points are already being looked for."]}), 409
+        listed = load_switches()
+        chosen, label = pick_switches(str(payload.get("scope", "")), listed)
+        problems = []
+        if not chosen:
+            problems.append("Add your switches on the Port Analyzer page first." if not listed
+                            else "No switches match that choice.")
+        snmp, more = _snmp_for_run({"read": "snmp"})        # this tab only reads over SNMP
+        problems = list(dict.fromkeys(problems + more))
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        settings = load_settings()
+        busy = int(TRACKER.settings().get("busy_limit", tracker.DEFAULT_SETTINGS["busy_limit"]))
+        aps_job = analyzer.Job()
+        threading.Thread(target=aps.run_job,
+                         args=(aps_job, chosen, listed, snmp, settings, APS_DIR, DEBUG_DIR, label,
+                               aps.prefixes_from(settings), busy),
+                         kwargs={"learn": learn_from_switches}, daemon=True).start()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/aps/stop")
+def aps_stop():
+    aps_job.stop_requested.set()
+    aps_job.log("Stopping after the switches already in progress finish...", "warn")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/aps/job")
+def aps_job_status():
+    return jsonify(aps_job.snapshot(int(request.args.get("since", 0))))
+
+
+@app.get("/api/aps/runs")
+def aps_runs():
+    return jsonify({"runs": aps.list_runs(APS_DIR), "total": len(saved_items("aps"))})
+
+
+@app.get("/aps/view/<run>")
+def aps_view(run):
+    folder = aps.run_folder(APS_DIR, run)
+    if not folder:
+        abort(404)
+    return render_template("aps_view.html", data=aps.load_data(folder), run=run, columns=aps.COLUMNS)
+
+
+@app.get("/aps/demo")
+def aps_demo():
+    return render_template("aps_view.html", data=aps.run_demo(), run="", columns=aps.COLUMNS)
+
+
+@app.get("/aps/download/<run>")
+def aps_download(run):
+    folder = aps.run_folder(APS_DIR, run)
+    if not folder:
+        abort(404)
+    return Response((folder / "access-points.csv").read_bytes(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="access-points-{run}.csv"'})
 
 
 # ---------------------------------------------------------------------------

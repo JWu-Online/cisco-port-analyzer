@@ -1290,7 +1290,16 @@ def commands():
         if sw_["address"] == "10.0.0.2":
             raise RuntimeError("no answer")
         return {"ports": {}}
-    code, text = run_cli(["collect", "status"], readers={"status": half})
+    class BusinessHours(datetime):          # the command line uses the clock: pin it to a weekday morning, so
+        @classmethod                         # this check doesn't depend on when the test is run
+        def now(cls, tz=None):
+            return cls(2026, 12, 2, 10, 0)
+    real_datetime = collect.datetime
+    collect.datetime = BusinessHours
+    try:
+        code, text = run_cli(["collect", "status"], readers={"status": half})
+    finally:
+        collect.datetime = real_datetime
     ok &= check("collect exits 0 with a failed switch", code == 0 and "1 ok, 1 failed" in text, text)
     last = json.loads(next(root.glob("*/runs.jsonl")).read_text("utf-8").splitlines()[-1])
     ok &= check("the failure is in the run log", last["failed"] == 1 and last["switches"][1]["why"] == "no answer")

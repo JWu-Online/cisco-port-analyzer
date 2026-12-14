@@ -182,6 +182,27 @@ Columns: Switch, Address, Building, Location, Port, Port description, Status (th
 
 Good to know: Windows 10 and 11 have a built-in LLDP driver (the "Microsoft LLDP Protocol Driver" on each network adapter) that announces the PC, but it sends only an id (its computer name or its MAC address) and its MAC, no IP or description. A device that sends only that is listed as a **Computer**, named by the id it sent. A PC with that driver turned off, a Mac or a Linux PC without an LLDP agent, and most printers send nothing, so their ports are plain grey; the MAC addresses on them are in Port documentation. A Cisco phone or access point usually answers both CDP and LLDP; it's listed once, as "CDP + LLDP". If a switch gives nothing at all, LLDP may be off on it (`lldp run` on a Catalyst). Dell and Aruba switches only give a short LLDP table, so their devices have no IP or model.
 
+## Access points
+
+Click **Access points** at the top of the page to find **where every access point is plugged in** (the switch and the port), with what you need to plan replacing them. It reads over **SNMP only**, with the Device tracker's saved SNMP login, so it never logs in to a switch and there's no **Read with** choice. Pick the switches (all of them, one building or one switch) and click **Find access points**. **See a made-up building** shows the page without reading anything.
+
+An access point is found two ways, and every row says which:
+- **Announced itself**: the switch heard it over LLDP (or CDP) and it said it's an access point. Its name, model (an Aruba AP that says `MODEL: 515` is shown as **AP-515**) and IP come with it.
+- **MAC maker**: the switch's MAC address table has an address that starts with an access point maker's prefix (the first half of a MAC address says who made the device) on a port that doesn't lead to another switch. That finds the access points a switch didn't hear, for example on a Catalyst where LLDP is off (`lldp run` turns it on). These have only their MAC address (and their IP when a switch knows it), so confirm them on site.
+
+A MAC address shows up on every switch between the access point and the core, so the app picks the right port: a port that leads to another switch (it said so, or it's on your switch list) is skipped, a port with more MAC addresses than the Device tracker's busy limit (40 to start with) is taken as an uplink, and of the ports left, the one with the fewest MAC addresses wins.
+
+**The MAC prefixes** are on the tab: Aruba's to start with. The list may not be complete, so check it against a few real access points (the MAC address on the label, or the controller's AP list) and add any prefix that's missing, one per line (like `00:0B:86`). **Back to the default list** undoes your changes. The prefix of an access point that announced itself is added for that run on its own, so if one access point of a kind announces itself, the silent ones of the same kind are found too. Aruba switches and controllers share some of these prefixes; that's why uplinks and ports to other switches are never counted.
+
+Each run is saved in `data\aps\` and listed on the page. **Open** shows it:
+- **Totals**: access points found, how many announced themselves, how many were found by MAC maker, and how many to **check before replacing** (marked with a red **!** and the words of what to check).
+- **By building** and **By model**.
+- **The table**: switch, port, port description, AP name, model, found by, speed, PoE, PoE class, what to check, status, VLAN, MAC and IP. Click a column name to sort by it. **Building**, **Found by**, **Find** and **Only ones to check** narrow it down. **Print / Save PDF** prints what's showing.
+
+**Check before replacing** flags a port slower than 1 Gb (new access points want 1 Gb or faster) and a port the switch doesn't power (the access point may use a power injector). **PoE class** is the power the current access point asked for (class 4 is PoE+, up to 30 W); it doesn't say how much the port could give.
+
+**Access points CSV**: a row per access point. Columns: Building, Switch, Switch address, Location, Port, Port description, Port status, VLAN, Port speed, PoE, PoE class, AP name, Model, AP MAC, AP IP, Found by, MACs on the port, Check before replacing.
+
 ## Device tracker
 
 Click **Device tracker** at the top of the page to keep track of **where every device is plugged in, day by day**. It reads every switch on your list over **SNMP** (read-only: it can't change anything) and writes down two things:
@@ -430,6 +451,7 @@ report.py           the Excel report
 portdocs.py         Port documentation: every port of every switch, with MAC addresses, as CSVs
 lldp.py             LLDP neighbors: what's plugged into each port (LLDP + CDP), the page data and the CSVs
 lldp_demo.py        the made-up building (switch outputs) for the sample page and the tests
+aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
 snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
@@ -457,6 +479,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_tracker.py
 .venv\Scripts\python tests\test_server.py
 .venv\Scripts\python tests\test_snmpread.py
+.venv\Scripts\python tests\test_aps.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.

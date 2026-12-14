@@ -59,6 +59,7 @@ QBRIDGE_VLAN_NAME = "1.3.6.1.2.1.17.7.1.4.3.1.1"
 QBRIDGE_EGRESS = "1.3.6.1.2.1.17.7.1.4.2.1.4"        # (time, vlan) -> bitmap of bridge ports
 QBRIDGE_UNTAGGED = "1.3.6.1.2.1.17.7.1.4.2.1.5"
 PETH_STATUS = "1.3.6.1.2.1.105.1.1.1.6"             # (group, port) -> 1 disabled .. 6 otherFault
+PETH_CLASS = "1.3.6.1.2.1.105.1.1.1.10"             # (group, port) -> 1 class0 .. 5 class4 (what the device asked for)
 PETH_MAIN_POWER = "1.3.6.1.2.1.105.1.3.1.1.2"       # group -> watts
 PETH_MAIN_USED = "1.3.6.1.2.1.105.1.3.1.1.4"
 CCM_RUNNING_CHANGED = "1.3.6.1.4.1.9.9.43.1.1.1"     # ticks (sysUpTime when the running config last changed)
@@ -87,7 +88,7 @@ _LABELS = {SNMP_ENGINE_TIME: "Engine time", LLDP_LOC_CHASSIS_ID: "Chassis ID", L
            tracker.CISCO_PORT_VLAN: "Port VLANs (Cisco)", VLAN_TRUNK_STATUS: "Trunk status (Cisco)",
            VM_VOICE_VLAN: "Voice VLANs (Cisco)", tracker.QBRIDGE_PVID: "Port VLANs (Q-BRIDGE)",
            QBRIDGE_EGRESS: "Tagged VLANs (Q-BRIDGE)", QBRIDGE_UNTAGGED: "Tagged VLANs (Q-BRIDGE)",
-           tracker.BRIDGE_PORTS: "Bridge ports", PETH_STATUS: "PoE (power MIB)", PETH_MAIN_POWER: "PoE budget",
+           tracker.BRIDGE_PORTS: "Bridge ports", PETH_STATUS: "PoE (power MIB)", PETH_CLASS: "PoE class (power MIB)", PETH_MAIN_POWER: "PoE budget",
            PETH_MAIN_USED: "PoE budget", CCM_RUNNING_CHANGED: "Config change time (CONFIG-MAN MIB)",
            IF_ADMIN: "Port state", IF_OPER: "Port state", IF_SPEED: "Port speed", IF_LAST_CHANGE: "Last change",
            IF_HC_IN: "Port counters", IF_HC_OUT: "Port counters", IF_IN_ERR: "Port errors", IF_OUT_ERR: "Port errors",
@@ -98,7 +99,7 @@ _TABLES = {SNMP_ENGINE_TIME: "uptime", LLDP_LOC_CHASSIS_ID: "chassis", LLDP_LOC_
            DOT3_DUPLEX: "duplex", ENT_PHYSICAL: "hardware", CSW_SWITCH: "stack", CSW_STACK_PORT: "stack",
            VTP_VLAN_NAME: "vlans", QBRIDGE_VLAN_NAME: "vlans", tracker.CISCO_PORT_VLAN: "vlans",
            VLAN_TRUNK_STATUS: "vlans", VM_VOICE_VLAN: "vlans", tracker.QBRIDGE_PVID: "vlans", QBRIDGE_EGRESS: "vlans",
-           QBRIDGE_UNTAGGED: "vlans", tracker.BRIDGE_PORTS: "vlans", PETH_STATUS: "poe", PETH_MAIN_POWER: "poe",
+           QBRIDGE_UNTAGGED: "vlans", tracker.BRIDGE_PORTS: "vlans", PETH_STATUS: "poe", PETH_CLASS: "poe", PETH_MAIN_POWER: "poe",
            PETH_MAIN_USED: "poe", CCM_RUNNING_CHANGED: "config", IF_ADMIN: "ports", IF_OPER: "ports",
            IF_SPEED: "speed", IF_LAST_CHANGE: "last_change", IF_HC_IN: "counters", IF_HC_OUT: "counters",
            IF_IN_ERR: "errors", IF_OUT_ERR: "errors", tracker.IF_ALIAS: "descriptions"}
@@ -106,6 +107,7 @@ TABLES_USED = {     # "ports" (no interface table at all) matters everywhere a p
     "analyzer": ("ports", "uptime", "last_change", "counters"),
     "docs": ("ports", "vlans", "poe", "duplex"),
     "lldp": ("ports", "vlans"),
+    "aps": ("ports", "speed", "poe"),
     "map": (),
     "topology": ("ports", "hardware", "vlans", "poe", "stack"),
 }
@@ -225,7 +227,7 @@ def read_facts(walk, switch):
     for i, n in front.items():
         ports[n] = {"ifindex": i, "description": "", "admin": "", "oper": "", "speed": None, "duplex": "",
                     "last_change": None, "in_octets": None, "out_octets": None, "in_err": None, "out_err": None,
-                    "vlan": "", "voice_vlan": "", "tagged": [], "poe": ""}
+                    "vlan": "", "voice_vlan": "", "tagged": [], "poe": "", "poe_class": ""}
     by_if = {i: ports[n] for i, n in front.items()}
 
     def fill(oid, key, convert=None):
@@ -315,10 +317,14 @@ def _read_vlans(walk, facts, by_if, missing):
 
 
 def _read_poe(walk, facts, ports):
-    status = {}
+    status, classes = {}, {}
     for idx, v in walk(PETH_STATUS):
         if len(idx) == 2 and isinstance(v, int):
             status[(idx[0], idx[1])] = _POE.get(v, str(v))
+    if status:
+        for idx, v in walk(PETH_CLASS):
+            if len(idx) == 2 and isinstance(v, int) and 1 <= v <= 5:
+                classes[(idx[0], idx[1])] = f"class{v - 1}"
     owners = {}
     for name in ports:
         owners.setdefault(_poe_key(name), []).append(name)
@@ -330,6 +336,7 @@ def _read_poe(walk, facts, ports):
             if len(names) != 1:
                 continue
         ports[names[0]]["poe"] = status[key]
+        ports[names[0]]["poe_class"] = classes.get(key, "")
     total, used = _by_index(walk(PETH_MAIN_POWER)), _by_index(walk(PETH_MAIN_USED))
     for group, watts in total.items():
         if isinstance(watts, int):

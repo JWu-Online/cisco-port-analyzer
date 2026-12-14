@@ -129,7 +129,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 .read-with .check input { margin-top: 3px; }
 .read-with .check strong { font-weight: 600; }
 .read-with .check small { display: block; color: var(--ink-2); font-size: 0.86rem; }
-.read-with .notice a { color: var(--action); font-weight: 600; }
+.read-with .notice a, .notice.snmp-missing a { color: var(--action); font-weight: 600; }
 .login-box { display: grid; gap: 12px; }
 
 .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 12px 0; }

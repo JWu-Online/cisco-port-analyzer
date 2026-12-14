@@ -6,7 +6,8 @@ The user guide and the map of the files are in `README.md` (see "For maintainers
 
 Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology, Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
-Device tracker (daily SNMP scans, what moved, names from DHCP).
+Access points (which switch and port each AP is on, SNMP only), Device tracker (daily SNMP scans, what moved, names
+from DHCP).
 
 ## How we work
 
@@ -61,7 +62,7 @@ Device tracker (daily SNMP scans, what moved, names from DHCP).
   (tests only).
 - **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
-  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`.
+  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -182,6 +183,9 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   made-up SNMP tables. These vendor MIBs need a check on real gear: ENTITY-MIB hardware, CISCO-STACKWISE,
   VTP / vmVlan / vmVoiceVlan, Q-BRIDGE egress / untagged, POWER-ETHERNET, EtherLike duplex, CONFIG-MAN,
   snmpEngineTime.
+- **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)
+  is from memory, not checked against the IEEE registry: check it against real AP MAC addresses. Also unproven:
+  what Aruba APs send over LLDP (`ArubaOS (MODEL: 515)` is assumed), and POWER-ETHERNET's power class.
 - **The server collector** is tested only with pretend switches and a fake Task Scheduler. These run only on the VM:
   IIS hosting (HttpPlatformHandler, the app pool, the `web.config` authorization that lets only the group in),
   the Windows sign-in (`iis_user` reading the IIS token), the share, the scheduled tasks (`Register-ScheduledTask`
