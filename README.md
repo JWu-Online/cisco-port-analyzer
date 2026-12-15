@@ -184,7 +184,11 @@ Good to know: Windows 10 and 11 have a built-in LLDP driver (the "Microsoft LLDP
 
 ## Access points
 
-Click **Access points** at the top of the page to find **where every access point is plugged in** (the switch and the port), with what you need to plan replacing them. It reads over **SNMP only**, with the Device tracker's saved SNMP login, so it never logs in to a switch and there's no **Read with** choice. Pick the switches (all of them, one building or one switch) and click **Find access points**. **See a made-up building** shows the page without reading anything.
+Click **Access points** at the top of the page to find **where every access point is plugged in** (the switch and the port), with what you need to plan replacing them. Pick the switches (all of them, one building or one switch), pick **Read with**, and click **Find access points**.
+
+**Read with** has two choices. Both read over SNMP first, with the Device tracker's saved SNMP login:
+- **SNMP (no login)**, the default: it never logs in to a switch.
+- **SNMP, then log in where SNMP can't**: after SNMP, it logs in (telnet or SSH, `show` commands only) with the login you type, **only to the switches SNMP couldn't read**: the ones that didn't answer SNMP, and the ones that answered but gave no MAC address table (so their silent access points couldn't be found). Every other switch is never logged into. The log says which switches it logged into, and the **Read by** column says how each access point's switch was read. If the login fails too, the switch is listed with both reasons. The password is only kept in memory for the run. **See a made-up building** shows the page without reading anything.
 
 An access point is found two ways, and every row says which:
 - **Announced itself**: the switch heard it over LLDP (or CDP) and it said it's an access point. Its name, model (an Aruba AP that says `MODEL: 515` is shown as **AP-515**) and IP come with it.
@@ -197,11 +201,11 @@ A MAC address shows up on every switch between the access point and the core, so
 Each run is saved in `data\aps\` and listed on the page. **Open** shows it:
 - **Totals**: access points found, how many announced themselves, how many were found by MAC maker, and how many to **check before replacing** (marked with a red **!** and the words of what to check).
 - **By building** and **By model**.
-- **The table**: switch, port, port description, AP name, model, found by, speed, PoE, PoE class, what to check, status, VLAN, MAC and IP. Click a column name to sort by it. **Building**, **Found by**, **Find** and **Only ones to check** narrow it down. **Print / Save PDF** prints what's showing.
+- **The table**: switch, port, port description, AP name, model, found by, speed, PoE, PoE class, what to check, status, VLAN, MAC, IP and read by. Click a column name to sort by it. **Building**, **Found by**, **Find** and **Only ones to check** narrow it down. **Print / Save PDF** prints what's showing.
 
 **Check before replacing** flags a port slower than 1 Gb (new access points want 1 Gb or faster) and a port the switch doesn't power (the access point may use a power injector). **PoE class** is the power the current access point asked for (class 4 is PoE+, up to 30 W); it doesn't say how much the port could give.
 
-**Access points CSV**: a row per access point. Columns: Building, Switch, Switch address, Location, Port, Port description, Port status, VLAN, Port speed, PoE, PoE class, AP name, Model, AP MAC, AP IP, Found by, MACs on the port, Check before replacing.
+**Access points CSV**: a row per access point. Columns: Building, Switch, Switch address, Location, Port, Port description, Port status, VLAN, Port speed, PoE, PoE class, AP name, Model, AP MAC, AP IP, Found by, MACs on the port, Check before replacing, Read by (SNMP or Login).
 
 ## Device tracker
 

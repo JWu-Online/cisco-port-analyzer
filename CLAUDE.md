@@ -6,7 +6,8 @@ The user guide and the map of the files are in `README.md` (see "For maintainers
 
 Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology, Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
-Access points (which switch and port each AP is on, SNMP only), Device tracker (daily SNMP scans, what moved, names
+Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
+"SNMP, then log in where SNMP can't" is picked), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work

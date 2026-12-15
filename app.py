@@ -46,7 +46,8 @@ LLDP_DIR = DATA_DIR / "lldp"
 APS_DIR = DATA_DIR / "aps"
 TRACKER = tracker.Store(DATA_DIR)
 
-READ_TABS = ("analyzer", "docs", "lldp", "network", "topology")    # the tabs with "Read with: SNMP / Log in (CLI)"
+READ_TABS = ("analyzer", "docs", "lldp", "network", "topology",    # the tabs with "Read with: SNMP / Log in (CLI)"
+             "aps")                # (Access points: "cli" is "SNMP, then log in only where SNMP couldn't read")
 DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20,
                     "read_with": {tab: "snmp" for tab in READ_TABS},
                     "ap_prefixes": None}          # None: the Access points tab uses aps.DEFAULT_PREFIXES
@@ -830,17 +831,21 @@ def aps_run():
         if not chosen:
             problems.append("Add your switches on the Port Analyzer page first." if not listed
                             else "No switches match that choice.")
-        snmp, more = _snmp_for_run({"read": "snmp"})        # this tab only reads over SNMP
+        snmp, more = _snmp_for_run({"read": "snmp"})        # SNMP first, always
+        logins = None
+        if read_choice(payload) == "cli":                     # then log in, but only where SNMP couldn't read
+            logins = logins_from(payload)
+            more += _cli_problems(payload, chosen, logins)
         problems = list(dict.fromkeys(problems + more))
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
-        settings = load_settings()
+        settings = remember_read("aps", read_choice(payload))
         busy = int(TRACKER.settings().get("busy_limit", tracker.DEFAULT_SETTINGS["busy_limit"]))
         aps_job = analyzer.Job()
         threading.Thread(target=aps.run_job,
                          args=(aps_job, chosen, listed, snmp, settings, APS_DIR, DEBUG_DIR, label,
                                aps.prefixes_from(settings), busy),
-                         kwargs={"learn": learn_from_switches}, daemon=True).start()
+                         kwargs={"learn": learn_from_switches, "logins": logins}, daemon=True).start()
     return jsonify({"ok": True})
 
 

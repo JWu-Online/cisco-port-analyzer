@@ -61,7 +61,7 @@
         <button class="btn" id="printBtn">Print / Save PDF</button>
       </div>
     </div>
-    <p>{{ data.scope }} · read {{ data.created }} · {{ data.read }} switch{{ "" if data.read == 1 else "es" }} read over SNMP</p>
+    <p>{{ data.scope }} · read {{ data.created }} · {{ data.read }} switch{{ "" if data.read == 1 else "es" }} read{% if data.logged_in %} ({{ data.logged_in }} by logging in, the rest over SNMP){% else %} over SNMP{% endif %}</p>
     {% if data.demo %}<div class="notice warn demo-note"><p>A made-up building, to show what the page looks like. Nothing was read.</p></div>{% endif %}
   </header>
 
@@ -130,7 +130,7 @@
     // The table's columns, in order (Flask's tojson sorts keys, so the order lives in this array)
     var COLS = [["switch", "Switch"], ["port", "Port"], ["description", "Port description"], ["name", "AP name"],
                 ["model", "Model"], ["found_by", "Found by"], ["speed", "Speed"], ["poe", "PoE"], ["poe_class", "PoE class"],
-                ["check", "Check before replacing"], ["status", "Status"], ["vlan", "VLAN"], ["mac", "AP MAC"], ["ip", "AP IP"]];
+                ["check", "Check before replacing"], ["status", "Status"], ["vlan", "VLAN"], ["mac", "AP MAC"], ["ip", "AP IP"], ["read_by", "Read by"]];
     var $ = function (s) { return document.querySelector(s); };
     var sort = { key: "", dir: 1 };
     function el(tag, props, text) {
