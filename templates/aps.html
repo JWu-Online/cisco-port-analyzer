@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Access points - Port Analyzer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='12' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='13' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='20' y='12' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='6' y='19' width='5' height='4' fill='%234A5662'/%3E%3Crect x='13' y='19' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='20' y='19' width='5' height='4' fill='%234A5662'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/picker.js"></script>
+  <script src="/static/saved.js"></script>
+  <style>
+    .runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+    .runs > li { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 14px; display: grid; gap: 6px; }
+    .runs > li.fresh { border-color: var(--found); box-shadow: inset 3px 0 0 var(--found); }
+    .run-head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+    .run-head strong { font-size: 1rem; }
+    .run-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .run-failed { font-size: 0.85rem; color: var(--danger); margin: 0; padding-left: 18px; }
+    .cols { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; margin: 10px 0 0; font-size: 0.9rem; }
+    .cols dt { font-weight: 600; }
+    .cols dd { margin: 0; color: var(--ink-2); }
+    #prefixes { width: 100%; min-height: 9em; font: 0.85rem var(--mono); resize: vertical; }
+    .prefix-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link" href="/">&larr; Port Analyzer</a>
+    <h1>Access points</h1>
+    <p>Where every access point is plugged in: the switch and port, with the port's speed and power, so you can plan replacing them. Reads over SNMP only; nothing is logged into.</p>
+  </header>
+
+  <main>
+    <div class="setup">
+      <section class="panel" aria-labelledby="whatTitle">
+        <div class="panel-head"><h2 id="whatTitle">Which switches</h2></div>
+        <label class="field"><span>Switches</span><select id="scope"></select></label>
+        <p class="hint" id="scopeHint"></p>
+        <p class="hint">Uses the switch list from the Port Analyzer page, and the Device tracker's saved SNMP login.
+          An access point is found when it <strong>announced itself</strong> (LLDP, or CDP) or when its <strong>MAC
+          address</strong> starts with an access point maker's prefix (below) on a port that doesn't lead to another switch.
+          <a class="link" href="/aps/demo" target="_blank" rel="noopener">See a made-up building</a></p>
+      </section>
+
+      <section class="panel" aria-labelledby="runTitle">
+        <div class="panel-head">
+          <h2 id="runTitle">Find the access points</h2>
+        </div>
+        <p class="notice error snmp-missing" id="snmpMissing" hidden>Set up the SNMP login on the <a href="/tracker">Device tracker tab</a> first.</p>
+        <div class="actions">
+          <button class="btn primary big" id="runBtn">Find access points</button>
+          <button class="btn" id="stopBtn" hidden>Stop</button>
+        </div>
+        <div class="notice" id="notes" hidden></div>
+        <div class="progress" id="progressBox" hidden>
+          <div class="progress-line"><span>Reading switches</span><span id="progressCount" class="mono"></span></div>
+          <div class="bar"><div class="fill" id="progressFill"></div></div>
+        </div>
+        <ol class="log mono" id="log" aria-live="polite"></ol>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="prefixTitle">
+      <div class="panel-head">
+        <h2 id="prefixTitle">Access point MAC prefixes</h2>
+        <p>The first half of a MAC address says who made the device. These are Aruba's. <span id="prefixState"></span></p>
+      </div>
+      <label class="field"><span>One prefix per line (like 00:0B:86)</span><textarea id="prefixes" spellcheck="false"></textarea></label>
+      <div class="prefix-actions">
+        <button class="btn" id="savePrefixes" type="button">Save prefixes</button>
+        <button class="btn" id="resetPrefixes" type="button">Back to the default list</button>
+        <span class="hint" id="prefixSaved" aria-live="polite"></span>
+      </div>
+      <p class="hint">The list may not be complete. Check it against a few real access points (the MAC address on the
+        label, or the controller's AP list) and add any prefix that's missing. The prefix of an access point that
+        announces itself is added for that run on its own. Aruba switches and controllers share some of these
+        prefixes, which is why a port that leads to another switch, or one with many MAC addresses (an uplink), is
+        never counted.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="runsTitle">
+      <div class="panel-head">
+        <h2 id="runsTitle">Runs</h2>
+        <p>Saved in your data folder (<span class="mono">data\aps</span>). <strong>Open</strong> one to see every access point, or download its CSV.</p>
+      </div>
+      <div class="saved-bar" id="savedBar" hidden></div>
+      <ul class="runs" id="runs"></ul>
+      <p class="empty" id="runsEmpty">None yet.</p>
+      <details class="more">
+        <summary>What's in the CSV</summary>
+        <dl class="cols">
+          <dt>Building, Switch, Switch address, Location</dt><dd>Where the switch is, from your switch list (the switch's name and SNMP location when the list has none).</dd>
+          <dt>Port, Port description, Port status, VLAN</dt><dd>The port the access point is plugged into, as the switch describes it.</dd>
+          <dt>Port speed, PoE, PoE class</dt><dd>How fast the port runs, whether the switch powers it, and the power class the access point asked for (class 4 is PoE+, up to 30 W).</dd>
+          <dt>AP name, Model, AP MAC, AP IP</dt><dd>What the access point said about itself. One found by its MAC address has only its MAC (and its IP when a switch knows it).</dd>
+          <dt>Found by</dt><dd><em>Announced itself (LLDP)</em>, or <em>MAC maker (00:0B:86)</em> with the prefix that matched.</dd>
+          <dt>MACs on the port</dt><dd>For one found by MAC: how many MAC addresses the port has. One or a few is a single device.</dd>
+          <dt>Check before replacing</dt><dd>A port slower than 1 Gb, or one the switch doesn't power (the AP may use a power injector).</dd>
+        </dl>
+      </details>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var $ = function (s) { return document.querySelector(s); };
+    var state = { switches: [], types: {}, logNext: 0, timer: null, fresh: "" };
+    function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
+    function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    function notice(kind, messages) {
+      var box = $("#notes");
+      box.textContent = "";
+      if (!messages || !messages.length) { box.hidden = true; return; }
+      box.className = "notice " + kind;
+      messages.forEach(function (m) { box.appendChild(el("p", {}, m)); });
+      box.hidden = false;
+    }
+    function api(path, body) {
+      var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      return fetch(path, opts).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok && data.ok !== false, data: data }; });
+      }).catch(function () {
+        return { ok: false, data: { problems: ["Can't reach the app. Is the RunAnalyzer window still open?"] } };
+      });
+    }
+
+    // ---- which switches (same choices as the other tabs) ----
+    function inScope() {
+      var scope = $("#scope").value;
+      if (scope.indexOf("b:") === 0) return state.switches.filter(function (s) { return s.building === scope.slice(2); });
+      if (scope.indexOf("s:") === 0) return state.switches.filter(function (s) { return s.address === scope.slice(2); });
+      return state.switches;
+    }
+    function renderScope() {
+      SwitchPicker.fillScope($("#scope"), state.switches, { types: state.types, value: recall("apsScope") || "" });
+      hint();
+    }
+    function hint() {
+      var n = inScope().length;
+      $("#scopeHint").textContent = state.switches.length ? plural(n, "switch", "switches") + "."
+        : "No switches yet. Add them on the Port Analyzer page under Switch list.";
+    }
+
+    // ---- prefixes ----
+    function showPrefixes(data) {
+      $("#prefixes").value = (data.prefixes || []).join("\n");
+      $("#prefixState").textContent = data.custom ? "You changed this list." : "This is the default list.";
+      $("#resetPrefixes").disabled = !data.custom;
+    }
+    function savePrefixes(body, done) {
+      api("/api/aps/prefixes", body).then(function (r) {
+        if (!r.ok) { $("#prefixSaved").textContent = (r.data.problems || ["Couldn't save."]).join(" "); return; }
+        showPrefixes(r.data);
+        $("#prefixSaved").textContent = done;
+      });
+    }
+
+    // ---- earlier runs ----
+    function loadRuns() {
+      return api("/api/aps/runs").then(function (r) {
+        var got = r.data || {}, runs = got.runs || [];
+        Saved.bar($("#savedBar"), { kind: "aps", total: got.total || 0, shown: runs.length, noun: ["run", "runs"],
+                                    onChange: loadRuns });
+        var list = $("#runs");
+        list.textContent = "";
+        $("#runsEmpty").hidden = runs.length > 0;
+        runs.forEach(function (run) {
+          var li = el("li", { "class": run.run === state.fresh ? "fresh" : "" });
+          var head = el("div", { "class": "run-head" });
+          head.appendChild(el("strong", {}, run.created));
+          head.appendChild(el("span", { "class": "hint" }, run.scope + " · " + plural(run.switches, "switch", "switches") +
+            ", " + plural(run.aps, "access point", "access points") + " (" + run.announced + " announced " + (run.announced === 1 ? "itself" : "themselves") + ", " +
+            run.by_mac + " found by MAC" + (run.to_check ? ", " + run.to_check + " to check" : "") + ")"));
+          head.appendChild(Saved.deleteButton({ kind: "aps", name: run.run, label: "the run from " + run.created, onChange: loadRuns }));
+          li.appendChild(head);
+          var links = el("div", { "class": "run-links" });
+          links.appendChild(el("a", { "class": "btn primary", href: "/aps/view/" + run.run, target: "_blank", rel: "noopener" }, "Open"));
+          links.appendChild(el("a", { "class": "btn", href: "/aps/download/" + run.run }, "Access points CSV"));
+          li.appendChild(links);
+          if (run.failed && run.failed.length) {
+            var ul = el("ul", { "class": "run-failed" });
+            run.failed.forEach(function (f) {
+              ul.appendChild(el("li", {}, "Not read: " + (f.name !== f.address ? f.name + " (" + f.address + ")" : f.address) +
+                ". " + f.problem));
+            });
+            li.appendChild(ul);
+          }
+          list.appendChild(li);
+        });
+      });
+    }
+
+    // ---- running ----
+    function setRunning(running) {
+      $("#runBtn").disabled = running;
+      $("#runBtn").textContent = running ? "Reading switches…" : "Find access points";
+      $("#stopBtn").hidden = !running;
+      $("#stopBtn").disabled = false;
+      $("#progressBox").hidden = !running;
+    }
+    function poll() {
+      clearTimeout(state.timer);
+      api("/api/aps/job?since=" + state.logNext).then(function (r) {
+        var data = r.data;
+        if (!data || !data.state) { state.timer = setTimeout(poll, 2000); return; }
+        var log = $("#log");
+        var atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+        data.lines.forEach(function (line) {
+          var li = el("li", { "class": line.level });
+          li.appendChild(el("time", {}, line.t));
+          li.appendChild(el("span", {}, line.msg));
+          log.appendChild(li);
+        });
+        if (atBottom) log.scrollTop = log.scrollHeight;
+        state.logNext = data.next;
+        var p = data.progress;
+        $("#progressCount").textContent = p.total ? p.done + " of " + p.total : "";
+        $("#progressFill").style.width = p.total ? Math.round(100 * p.done / p.total) + "%" : "0";
+        if (data.state === "running") { setRunning(true); state.timer = setTimeout(poll, 1000); return; }
+        setRunning(false);
+        if (data.state === "done" && data.report_file) {
+          state.fresh = data.report_file;
+          loadRuns();
+          api("/api/state").then(function (s) {         // names and locations it filled in on the list
+            if (s.data && s.data.switches) { state.switches = s.data.switches; renderScope(); }
+          });
+        }
+      });
+    }
+    function start() {
+      remember("apsScope", $("#scope").value);
+      api("/api/aps/run", { scope: $("#scope").value }).then(function (r) {
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't start."]); return; }
+        notice("", []);
+        $("#log").textContent = "";
+        state.logNext = 0;
+        setRunning(true);
+        poll();
+      });
+    }
+
+    function init() {
+      api("/api/state").then(function (r) {
+        var data = r.data || {};
+        state.switches = data.switches || [];
+        state.types = data.types || {};
+        $("#snmpMissing").hidden = data.snmp_login !== false;
+        SwitchPicker.attach($("#scope"));
+        renderScope();
+        loadRuns();
+        api("/api/aps/prefixes").then(function (p) { if (p.ok) showPrefixes(p.data); });
+        api("/api/aps/job?since=0").then(function (j) {
+          if (j.data && j.data.state === "running") { state.logNext = 0; poll(); }    // a run started before a reload
+        });
+      });
+    }
+
+    $("#scope").addEventListener("change", hint);
+    $("#runBtn").addEventListener("click", start);
+    $("#stopBtn").addEventListener("click", function () { $("#stopBtn").disabled = true; api("/api/aps/stop", {}); });
+    $("#savePrefixes").addEventListener("click", function () { savePrefixes({ text: $("#prefixes").value }, "Saved."); });
+    $("#resetPrefixes").addEventListener("click", function () { savePrefixes({ reset: true }, "Back to the default list."); });
+    init();
+  })();
+  </script>
+</body>
+</html>

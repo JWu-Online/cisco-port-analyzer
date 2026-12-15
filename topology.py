@@ -860,6 +860,203 @@ def build_stack(outputs, host, months=6, history=None, now=None, where="", vendo
 
 
 # ---------------------------------------------------------------------------
+# The same page from SNMP facts (snmpread.read): no configs, never a login
+# ---------------------------------------------------------------------------
+SNMP_ROLE = {"master": "Active", "member": "Member", "standby": "Standby", "notMember": "Not a member"}
+SNMP_POE = {"delivering": "on", "searching": "off", "disabled": "off", "test": "off",
+            "fault": "fault", "otherFault": "fault"}
+SNMP_STACK_STATUS = {"up": "OK", "down": "DOWN", "forcedDown": "DOWN"}   # anything else: unknown, not DOWN
+DELL_NO_CABLES = "Dell stack cables aren't shared over SNMP. Log in (CLI) to see them."
+_STACK_MEMBER = re.compile(r"(?i)St(?:ack\w*?)?-?(\d+)-\d+$")       # 'StackSub-St2-1' -> member 2
+
+
+def _snmp_budgets(poe_budget):
+    """facts poe_budget {group: {total_w, used_w}} -> parse_power_inline's {member: {available, used, remaining}}."""
+    out = {}
+    for group, b in (poe_budget or {}).items():
+        try:
+            num = int(group)                     # a JSON round trip turns the numbers into text
+        except (TypeError, ValueError):
+            continue
+        total, used = float(b.get("total_w") or 0), float(b.get("used_w") or 0)
+        out[num] = {"available": total, "used": used, "remaining": total - used}
+    return out
+
+
+def _snmp_stack_pairs(members):
+    """facts members -> ({member: (status, status)}, {member: (neighbor, neighbor)}) like 'show switch
+    stack-ports' and 'show switch neighbors': status "OK" (up), "DOWN" (down or forcedDown) or "" (unknown),
+    neighbor a member number as text."""
+    stack_ports, neighbors = {}, {}
+    for m in members:
+        sps = (m.get("stack_ports") or [])[:2]
+        if not sps:
+            continue
+        status, nb = ["", ""], ["", ""]
+        for i, sp in enumerate(sps):
+            status[i] = SNMP_STACK_STATUS.get(sp.get("status") or "", "")
+            found = _STACK_MEMBER.search(sp.get("neighbor") or "")
+            nb[i] = found.group(1) if found else ""
+        stack_ports[m["number"]] = tuple(status)
+        neighbors[m["number"]] = tuple(nb)
+    return stack_ports, neighbors
+
+
+def _snmp_word(text):
+    return text[:1].upper() + text[1:] if text else ""
+
+
+def build_stack_snmp(facts, host, months=6, history=None, now=None, where=""):
+    """build_stack's page data from SNMP facts. Returns (data, history).
+
+    Last use per port is snmpread's SNMP rule (analyzer_ports), weighed by evaluate_port with the
+    earlier runs' history, exactly like build_stack. No port configs: the page says to log in for them.
+    """
+    import snmpread
+    vendor = facts.get("type") or "cisco_ios"
+    now = (now or datetime.now()).replace(microsecond=0)
+    window = timedelta(days=months * DAYS_PER_MONTH)
+    history = history or empty_history(host)
+    warnings = []
+
+    ports = facts.get("ports") or {}
+    if not ports:
+        raise ValueError("Read the switch over SNMP, but no ports came back. "
+                         "Is SNMP allowed to see the interface tables?")
+    chosen = _front_panel(set(ports))
+    if not chosen:
+        raise ValueError(no_ports_message(set(ports)))
+    use = dict(zip(ports, snmpread.analyzer_ports(facts, now=now)))
+    uptime_s = facts.get("uptime_s")
+    uptime = timedelta(seconds=uptime_s) if isinstance(uptime_s, int) else None
+    budgets = _snmp_budgets(facts.get("poe_budget"))
+    hardware = facts.get("hardware") or []
+    facts_members = {m["number"]: m for m in facts.get("members") or [] if isinstance(m.get("number"), int)}
+    member_numbers = sorted(set(chosen) | set(facts_members))
+    stack_ports, neighbors = _snmp_stack_pairs(facts_members.get(n, {"number": n}) for n in member_numbers)
+    issue_count = {"ports": 0, "power": 0, "slow": 0}
+    port_history = _touch_history(history, now)
+
+    members_out = []
+    totals = {"active": 0, "inactive": 0, "unsure": 0, "up_now": 0, "total": 0}
+    vlan_counts = {}
+    for pos, num in enumerate(member_numbers):
+        fm = facts_members.get(num, {})
+        model = fm.get("model") or (hardware[pos].get("model", "") if pos < len(hardware) else "")
+        covered_since = update_coverage(history, num, now, uptime)
+        names = chosen.get(num, {})
+        size = _port_count(max(names) if names else LAST_PORT, model)
+        counts = {"active": 0, "inactive": 0, "unsure": 0, "up_now": 0}
+        undated_count = 0
+        ports_out = []
+        for port in range(1, size + 1):
+            name = names.get(port)
+            if not name:
+                ports_out.append({"num": port, "absent": True})
+                continue
+            info, u = ports[name], use.get(name, {})
+            connected = info.get("oper") == "up"
+            state = "connected" if connected else ("disabled" if info.get("admin") == "down" else "notconnect")
+            seen = port_history.get(name, {}).get("last_seen_up")
+            history_up = datetime.fromisoformat(seen) if seen else None
+            # A down port SNMP can't date (Dell traffic since boot, no or too-late ifLastChange, a wrapped
+            # sysUpTime) may have been used yesterday: the uptime is no evidence, so it's never Inactive.
+            undated = not connected and u.get("last_used_days") is None and not u.get("never")
+            activity, last_active, why = evaluate_port(
+                now, window, months, connected, None, uptime, u.get("last_used_days"), u.get("how", ""),
+                history_up, None if undated else covered_since)
+            if undated and activity != "active":
+                activity, why = "unsure", u.get("how") or "Down, couldn't tell when it went down (SNMP)"
+                if last_active:
+                    why += f"; seen up on {last_active:%Y-%m-%d} by an earlier run"
+                undated_count += 1
+            if last_active and (history_up is None or last_active > history_up):
+                port_history[name] = {"last_seen_up": last_active.isoformat(timespec="seconds")}
+
+            vlan = info.get("vlan") or "?"
+            vlan_counts[vlan] = vlan_counts.get(vlan, 0) + 1
+            counts[activity] += 1
+            counts["up_now"] += int(connected)
+            speed = str(info["speed"]) if isinstance(info.get("speed"), int) and info["speed"] else ""
+            duplex = info.get("duplex") or ""
+            ports_out.append({
+                "num": port, "name": name, "desc": info.get("description", ""),
+                "status": state, "vlan": vlan, "speed": speed, "duplex": duplex, "ptype": "",
+                "activity": activity,
+                "last_active": last_active.strftime("%Y-%m-%d") if last_active else "",
+                "why": why, "up_now": connected,
+                "admin_down": state == "disabled", "err": False,
+            })
+            if vlan == "trunk" and info.get("tagged"):
+                ports_out[-1]["tagged"] = list(info["tagged"])
+            elif vlan != "trunk" and info.get("voice_vlan"):
+                ports_out[-1]["tagged"] = [info["voice_vlan"]]        # the voice VLAN rides tagged on an access port
+            err = {"in_errors": info["in_err"]} if isinstance(info.get("in_err"), int) else None
+            poe_state = SNMP_POE.get(info.get("poe") or "", (info.get("poe") or "").lower())
+            poe = {"state": poe_state, "watts": None, "device": "", "cls": ""} if poe_state else None
+            _add_health(ports_out[-1], port_health(name, connected, speed, duplex, "", err, poe, budgets.get(num),
+                                                   uptime, vendor), issue_count)
+
+        if counts["unsure"] - undated_count:
+            warnings.append(
+                f"Switch {num} has only been up {human_span(uptime) if uptime else 'an unknown time'}, "
+                f"so {counts['unsure'] - undated_count} idle port(s) can't be called inactive yet and are marked "
+                f"Unsure. Running this regularly fills in the gap.")
+        if undated_count:
+            warnings.append(
+                f"Switch {num}: SNMP couldn't tell when {undated_count} down port(s) were last used, so they're "
+                f"Unsure, not Inactive. Log in (CLI) to check them, or draw this stack again: a port seen up by "
+                f"a later run turns Active.")
+        sp, nb = stack_ports.get(num, ("", "")), neighbors.get(num, ("", ""))
+        members_out.append({
+            "number": num, "card": "", "poe": budgets.get(num),
+            "role": SNMP_ROLE.get(fm.get("role", ""), _snmp_word(fm.get("role", "")))
+            or ("Standalone" if len(member_numbers) == 1 else ""),
+            "state": _snmp_word(fm.get("state", "")), "model": model,
+            "uptime": ", ".join(human_span(uptime).split(", ")[:2]) if uptime else "",
+            "port_count": size,
+            "stack_ports": ([{"port": i + 1, "status": sp[i], "neighbor": nb[i]} for i in range(2)]
+                            if num in stack_ports else []),
+            "counts": counts, "ports": ports_out,
+        })
+        for k in counts:
+            totals[k] += counts[k]
+        totals["total"] += counts["active"] + counts["inactive"] + counts["unsure"]
+
+    _budget_warnings({n: b for n, b in budgets.items() if n in member_numbers}, "Switch", warnings)
+    down = [f"Switch {m} port {i + 1}" for m, pair in sorted(stack_ports.items())
+            for i, st in enumerate(pair) if st and st.upper() != "OK"]
+    if down and len(member_numbers) > 1:
+        warnings.insert(0, f"Stack ring is broken: {', '.join(down)} {'is' if len(down) == 1 else 'are'} "
+                           f"DOWN. The stack still works as a half ring, but one more cable or switch "
+                           f"failure will split it.")
+    if vendor == "dell_powerconnect":
+        warnings.append(DELL_NO_CABLES)
+    note = snmpread.missing_note(facts, "topology")       # only the tables this page uses
+    if note:
+        warnings.append(note)
+
+    vlan_names = facts.get("vlan_names") or {}
+    tagged_seen = {v for m in members_out for p in m["ports"] for v in p.get("tagged", [])}
+    data = {
+        "host": host, "where": where, "vendor": vendor, "vendor_name": VENDORS.get(vendor, vendor),
+        "unit": "Switch", "units": "members", "model": "", "poe": None, "issues": issue_count,
+        "hostname": facts.get("name") or host,
+        "generated": now.strftime("%Y-%m-%d %H:%M"),
+        "months": months, "summary": totals, "warnings": warnings,
+        "vlans": _vlan_legend(vlan_counts), "members": members_out,
+        "vlan_names": {v: vlan_names[v] for v in sorted(set(vlan_counts) | tagged_seen, key=lambda v: (len(v), v))
+                       if v in vlan_names},
+        "has_config": False, "read": "snmp",
+        # an unknown stack-port status isn't drawn as a down cable either
+        "links": [] if vendor == "dell_powerconnect" else _stack_links(
+            neighbors, {m: tuple(st or "OK" for st in pair) for m, pair in stack_ports.items()}),
+        "history_runs": history["runs"], "history_since": history["first_run"][:10],
+    }
+    return data, history
+
+
+# ---------------------------------------------------------------------------
 # Dell PowerConnect 5500 (5524, 5548, 5548P)
 # ---------------------------------------------------------------------------
 def parse_dell_system(output):
@@ -1590,6 +1787,22 @@ def run_topology(address, protocol, login, months=6, timeout=20, data_dir=None, 
     save_history(data_dir, address, history)
     html = render_html(data)
     return data, html, save_page(data_dir, data, html)
+
+
+def run_topology_snmp(address, vendor, creds, snmp_settings, months=6, data_dir=None, where="", protocol=""):
+    """run_topology over read-only SNMP: read the facts, draw, remember, save the page.
+    Returns (data, history, saved_path). Never opens a telnet/SSH session; an SNMP problem is a ValueError.
+    `protocol` (the switch list's, or the default) is kept on the page for the cable test, like run_topology."""
+    import snmpread
+    data_dir = Path(data_dir or DEFAULT_DIR)
+    facts = snmpread.read({"address": address, "type": vendor, "name": ""}, creds, snmp_settings)
+    if facts.get("problem"):
+        raise ValueError(facts["problem"])
+    data, history = build_stack_snmp(facts, address, months, load_history(data_dir, address), where=where)
+    data["protocol"] = protocol
+    save_history(data_dir, address, history)
+    html = render_html(data)
+    return data, history, save_page(data_dir, data, html)
 
 
 def run_demo(months=6, data_dir=None, save=True, vendor="cisco_ios"):

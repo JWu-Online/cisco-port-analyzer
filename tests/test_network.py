@@ -25,7 +25,10 @@ os.environ.setdefault("PA_DATA_DIR", tempfile.mkdtemp(prefix="pa-net-test-"))
 from mock_switch import MockCLI, SSHSwitch, TelnetSwitch  # noqa: E402
 import network as N  # noqa: E402
 import network_demo as ND  # noqa: E402
+import snmp_fakes as F  # noqa: E402
 import app as webapp  # noqa: E402
+
+F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
 
 
 def check(label, condition, detail=""):
@@ -310,7 +313,7 @@ def demo_map():
                                "problem": "login failed (check the username and password)"}], sg["fix"])
     lonely = ND.demo_results()
     lonely.append({"switch": {"address": "10.0.9.9", "type": "cisco_ios", "protocol": "telnet", "building": "B Building",
-                              "location": "B9 IDF", "name": "B9-IDF"}, "outputs": None, "problem": "timed out"})
+                              "location": "B9 IDF", "name": "B9-IDF"}, "outputs": None, "read": None, "problem": "timed out"})
     ok &= check("a switch on the list nothing answers for and nobody sees: maybe gone",
                 N.build_map(lonely, {}, "test")["suggestions"]["gone"] ==
                 [{"name": "B9-IDF", "address": "10.0.9.9", "problem": "timed out"}])
@@ -375,14 +378,14 @@ def full_run():
     base = {"base_url": "http://127.0.0.1:5000"}
     client.post("/api/switches", json={"switches": rows}, **base)
     client.post("/api/settings", json={"default_protocol": "telnet", "parallel": 8, "timeout": 10}, **base)
-    login = {"username": "netops", "password": "sw-pass", "secret": "en-secret", "ssh_different": True,
+    login = {"read": "cli", "username": "netops", "password": "sw-pass", "secret": "en-secret", "ssh_different": True,
              "ssh_username": "admin", "ssh_password": "core-pass"}
 
     ok &= check("form page loads, the main page has the button, the sample draws",
                 client.get("/network", **base).status_code == 200
                 and b'href="/network"' in client.get("/", **base).data
                 and client.get("/network/demo", **base).status_code == 200)
-    r = client.post("/api/network/run", json={"scope": "", "username": "netops"}, **base)
+    r = client.post("/api/network/run", json={"scope": "", "username": "netops", "read": "cli"}, **base)
     ok &= check("no password -> asked for it", r.status_code == 400, r.json)
     r = client.post("/api/network/run", json={"scope": "", "also_draw": "10.0.x.x, our switches", **login}, **base)
     ok &= check("a range that isn't one -> said so", r.status_code == 400
@@ -479,6 +482,58 @@ def full_run():
                 and client.get("/network/page/layers.json", **base).status_code == 404)
     ok &= check("Draw this stack opens Stack topology with the switch picked",
                 b"URLSearchParams(location.search).get(\"address\")" in client.get("/topology", **base).data)
+    ok &= check("the CLI choice was remembered for this tab",
+                webapp.load_settings().get("read_with", {}).get("network") == "cli")
+    ok &= snmp_run(client, base)
+    for server in servers:
+        server.stop()
+    return ok
+
+
+def snmp_run(client, base):
+    """Read with: SNMP (no login): the map from the switches' SNMP tables, and never a telnet/SSH session."""
+    ok = True
+    print("\nDrawing the map over SNMP")
+    rows = [{"address": "10.0.0.1", "type": "cisco_nxos", "protocol": "ssh", "building": "M Building", "name": ""},
+            {"address": "10.0.1.11", "type": "cisco_ios", "protocol": "telnet", "building": "C Building", "name": ""},
+            {"address": "10.0.2.12", "type": "dell_powerconnect", "protocol": "telnet", "building": "B Building",
+             "name": ""},
+            {"address": "10.0.9.9", "type": "cisco_ios", "protocol": "telnet", "building": "D Building", "name": "D1-IDF"}]
+    client.post("/api/switches", json={"switches": rows}, **base)
+    F.forget_login()
+    before = client.get("/api/network/job", **base).json["next"]
+    with F.SnmpSwitches(dead={"10.0.9.9"}) as fake:
+        for body in ({"scope": "", "read": "snmp"}, {"scope": ""}):
+            r = client.post("/api/network/run", json=body, **base)
+            ok &= check(f"no SNMP login saved -> refused with the Device tracker sentence ({body.get('read', 'read missing')})",
+                        r.status_code == 400
+                        and r.json.get("problems") == ["Set up the SNMP login on the Device tracker tab first."]
+                        and client.get("/api/network/job", **base).json["next"] == before and not fake.asked, r.json)
+        F.save_login()
+        r = client.post("/api/network/run", json={"scope": "", "read": "snmp", "also_draw": ""}, **base)
+        ok &= check("SNMP run starts, no password typed", r.status_code == 200, r.json)
+        started = time.time()
+        while client.get("/api/network/job", **base).json["state"] == "running" and time.time() - started < 120:
+            time.sleep(0.2)
+        job = client.get("/api/network/job", **base).json
+        log = [ln["msg"] for ln in job["lines"]]
+        for m in log:
+            print("    " + m)
+        ok &= check("SNMP map drawn, first line says SNMP",
+                    job["state"] == "done" and bool(job["report_file"]) and log[0] == "Reading over SNMP (no logins).", log)
+        ok &= check("no telnet/SSH session was opened", fake.logins == [], fake.logins)
+        ok &= check("the switch that doesn't answer SNMP is reported with why",
+                    any("Couldn't read 10.0.9.9" in m and "over SNMP" in m for m in log), log)
+    page = client.get(f"/network/page/{job['report_file']}", **base)
+    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page.data.decode(), re.S)
+                      .group(1))
+    names = {n["id"]: n["name"] for n in data["nodes"]}
+    pairs = {tuple(sorted((names[l["a"]], names[l["b"]]))) for l in data["links"]}
+    ok &= check("the switches are placed by their SNMP names, the Catalyst linked to the core by CDP",
+                {"CORE-1", "C449_2960S", "B2-IDF"} <= set(names.values()) and ("C449_2960S", "CORE-1") in pairs
+                and data["summary"]["read"] == 3 and data["summary"]["listed"] == 4, (sorted(pairs), data["summary"]))
+    ok &= check("the SNMP choice was remembered", webapp.load_settings()["read_with"]["network"] == "snmp")
+    ok &= check("no SNMP community in the page", F.COMMUNITY.encode() not in page.data)
     return ok
 
 

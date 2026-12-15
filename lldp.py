@@ -56,7 +56,7 @@ _WORDS = {"up": "connected", "down": "notconnect", "notconnec": "notconnect", "x
           "err-disable": "err-disabled", "errdisabled": "err-disabled", "admin down": "disabled"}
 
 _AP = re.compile(r"(?i)\bAIR-(?!CT)|access point|\bAP[-\s]?\d{3}|\bC9\d{2,3}AX|\bAP Software\b|\bIAP\b|Aruba\s*AP"
-                 r"|\bMR\d{2}\b")
+                 r"|\bMR\d{2}\b|\(MODEL:\s*(?:AP-?)?\d{3}[A-Za-z]*\)")    # Aruba APs: 'ArubaOS (MODEL: 515)'
 _CAP_WORDS = (("WLAN ACCESS POINT", "W"), ("ACCESS POINT", "W"), ("TELEPHONE", "T"), ("BRIDGE", "B"),
               ("ROUTER", "R"), ("STATION ONLY", "S"), ("STATION", "S"), ("REPEATER", "P"), ("DOCSIS", "C"),
               ("OTHER", "O"))
@@ -429,10 +429,13 @@ def zip_bytes(folder):
     return buf.getvalue()
 
 
-def run_job(job, switches, logins, settings, out_dir, debug_dir, scope_label, learn=None):
+def run_job(job, switches, logins, settings, out_dir, debug_dir, scope_label, learn=None, snmp=None):
+    """snmp: {"creds", "settings"} reads every switch over read-only SNMP (`logins` is ignored and may be {})."""
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(switches)}
+        if snmp:
+            job.log("Reading over SNMP (no logins).")
         job.log(f"Reading LLDP neighbors on {scope_label}...")
         results = []
         with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
@@ -440,23 +443,26 @@ def run_job(job, switches, logins, settings, out_dir, debug_dir, scope_label, le
             for s in switches:
                 if job.stop_requested.is_set():
                     break
-                futures[pool.submit(_unless_stopped, job, s, logins[s["protocol"]], int(settings.get("timeout", 20)),
-                                    debug_dir)] = s
+                futures[pool.submit(_unless_stopped, job, s, None if snmp else logins[s["protocol"]],
+                                    int(settings.get("timeout", 20)), debug_dir, snmp)] = s
             for fut in as_completed(futures):
                 res = fut.result()
                 job.progress["done"] += 1
                 if res is None:
                     continue
+                kept = res.pop("debug_file", "")
+                kept = f" What the switch shared over SNMP is saved in {kept}" if kept else ""
                 results.append(res)
                 where = res["address"] if res["name"] == res["address"] else f"{res['name']} ({res['address']})"
                 if not res["ports"]:
-                    job.log(f"Couldn't read {where}: {res['problem']}", "error")
+                    job.log(f"Couldn't read {where}: {res['problem']}{kept}", "error")
                     continue
                 found = sum(res["counts"].values())
                 parts = [f"{n} {KIND_WORDS[k][n != 1]}" for k, n in res["counts"].items() if n]
                 msg = f"{where}: {len(res['ports'])} ports, {found} device{'' if found == 1 else 's'}" + \
                       (f" ({', '.join(parts)})" if parts else "")
-                job.log(msg + (f". {res['problem']}" if res["problem"] else ""), "warn" if res["problem"] else "info")
+                job.log(msg + (f". {res['problem']}" if res["problem"] else "") + kept,
+                        "warn" if res["problem"] else "info")
         if job.stop_requested.is_set():
             job.state = "stopped"
             job.log("Stopped. Nothing was saved.", "warn")
@@ -476,10 +482,22 @@ def run_job(job, switches, logins, settings, out_dir, debug_dir, scope_label, le
         job.log(f"The run stopped with an error: {sw.friendly_error(exc)}", "error")
 
 
-def _unless_stopped(job, switch, login, timeout, debug_dir):
+def _unless_stopped(job, switch, login, timeout, debug_dir, snmp=None):
     if job.stop_requested.is_set():
         return None
+    if snmp:
+        return _read_snmp(switch, snmp, debug_dir)
     return read_switch(switch, login, timeout, debug_dir)
+
+
+def _read_snmp(switch, snmp, debug_dir):
+    """read_switch over read-only SNMP. What the switch said is kept in data/debug when something's wrong."""
+    import snmpread
+    facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
+    data = snmpread.lldp_switch(switch, snmp["creds"], snmp["settings"], facts=facts)
+    if data["problem"] and not facts.get("problem") and debug_dir:
+        data["debug_file"] = snmpread.save_debug(debug_dir, facts)
+    return data
 
 
 def run_demo():

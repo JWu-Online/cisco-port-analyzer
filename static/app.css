@@ -121,6 +121,17 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 .check { display: flex; gap: 10px; align-items: center; cursor: pointer; width: max-content; max-width: 100%; }
 .check input { width: 17px; height: 17px; margin: 0; accent-color: var(--action); flex: none; }
 
+/* "Read with: SNMP (no login) / Log in (CLI)" (static/readwith.js). Each choice says in words what it does. */
+.read-with { border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 10px 14px 12px; margin: 0;
+  display: grid; gap: 8px; min-width: 0; }
+.read-with legend { font-weight: 600; font-size: 0.9rem; padding: 0 4px; }
+.read-with .check { align-items: flex-start; width: auto; }
+.read-with .check input { margin-top: 3px; }
+.read-with .check strong { font-weight: 600; }
+.read-with .check small { display: block; color: var(--ink-2); font-size: 0.86rem; }
+.read-with .notice a, .notice.snmp-missing a { color: var(--action); font-weight: 600; }
+.login-box { display: grid; gap: 12px; }
+
 .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 12px 0; }
 .login-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 

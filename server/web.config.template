@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Port Analyzer server's website in IIS. setup.ps1 fills in the {{...}} values and writes the result to
+  data\server\site\web.config (the site's folder holds only that file).
+
+  - HttpPlatformHandler starts the app's Python (`python -m server web`) and hands it every request.
+  - Windows Authentication signs people in; anonymous is off. Only the team's group may open the pages:
+    the inherited allow-everyone rule is removed and only the group is allowed, so everyone else is refused.
+    (No Deny rule for all users: IIS weighs Deny rules before Allow rules, so it would refuse the group too.)
+  - forwardWindowsAuthToken: the app reads the signed-in user's name from that token, for the settings log.
+-->
+<configuration>
+  <system.webServer>
+    <handlers>
+      <add name="httpPlatformHandler" path="*" verb="*" modules="httpPlatformHandler" resourceType="Unspecified" />
+    </handlers>
+    <httpPlatform processPath="{{PYTHON}}" arguments="-m server web"
+                  stdoutLogEnabled="true" stdoutLogFile="{{WEBLOGS}}\stdout"
+                  startupTimeLimit="60" requestTimeout="00:05:00" forwardWindowsAuthToken="true">
+      <environmentVariables>
+        <environmentVariable name="PYTHONPATH" value="{{APP}}" />
+        <environmentVariable name="PYTHONUNBUFFERED" value="1" />
+      </environmentVariables>
+    </httpPlatform>
+    <security>
+      <authentication>
+        <anonymousAuthentication enabled="false" />
+        <windowsAuthentication enabled="true" />
+      </authentication>
+      <authorization>
+        <remove users="*" roles="" verbs="" />
+        <add accessType="Allow" roles="{{GROUP}}" />
+      </authorization>
+    </security>
+  </system.webServer>
+</configuration>

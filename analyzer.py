@@ -575,11 +575,16 @@ class Job:
                     "report_file": self.report_file.name if self.report_file else None}
 
 
-def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, scope_label, learn=None):
-    """Check every switch in `switches`, then save a report. Updates `job` as it goes."""
+def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, scope_label, learn=None, snmp=None):
+    """Check every switch in `switches`, then save a report. Updates `job` as it goes.
+
+    snmp: {"creds", "settings"} to read every switch over read-only SNMP instead (`logins` is then ignored and may
+    be {}); None logs in to each one with logins[its protocol]."""
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(switches)}
+        if snmp:
+            job.log("Reading over SNMP (no logins).")
         job.log(f"Checking {scope_label} for ports unused for {months:g}+ months...")
         infos = []
         with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
@@ -587,8 +592,8 @@ def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, sco
             for s in switches:
                 if job.stop_requested.is_set():
                     break
-                futures[pool.submit(_check_unless_stopped, job, s, logins[s["protocol"]], months,
-                                    int(settings.get("timeout", 20)), debug_dir)] = s
+                futures[pool.submit(_check_unless_stopped, job, s, None if snmp else logins[s["protocol"]], months,
+                                    int(settings.get("timeout", 20)), debug_dir, snmp)] = s
             for fut in as_completed(futures):
                 info = fut.result()
                 job.progress["done"] += 1
@@ -597,15 +602,17 @@ def run_job(job, switches, logins, months, settings, reports_dir, debug_dir, sco
                 infos.append(info)
                 c = Counter(p["result"] for p in info["ports"])
                 where = info["address"] if info["name"] == info["address"] else f"{info['name']} ({info['address']})"
+                kept = ""
+                if info["debug_file"]:      # (SNMP keeps the facts it read; a login keeps what the switch printed)
+                    kept = (f" What the switch shared over SNMP is saved in {info['debug_file']}" if snmp
+                            else f" What it printed is saved in {info['debug_file']}")
                 if info["problem"] and not info["ports"]:
-                    job.log(f"Couldn't check {where}: {info['problem']}", "error")
+                    job.log(f"Couldn't check {where}: {info['problem']}{kept}", "error")
                 else:
                     msg = (f"{where}: {len(info['ports'])} ports, {c['INACTIVE']} inactive"
                            + (f", {c['UNSURE']} unsure" if c["UNSURE"] else ""))
                     if info["problem"]:
-                        msg += f". {info['problem']}"
-                        if info["debug_file"]:
-                            msg += f" What it printed is saved in {info['debug_file']}"
+                        msg += f". {info['problem']}" + kept
                     job.log(msg, "warn" if info["problem"] else "info")
         if job.stop_requested.is_set():
             job.state = "stopped"
@@ -654,9 +661,12 @@ def share_learned(job, learn, found):
                 "themselves (only where the list was empty).")
 
 
-def _check_unless_stopped(job, switch, login, months, timeout, debug_dir):
+def _check_unless_stopped(job, switch, login, months, timeout, debug_dir, snmp=None):
     if job.stop_requested.is_set():
         return None
+    if snmp:
+        import snmpread
+        return snmpread.check_switch(switch, snmp["creds"], months, snmp["settings"], debug_dir)
     return check_switch(switch, login, months, timeout, debug_dir)
 
 

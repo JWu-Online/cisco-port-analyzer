@@ -190,7 +190,7 @@ function renderSwitchRows() {
       h("td", {}, h("input", { value: s.location || "", placeholder: "Optional", "aria-label": "Location",
         oninput: e => { s.location = e.target.value; markDirty(); } })),
       h("td", { class: "row-actions" },
-        h("button", { class: "btn small", text: "Test login", onclick: () => testSwitch(s, testRow, testCell) }),
+        h("button", { class: "btn small", text: "Test", title: "Read this switch now (with the Read with choice above) and count its ports", onclick: () => testSwitch(s, testRow, testCell) }),
         h("button", { class: "btn small quiet", text: "Remove", "aria-label": `Remove ${s.name || s.address || "this switch"}`,
           onclick: () => { state.switches.splice(i, 1); markDirty(); renderSwitchRows(); } })),
     ), testRow);
@@ -322,12 +322,15 @@ async function saveSwitches() {
 async function testSwitch(s, row, cell) {
   row.hidden = false;
   cell.className = "test-result";
-  cell.textContent = `Logging into ${s.name || s.address} and reading its ports…`;
+  const snmp = readChoice() === "snmp";
+  cell.textContent = snmp ? `Reading ${s.name || s.address} over SNMP (no login)…`
+    : `Logging into ${s.name || s.address} and reading its ports…`;
   const { ok, data } = await api("/api/test-switch", { switch: s, ...loginPayload() });
   cell.className = "test-result " + (ok && !data.problem ? "ok" : "error");
   if (!ok) { cell.textContent = `Couldn't check it: ${data.message || (data.problems || []).join(" ")}`; return; }
   const up = data.uptime_days !== null ? ` It has been up ${Math.round(data.uptime_days)} days.` : "";
-  cell.textContent = `Logged in to ${data.name} and read ${plural(data.ports, "port")}: ${data.inactive} inactive` +
+  cell.textContent = (snmp ? `Read ${data.name} over SNMP: ` : `Logged in to ${data.name} and read `) +
+    `${plural(data.ports, "port")}: ${data.inactive} inactive` +
     (data.unsure ? `, ${data.unsure} unsure` : "") + `.${up} (${data.seconds}s)` + (data.problem ? ` ${data.problem}` : "");
   // Empty Name and Location fields get what the switch says: its hostname and its SNMP location
   const tr = row.previousElementSibling;
@@ -385,8 +388,14 @@ async function saveSettings() {
 }
 
 // ---------------------------------------------------------------- run
+function readChoice() {
+  return state.readWith ? state.readWith.value() : "snmp";
+}
+
 function loginPayload() {
+  if (readChoice() === "snmp") return { read: "snmp" };     // the app uses the Device tracker's saved SNMP login
   return {
+    read: "cli",
     username: $("#user").value, password: $("#pass").value, secret: $("#secret").value,
     ssh_different: $("#sshDifferent").checked,
     ssh_username: $("#sshUser").value, ssh_password: $("#sshPass").value, ssh_secret: $("#sshSecret").value,
@@ -705,6 +714,9 @@ async function init() {
   $("#sshUser").value = recall("sshUser") || "";
   $("#sshDifferent").checked = recall("sshDifferent") === "1" && !$("#sshDifferentRow").hidden;
   syncSshLogin();
+  // Read with: SNMP (no login) or Log in (CLI); the login fields show only for CLI (static/readwith.js)
+  state.readWith = ReadWith.setup($("#readWith"), { tab: "analyzer", saved: data.settings.read_with,
+                                                    snmpLogin: data.snmp_login, cli: [$("#cliLogin")] });
 
   $("#scope").addEventListener("change", e => { state.scope = e.target.value; remember("scope", state.scope); refreshScopeHint(); });
   $("#months").addEventListener("input", refreshScopeHint);

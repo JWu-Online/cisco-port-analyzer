@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Access points{% if data.created %} {{ data.created }}{% endif %} - Port Analyzer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='12' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='13' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='20' y='12' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='6' y='19' width='5' height='4' fill='%234A5662'/%3E%3Crect x='13' y='19' width='5' height='4' fill='%23eb6834'/%3E%3Crect x='20' y='19' width='5' height='4' fill='%234A5662'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    /* Two categorical slots, each always with its word: blue "Announced", orange "By MAC". A row to check
+       carries a "!" and the words of what to check. */
+    :root { --how-announced: #2a78d6; --how-mac: #eb6834; }
+    @media (prefers-color-scheme: dark) { :root { --how-announced: #3987e5; --how-mac: #d95926; } }
+    .topbar-row .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .demo-note { margin-top: 8px; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .tile { background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--radius);
+            padding: 12px 14px; display: grid; gap: 2px; }
+    .tile .label { font-size: 0.85rem; color: var(--ink-2); display: flex; align-items: center; gap: 7px; }
+    .tile .value { font-size: 1.7rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .tile .note { font-size: 0.78rem; color: var(--ink-3); }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
+    .how-announced { background: var(--how-announced); } .how-mac { background: var(--how-mac); }
+    .split { align-items: start; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .counts { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    .counts td { padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
+    .counts td.n { text-align: right; font-variant-numeric: tabular-nums; width: 4em; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; }
+    .controls .field { margin: 0; min-width: 180px; }
+    .controls .grow { flex: 1 1 260px; }
+    .controls .check { margin: 0 0 8px; }
+    .shown { font-size: 0.9rem; color: var(--ink-2); margin-top: 10px; }
+    .tbl-wrap { overflow-x: auto; margin-top: 8px; }
+    table.t { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    table.t th { text-align: left; font-weight: 600; color: var(--ink-2); padding: 0; border-bottom: 1px solid var(--line);
+                 white-space: nowrap; }
+    table.t th button { all: unset; cursor: pointer; display: block; padding: 6px 8px; }
+    table.t th button:focus-visible { outline: 2px solid var(--focus); }
+    table.t td { padding: 5px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; white-space: nowrap; }
+    table.t td.wrap { white-space: normal; min-width: 260px; }
+    .how { display: inline-flex; align-items: center; gap: 6px; }
+    .warn-mark { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+                 box-shadow: inset 0 0 0 2px var(--danger); color: var(--danger); font: 700 10px/1 var(--sans);
+                 margin-right: 6px; vertical-align: -3px; }
+    .muted { color: var(--ink-3); }
+    .empty-filter { padding: 22px; text-align: center; color: var(--ink-3); }
+    ul.plain { margin: 6px 0 0; padding-left: 18px; }
+    @media print {
+      .no-print, .controls, .topbar-row .actions { display: none !important; }
+      body { background: #fff; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link no-print" href="/aps">&larr; Access points</a>
+    <div class="topbar-row">
+      <h1>Access points</h1>
+      <div class="actions">
+        {% if run %}<a class="btn" href="/aps/download/{{ run }}">Access points CSV</a>{% endif %}
+        <button class="btn" id="printBtn">Print / Save PDF</button>
+      </div>
+    </div>
+    <p>{{ data.scope }} · read {{ data.created }} · {{ data.read }} switch{{ "" if data.read == 1 else "es" }} read over SNMP</p>
+    {% if data.demo %}<div class="notice warn demo-note"><p>A made-up building, to show what the page looks like. Nothing was read.</p></div>{% endif %}
+  </header>
+
+  <main>
+    <section class="tiles" aria-label="Totals">
+      <div class="tile"><span class="label">Access points</span><span class="value">{{ data.summary.total }}</span>
+        <span class="note">on {{ data.read }} switch{{ "" if data.read == 1 else "es" }}</span></div>
+      <div class="tile"><span class="label"><i class="dot how-announced"></i>Announced themselves</span>
+        <span class="value">{{ data.summary.announced }}</span><span class="note">name, model and IP known</span></div>
+      <div class="tile"><span class="label"><i class="dot how-mac"></i>Found by MAC maker</span>
+        <span class="value">{{ data.summary.by_mac }}</span><span class="note">MAC address only; confirm on site</span></div>
+      <div class="tile"><span class="label"><i class="warn-mark">!</i>To check before replacing</span>
+        <span class="value">{{ data.summary.to_check }}</span><span class="note">slow port, or no power from the switch</span></div>
+    </section>
+
+    {% if data.failed or data.notes %}
+    <section class="panel">
+      {% if data.failed %}
+      <div class="notice error"><p><strong>{{ data.failed|length }} switch{{ "" if data.failed|length == 1 else "es" }} couldn't be read</strong>, so access points on {{ "it" if data.failed|length == 1 else "them" }} are missing:</p>
+        <ul class="plain">{% for f in data.failed %}<li>{{ f.name if f.name == f.address else f.name ~ " (" ~ f.address ~ ")" }}: {{ f.problem }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      {% if data.notes %}
+      <div class="notice warn"{% if data.failed %} style="margin-top:10px"{% endif %}><ul class="plain">{% for n in data.notes %}<li>{{ n }}</li>{% endfor %}</ul></div>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="split">
+      <div class="panel">
+        <div class="panel-head"><h2>By building</h2></div>
+        <table class="counts"><tbody>
+          {% for name, n in data.summary.by_building %}<tr><td>{{ name }}</td><td class="n">{{ n }}</td></tr>{% else %}<tr><td class="muted">None found.</td><td></td></tr>{% endfor %}
+        </tbody></table>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>By model</h2></div>
+        <table class="counts"><tbody>
+          {% for name, n in data.summary.by_model %}<tr><td>{{ name }}</td><td class="n">{{ n }}</td></tr>{% else %}<tr><td class="muted">None found.</td><td></td></tr>{% endfor %}
+        </tbody></table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="controls">
+        <label class="field"><span>Building</span><select id="building"></select></label>
+        <label class="field"><span>Found by</span><select id="how">
+          <option value="">Either way</option><option value="announced">Announced themselves</option>
+          <option value="mac">Found by MAC maker</option></select></label>
+        <label class="field grow"><span>Find</span>
+          <input id="q" type="search" placeholder="Switch, port, description, AP name, model, MAC or IP" autocomplete="off"></label>
+        <label class="check"><input type="checkbox" id="onlyCheck"> <span>Only ones to check</span></label>
+      </div>
+      <p class="shown" id="shown"></p>
+      <div class="tbl-wrap">
+        <table class="t" id="table"><thead><tr id="headRow"></tr></thead><tbody id="body"></tbody></table>
+        <p class="empty-filter" id="none" hidden>No access points match.</p>
+      </div>
+      <p class="hint" style="margin-top:12px">Prefixes looked for: <span class="mono">{{ data.prefixes|join(", ") }}</span>{% if data.learned %}; added for this run from access points that announced themselves: <span class="mono">{{ data.learned|join(", ") }}</span>{% endif %}. Ports with more than {{ data.busy }} MAC addresses are taken as uplinks.</p>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var APS = {{ data.aps|tojson }};
+    // The table's columns, in order (Flask's tojson sorts keys, so the order lives in this array)
+    var COLS = [["switch", "Switch"], ["port", "Port"], ["description", "Port description"], ["name", "AP name"],
+                ["model", "Model"], ["found_by", "Found by"], ["speed", "Speed"], ["poe", "PoE"], ["poe_class", "PoE class"],
+                ["check", "Check before replacing"], ["status", "Status"], ["vlan", "VLAN"], ["mac", "AP MAC"], ["ip", "AP IP"]];
+    var $ = function (s) { return document.querySelector(s); };
+    var sort = { key: "", dir: 1 };
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function portKey(p) { return String(p || "").replace(/\d+/g, function (n) { return ("0000" + n).slice(-5); }); }
+    function value(a, key) {
+      if (key === "speed") return a.speed_mb || 0;
+      if (key === "port") return portKey(a.port);
+      if (key === "switch") return (a.building + " " + a.switch).toLowerCase() + " " + portKey(a.port);
+      return String(a[key] || "").toLowerCase();
+    }
+
+    var buildings = [];
+    APS.forEach(function (a) { if (buildings.indexOf(a.building) < 0) buildings.push(a.building); });
+    buildings.sort();
+    $("#building").appendChild(el("option", { value: "*" }, "Every building"));
+    buildings.forEach(function (b) { $("#building").appendChild(el("option", { value: b }, b || "(no building)")); });
+
+    COLS.forEach(function (c) {
+      var th = el("th", { scope: "col" });
+      var b = el("button", { type: "button", "data-key": c[0] }, c[1]);
+      b.addEventListener("click", function () {
+        sort.dir = sort.key === c[0] ? -sort.dir : 1;
+        sort.key = c[0];
+        render();
+      });
+      th.appendChild(b);
+      $("#headRow").appendChild(th);
+    });
+
+    function render() {
+      var b = $("#building").value, how = $("#how").value, q = $("#q").value.trim().toLowerCase();
+      var only = $("#onlyCheck").checked;
+      var rows = APS.filter(function (a) {
+        if (b !== "*" && a.building !== b) return false;
+        if (how && a.how !== how) return false;
+        if (only && !a.check) return false;
+        if (!q) return true;
+        return [a.switch, a.address, a.port, a.description, a.name, a.model, a.mac, a.ip, a.location]
+          .join(" ").toLowerCase().indexOf(q) >= 0;
+      });
+      if (sort.key) {
+        rows.sort(function (x, y) {
+          var vx = value(x, sort.key), vy = value(y, sort.key);
+          return (vx < vy ? -1 : vx > vy ? 1 : 0) * sort.dir;
+        });
+      }
+      Array.prototype.forEach.call(document.querySelectorAll("#headRow button"), function (btn) {
+        var k = btn.getAttribute("data-key");
+        btn.parentNode.setAttribute("aria-sort", k === sort.key ? (sort.dir > 0 ? "ascending" : "descending") : "none");
+        btn.textContent = COLS.filter(function (c) { return c[0] === k; })[0][1] + (k === sort.key ? (sort.dir > 0 ? " ▲" : " ▼") : "");
+      });
+      var body = $("#body");
+      body.textContent = "";
+      rows.forEach(function (a) {
+        var tr = el("tr");
+        COLS.forEach(function (c) {
+          var td = el("td");
+          if (c[0] === "switch") {
+            td.appendChild(el("span", {}, a.switch));
+            if (a.switch !== a.address) td.appendChild(el("span", { "class": "muted" }, " " + a.address));
+          } else if (c[0] === "found_by") {
+            var s = el("span", { "class": "how" });
+            s.appendChild(el("i", { "class": "dot how-" + a.how }));
+            s.appendChild(document.createTextNode(a.found_by));
+            td.appendChild(s);
+          } else if (c[0] === "check") {
+            td.className = "wrap";
+            if (a.check) { td.appendChild(el("i", { "class": "warn-mark", "aria-hidden": "true" }, "!")); }
+            td.appendChild(document.createTextNode(a.check));
+          } else if (c[0] === "mac" || c[0] === "ip") {
+            td.className = "mono";
+            td.textContent = a[c[0]] || "";
+          } else {
+            td.textContent = a[c[0]] || "";
+          }
+          tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+      $("#none").hidden = rows.length > 0;
+      $("#shown").textContent = rows.length === APS.length ? "Showing all " + APS.length + "."
+        : "Showing " + rows.length + " of " + APS.length + ".";
+    }
+
+    ["#building", "#how", "#onlyCheck"].forEach(function (s) { $(s).addEventListener("change", render); });
+    $("#q").addEventListener("input", render);
+    $("#printBtn").addEventListener("click", function () { window.print(); });
+    render();
+  })();
+  </script>
+</body>
+</html>

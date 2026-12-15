@@ -23,7 +23,10 @@ from mock_switch import MockCLI, TelnetSwitch  # noqa: E402
 import topology as T  # noqa: E402
 from topology_demo import demo_outputs, dell_demo_outputs  # noqa: E402
 import samples as S  # noqa: E402
+import snmp_fakes as F  # noqa: E402
 import app as webapp  # noqa: E402
+
+F.install_keyring()          # a pretend Credential Manager: the real one is never read or written
 
 NOW = datetime(2026, 11, 16, 9, 0)
 SIX_MONTHS = timedelta(days=6 * T.DAYS_PER_MONTH)
@@ -658,7 +661,7 @@ def end_to_end():
         {"address": f"127.0.0.1:{dell.port}", "type": "5548P", "protocol": "telnet", "building": "B Building"},
         {"address": f"127.0.0.1:{aruba.port}", "type": "S3500", "protocol": "telnet"}]}, **base)
     client.post("/api/settings", json={"default_protocol": "telnet", "parallel": 4, "timeout": 10}, **base)
-    login = {"username": "netops", "password": "sw-pass", "secret": "en-secret"}
+    login = {"read": "cli", "username": "netops", "password": "sw-pass", "secret": "en-secret"}
 
     ok &= check("form page loads", client.get("/topology", **base).status_code == 200)
     ok &= check("main page links to it", b'href="/topology"' in client.get("/", **base).data)
@@ -718,6 +721,10 @@ def end_to_end():
         ok &= check("test, then the result (asked again while running), then errors and power", sent == [
             "test cable-diagnostics tdr interface Gi1/0/5", "show cable-diagnostics tdr interface Gi1/0/5",
             "show cable-diagnostics tdr interface Gi1/0/5", "show interfaces Gi1/0/5", "show power inline Gi1/0/5"], sent)
+        r = client.post("/api/topology/cable-test", json={"address": addr, "port": "Gi1/0/5", **login, "read": "snmp"},
+                        **base)
+        ok &= check("the cable test always logs in, whatever the page was read with", r.status_code == 200
+                    and r.json.get("verdict") == "problem", r.json)
         r = client.post("/api/topology/cable-test", json={"address": addr, "port": "Te1/1/1", **login}, **base)
         ok &= check("a port that can't be tested -> the switch's own words", r.status_code == 409
                     and "not supported" in r.json["problems"][0], r.json)
@@ -752,9 +759,10 @@ def end_to_end():
     r = client.post("/api/topology", json={"address": f"127.0.0.1:{aruba.port}", **login}, **base)
     ok &= check("an Aruba in the switch list is refused", r.status_code == 400 and "Aruba" in r.json["problems"][0],
                 r.json)
-    r = client.post("/api/topology", json={"address": addr, "username": "netops"}, **base)
+    r = client.post("/api/topology", json={"address": addr, "username": "netops", "read": "cli"}, **base)
     ok &= check("no password -> asked for it", r.status_code == 400 and "password" in r.json["problems"][0])
-    r = client.post("/api/topology", json={"address": addr, "username": "netops", "password": "wrong"}, **base)
+    r = client.post("/api/topology", json={"address": addr, "username": "netops", "password": "wrong", "read": "cli"},
+                    **base)
     ok &= check("wrong password -> friendly error", r.status_code == 502 and "login failed" in r.json["problems"][0],
                 r.json)
     ok &= check("pages outside the folder can't be opened",
@@ -769,14 +777,289 @@ def end_to_end():
                     for p in Path(webapp.DATA_DIR).rglob("*") if p.is_file())
     ok &= check("no password written to disk",
                 not any(pw in saved for pw in ("sw-pass", "en-secret", "FAKE-SECRET-HASH", "FAKE-COMMUNITY")))
+    ok &= check("the CLI choice was remembered for this tab",
+                webapp.load_settings().get("read_with", {}).get("topology") == "cli")
+    ok &= snmp_draw(client, base, addr, f"127.0.0.1:{aruba.port}", cli)
     stack.stop()
     dell.stop()
     aruba.stop()
     return ok
 
 
+def snmp_draw(client, base, addr, aruba_addr, cli):
+    """Read with: SNMP (no login): the stack drawn from its SNMP tables; never a telnet/SSH session."""
+    ok = True
+    print("\nDrawing a stack over SNMP")
+    F.forget_login()
+    with F.SnmpSwitches(dead={"10.0.9.9"}) as fake:
+        for body in ({"address": addr, "months": 6, "read": "snmp"}, {"address": addr, "months": 6}):
+            r = client.post("/api/topology", json=body, **base)
+            ok &= check(f"no SNMP login saved -> refused with the Device tracker sentence ({body.get('read', 'read missing')})",
+                        r.status_code == 400
+                        and r.json.get("problems") == ["Set up the SNMP login on the Device tracker tab first."]
+                        and not fake.asked, r.json)
+        F.save_login()
+        before = len(cli.commands)
+        r = client.post("/api/topology", json={"address": addr, "months": 6, "read": "snmp"}, **base)
+        ok &= check("stack read over SNMP and drawn, no password typed", r.status_code == 200 and r.json.get("ok"), r.json)
+        page = client.get(r.json["url"], **base).data.decode("utf-8") if r.status_code == 200 else ""
+        ok &= check("the page: its SNMP name, where it is, and says port configs need a login",
+                    "C449_2960S" in page and "E Building, E3 IDF" in page and "Log in (CLI) to see port configs." in page)
+        ok &= check("the switch list's protocol is kept for the cable test", '"protocol": "telnet"' in page)
+        ok &= check("no telnet/SSH session was opened", fake.logins == [] and len(cli.commands) == before, fake.logins)
+        ok &= check("asked with the saved SNMP login", fake.asked and fake.asked[-1][0] == addr
+                    and fake.asked[-1][1].get("community") == F.COMMUNITY, fake.asked[-1:])
+        r = client.post("/api/topology", json={"address": "10.0.9.9", "months": 6, "read": "snmp"}, **base)
+        ok &= check("a stack that doesn't answer SNMP -> its problem, no login", r.status_code == 502
+                    and "over SNMP" in r.json["problems"][0] and fake.logins == [], r.json)
+        r = client.post("/api/topology", json={"address": aruba_addr, "read": "snmp"}, **base)
+        ok &= check("an Aruba is still refused", r.status_code == 400 and "Aruba" in r.json["problems"][0], r.json)
+    ok &= check("the SNMP choice was remembered", webapp.load_settings()["read_with"]["topology"] == "snmp")
+    ok &= check("the form has the Read with choice and the cable test says it logs in",
+                'name="readWith"' in client.get("/topology", **base).data.decode("utf-8")
+                and "Log in and run cable test" in client.get("/topology/demo", **base).data.decode("utf-8"))
+    return ok
+
+
+def snmp_stack():
+    """Stack topology from SNMP facts: same page data, no configs, never a login."""
+    import snmpread as R
+    import snmp_samples as SS
+    ok = True
+    print("\nStack topology over SNMP")
+    switch = {"address": "10.0.1.11", "type": "cisco_ios"}
+    facts = R.read_facts(SS.walker(SS.catalyst_stack()), switch)
+    data, hist = T.build_stack_snmp(facts, "10.0.1.11", 6, now=NOW, where="C449")
+    cli_data = T.build_stack(demo_outputs(), "demo", 6, now=NOW)[0]
+    ok &= check("every key build_stack returns", set(cli_data) <= set(data), set(cli_data) - set(data))
+    ok &= check("read is snmp, no configs", data["read"] == "snmp" and data["has_config"] is False,
+                (data.get("read"), data.get("has_config")))
+    ok &= check("vendor and host", data["vendor"] == "cisco_ios" and data["host"] == "10.0.1.11"
+                and data["where"] == "C449" and data["hostname"] == "C449_2960S", (data["vendor"], data["hostname"]))
+    ok &= check("2 members, 48 port slots each", [m["number"] for m in data["members"]] == [1, 2]
+                and all(m["port_count"] == 48 and len(m["ports"]) == 48 for m in data["members"]),
+                [(m["number"], m["port_count"], len(m["ports"])) for m in data["members"]])
+    m1, m2 = data["members"]
+    ok &= check("models from the stack members", m1["model"] == "WS-C2960S-48FPS-L"
+                and m2["model"] == "WS-C2960S-48LPS-L", (m1["model"], m2["model"]))
+    ok &= check("roles and states in the page's words", (m1["role"], m1["state"], m2["role"]) == ("Active", "Ready", "Member"),
+                (m1["role"], m1["state"], m2["role"]))
+    ok &= check("member uptime shown", bool(m1["uptime"]), m1["uptime"])
+    by = {p["name"]: p for m in data["members"] for p in m["ports"] if not p.get("absent")}
+    ok &= check("front-panel ports only (no uplink slot, no VLAN interface)",
+                sorted(by) == ["Gi1/0/1", "Gi1/0/2", "Gi1/0/3", "Gi1/0/4", "Gi2/0/1"], sorted(by))
+    g1 = by["Gi1/0/1"]
+    ok &= check("Gi1/0/1: VLAN 10, active, connected", (g1["vlan"], g1["activity"], g1["status"], g1["up_now"])
+                == ("10", "active", "connected", True), g1)
+    ok &= check("Gi1/0/1: speed and duplex as text", (g1["speed"], g1["duplex"]) == ("1000", "Full"),
+                (g1["speed"], g1["duplex"]))
+    ok &= check("Gi1/0/1: no config, no copy", not any(k in g1 for k in ("config", "ifname", "copy", "removed")),
+                sorted(g1))
+    ok &= check("Gi1/0/1: PoE delivering -> powering note", any(n.startswith("Powering") for n in g1["notes"]),
+                g1["notes"])
+    g4 = by["Gi1/0/4"]
+    ok &= check("Gi1/0/4: down 6400 s ago -> active by the SNMP rule, notconnect",
+                (g4["activity"], g4["status"]) == ("active", "notconnect") and "(SNMP)" in g4["why"], g4)
+    g21 = by["Gi2/0/1"]
+    ok &= check("Gi2/0/1: down since a 100-day start -> unsure", g21["activity"] == "unsure", g21)
+    s = data["summary"]
+    ok &= check("summary counts add up", s["total"] == s["active"] + s["inactive"] + s["unsure"] == 5
+                and s["up_now"] == 3 and sum(m["counts"]["active"] for m in data["members"]) == s["active"], s)
+    ok &= check("PoE budget per member", m1["poe"] == {"available": 370.0, "used": 60.0, "remaining": 310.0}
+                and m2["poe"] == {"available": 370.0, "used": 0.0, "remaining": 370.0}, (m1["poe"], m2["poe"]))
+    ok &= check("PoE fault on Gi2/0/1 flagged", [i["title"] for i in g21["issues"]] == ["PoE fault"], g21["issues"])
+    ok &= check("stack ports from SNMP", [(sp["status"], sp["neighbor"]) for sp in m1["stack_ports"]]
+                == [("OK", "2"), ("OK", "2")], m1["stack_ports"])
+    ok &= check("two stack cables, both OK", len(data["links"]) == 2 and all(l["ok"] for l in data["links"]),
+                data["links"])
+    ok &= check("ring whole: no broken warning", not any("Stack ring is broken" in w for w in data["warnings"]),
+                data["warnings"])
+    ok &= check("voice VLAN shown as Tagged on an access port", g1.get("tagged") == ["40"]
+                and "tagged" not in by["Gi1/0/2"], (g1.get("tagged"), by["Gi1/0/2"].get("tagged")))
+    ok &= check("VLAN names and legend (with the voice VLAN's name)", data["vlan_names"] == {"10": "Data", "40": "Voice"}
+                and [v["vlan"] for v in data["vlans"]] == ["10"], (data["vlan_names"], data["vlans"]))
+    ok &= check("history counted the run", data["history_runs"] == 1 and hist["runs"] == 1
+                and "Gi1/0/1" in hist["ports"], hist)
+
+    broken = SS.catalyst_stack()
+    broken[None][f"{R.CSW_STACK_PORT}.1.102"] = 2            # Switch 1 stack port 2 down
+    bdata, _ = T.build_stack_snmp(R.read_facts(SS.walker(broken), switch), "10.0.1.11", 6, now=NOW)
+    ok &= check("a broken stack port -> 'Stack ring is broken'",
+                bdata["warnings"] and bdata["warnings"][0].startswith("Stack ring is broken: Switch 1 port 2 is DOWN"),
+                bdata["warnings"])
+    ok &= check("... and that cable is drawn as down", sorted(l["ok"] for l in bdata["links"]) == [False, True],
+                bdata["links"])
+
+    gaps = dict(facts, missing=[{"table": "vlans", "text": "VLANs (no VLAN MIB answered)"},
+                                {"table": "poe", "text": "PoE (power MIB) (no answer: timeout)"},
+                                {"table": "chassis", "text": "Chassis ID (no answer: timeout)"},
+                                {"table": "uptime", "text": "Engine time (no answer: timeout)"},
+                                {"table": "hardware", "text": "Hardware (no entity MIB answered)"},
+                                {"table": "stack", "text": "Stack ports (StackWise MIB) (no answer: timeout)"}])
+    gdata, _ = T.build_stack_snmp(gaps, "10.0.1.11", 6, now=NOW)
+    ok &= check("missing notes -> one 'Not shared over SNMP' warning, only the tables this page uses",
+                [w for w in gdata["warnings"] if w.startswith("Not shared over SNMP")]
+                == ["Not shared over SNMP: VLANs (no VLAN MIB answered); PoE (power MIB) (no answer: timeout); "
+                    "Hardware (no entity MIB answered); Stack ports (StackWise MIB) (no answer: timeout)."],
+                gdata["warnings"])
+    novlan = json_copy(facts)
+    for p in novlan["ports"].values():
+        p["vlan"] = ""
+    ndata, _ = T.build_stack_snmp(novlan, "10.0.1.11", 6, now=NOW)
+    ok &= check("no VLAN -> '?'", {p["vlan"] for m in ndata["members"] for p in m["ports"] if not p.get("absent")}
+                == {"?"})
+
+    # history: seen up by an earlier run, then down with no last-change time
+    first, h = T.build_stack_snmp(facts, "10.0.1.11", 6, now=NOW - timedelta(days=10))
+    later = json_copy(facts)
+    later["ports"]["Gi1/0/1"].update(oper="down", last_change=None)
+    second, h = T.build_stack_snmp(later, "10.0.1.11", 6, history=h, now=NOW)
+    g = next(p for p in second["members"][0]["ports"] if p.get("name") == "Gi1/0/1")
+    ok &= check("history reused: seen up by the earlier run", second["history_runs"] == 2
+                and g["activity"] == "active" and g["why"].startswith("Seen up on"), (second["history_runs"], g))
+
+    # the page: no config blocks, no copy buttons, and it says how to get them
+    html = T.render_html(data)
+    ok &= check("page says 'Log in (CLI) to see port configs.'", "Log in (CLI) to see port configs." in html)
+    ok &= check("page has no copy buttons", not any(s in html for s in (
+        'id="d-copy-script"', 'id="mv-copy"', 'id="move-btn"', "Copy for the new port", "Copy config for the new switch")))
+    cli_html = T.render_html(cli_data)
+    ok &= check("CLI page unchanged: copy buttons there, no SNMP line",
+                all(s in cli_html for s in ('id="d-copy-script"', 'id="mv-copy"', 'id="move-btn"'))
+                and "Log in (CLI) to see port configs." not in cli_html and "read" not in cli_data)
+    _, demo_html, _ = T.run_demo(save=False)
+    _, dell_demo_html, _ = T.run_demo(save=False, vendor="dell_powerconnect")
+    ok &= check("both demos still draw with their copy buttons",
+                'id="d-copy-script"' in demo_html and 'id="d-copy-script"' in dell_demo_html)
+
+    # Dell: no stack cables over SNMP
+    dfacts = R.read_facts(SS.walker(SS.dell()), {"address": "10.0.2.12", "type": "dell_powerconnect"})
+    ddata, _ = T.build_stack_snmp(dfacts, "10.0.2.12", 6, now=NOW)
+    ok &= check("Dell: the stack cable warning",
+                "Dell stack cables aren't shared over SNMP. Log in (CLI) to see them." in ddata["warnings"]
+                and ddata["links"] == [], ddata["warnings"])
+    dby = {p["name"]: p for m in ddata["members"] for p in m["ports"] if not p.get("absent")}
+    ok &= check("Dell: one member numbered from its ports, VLAN 20, vendor dell",
+                [m["number"] for m in ddata["members"]] == [1] and ddata["vendor"] == "dell_powerconnect"
+                and dby["Gi1/0/1"]["vlan"] == "20" and dby["Gi1/0/3"]["vlan"] == "trunk", (ddata["members"][0]["number"], dby))
+    ok &= check("Dell: a port with no traffic since start is unsure", dby["Gi1/0/3"]["activity"] == "unsure", dby["Gi1/0/3"])
+
+    # run_topology_snmp: reads over SNMP, saves the history and the page, never logs in
+    real_read, real_connect = R.read, T.sw.connect
+    asked = []
+
+    def fake_read(sw_row, creds, settings):
+        asked.append((dict(sw_row), creds, settings))
+        return json_copy(facts) if sw_row["address"] != "10.0.9.9" else R._empty(sw_row, "No answer from 10.0.9.9.")
+
+    def no_login(*a, **k):
+        raise AssertionError("a telnet/SSH session was opened")
+
+    R.read, T.sw.connect = fake_read, no_login
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix="pa-topo-snmp-"))
+        d1, h1, path1 = T.run_topology_snmp("10.0.1.11", "cisco_ios", "CREDS", {"timeout": 2}, 6, tmp, "C449")
+        d2, h2, path2 = T.run_topology_snmp("10.0.1.11", "cisco_ios", "CREDS", {"timeout": 2}, 6, tmp, "C449",
+                                            protocol="ssh")
+        ok &= check("protocol stored for the cable test", d2.get("protocol") == "ssh"
+                    and '"protocol": "ssh"' in Path(path2).read_text(encoding="utf-8"), d2.get("protocol"))
+        ok &= check("run_topology_snmp asked snmpread for the switch",
+                    asked[0][0]["address"] == "10.0.1.11" and asked[0][0]["type"] == "cisco_ios"
+                    and asked[0][1] == "CREDS" and asked[0][2] == {"timeout": 2}, asked[0])
+        ok &= check("history saved and reused (second run counts as a run)",
+                    d1["history_runs"] == 1 and d2["history_runs"] == 2 and h2["runs"] == 2
+                    and T.load_history(tmp, "10.0.1.11")["runs"] == 2, (d1["history_runs"], d2["history_runs"]))
+        ok &= check("page saved", Path(path2).exists() and "Log in (CLI) to see port configs."
+                    in Path(path2).read_text(encoding="utf-8"), path2)
+        try:
+            T.run_topology_snmp("10.0.9.9", "cisco_ios", "CREDS", {}, 6, tmp, "")
+            failed = ""
+        except ValueError as exc:
+            failed = str(exc)
+        ok &= check("an SNMP problem -> ValueError, no login", failed == "No answer from 10.0.9.9.", failed)
+    finally:
+        R.read, T.sw.connect = real_read, real_connect
+
+    # stack ports: only an explicit down / forcedDown breaks the ring
+    odd = SS.catalyst_stack()
+    odd[None][f"{R.CSW_STACK_PORT}.1.102"] = 7               # a status the MIB doesn't define
+    odata, _ = T.build_stack_snmp(R.read_facts(SS.walker(odd), switch), "10.0.1.11", 6, now=NOW)
+    ok &= check("unknown stack port status: no 'ring is broken'",
+                not any("Stack ring is broken" in w for w in odata["warnings"]), odata["warnings"])
+    forced = SS.catalyst_stack()
+    forced[None][f"{R.CSW_STACK_PORT}.1.104"] = 3            # forcedDown
+    fdata, _ = T.build_stack_snmp(R.read_facts(SS.walker(forced), switch), "10.0.1.11", 6, now=NOW)
+    ok &= check("forcedDown stack port: ring is broken",
+                fdata["warnings"] and fdata["warnings"][0].startswith("Stack ring is broken: Switch 2 port 2 is DOWN"),
+                fdata["warnings"])
+
+    ok &= snmp_undated()
+    return ok
+
+
+def snmp_undated():
+    """A down port SNMP can't date is never Inactive, even on a switch up for 400 days."""
+    import snmpread as R
+    import snmp_samples as SS
+    ok = True
+    print("\nStack topology over SNMP: ports SNMP can't date")
+    days400 = 400 * 86400
+
+    def long_up(sample, vendor, address):
+        facts = R.read_facts(SS.walker(sample), {"address": address, "type": vendor})
+        facts.update(uptime_s=days400, uptime_ticks=days400 * 100)
+        return facts
+
+    def port(data, name):
+        return next(p for m in data["members"] for p in m["ports"] if p.get("name") == name)
+
+    base = long_up(SS.catalyst_stack(), "cisco_ios", "10.0.1.11")
+    never = json_copy(base)
+    never["ports"]["Gi2/0/1"]["last_change"] = 0
+    p = port(T.build_stack_snmp(never, "10.0.1.11", 6, now=NOW)[0], "Gi2/0/1")
+    ok &= check("down since a 400-day start (never) -> inactive", p["activity"] == "inactive", p)
+
+    cases = {}
+    later = json_copy(base)
+    later["ports"]["Gi2/0/1"]["last_change"] = days400 * 100 + 5000          # after sysUpTime
+    cases["ifLastChange > sysUpTime"] = later
+    gone = json_copy(base)
+    gone["ports"]["Gi2/0/1"]["last_change"] = None
+    cases["no ifLastChange"] = gone
+    wrapped = json_copy(base)
+    wrapped.update(uptime_s=600 * 86400, uptime_ticks=100 * 86400 * 100)    # sysUpTime wrapped, engine time didn't
+    wrapped["ports"]["Gi2/0/1"]["last_change"] = 50 * 86400 * 100
+    cases["wrapped sysUpTime"] = wrapped
+    for label, facts in cases.items():
+        data, _ = T.build_stack_snmp(facts, "10.0.1.11", 6, now=NOW)
+        p = port(data, "Gi2/0/1")
+        ok &= check(f"{label} -> unsure, with SNMP's reason", p["activity"] == "unsure" and "(SNMP)" in p["why"], p)
+        ok &= check(f"{label}: no 'only been up' warning for it",
+                    not any("has only been up" in w for w in data["warnings"]), data["warnings"])
+
+    dell = long_up(SS.dell(), "dell_powerconnect", "10.0.2.12")
+    dell["ports"]["Gi1/0/2"].update(oper="down")                              # traffic since boot, now down
+    ddata, _ = T.build_stack_snmp(dell, "10.0.2.12", 6, now=NOW)
+    ok &= check("Dell: down port with traffic since a 400-day start -> unsure",
+                port(ddata, "Gi1/0/2")["activity"] == "unsure", port(ddata, "Gi1/0/2"))
+    ok &= check("Dell: down port with no traffic since a 400-day start -> inactive",
+                port(ddata, "Gi1/0/3")["activity"] == "inactive", port(ddata, "Gi1/0/3"))
+
+    # an old sighting in the history doesn't make an undated port inactive either
+    hist = T.empty_history("10.0.1.11")
+    hist["ports"]["Gi2/0/1"] = {"last_seen_up": (NOW - timedelta(days=300)).isoformat(timespec="seconds")}
+    p = port(T.build_stack_snmp(gone, "10.0.1.11", 6, history=hist, now=NOW)[0], "Gi2/0/1")
+    ok &= check("undated port seen up 300 days ago -> still unsure", p["activity"] == "unsure"
+                and p["last_active"] == (NOW - timedelta(days=300)).strftime("%Y-%m-%d"), p)
+    hist["ports"]["Gi2/0/1"] = {"last_seen_up": (NOW - timedelta(days=20)).isoformat(timespec="seconds")}
+    p = port(T.build_stack_snmp(gone, "10.0.1.11", 6, history=hist, now=NOW)[0], "Gi2/0/1")
+    ok &= check("undated port seen up 20 days ago -> active (history wins)", p["activity"] == "active", p)
+    return ok
+
+
 def main():
-    ok = parsers()
+    ok = snmp_stack()
+    ok &= parsers()
     ok &= dell_and_translation()
     ok &= chassis()
     ok &= health()

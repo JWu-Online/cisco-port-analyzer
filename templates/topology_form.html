@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/picker.js"></script>
   <script src="/static/saved.js"></script>
+  <script src="/static/readwith.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -23,7 +24,7 @@
         <label class="field"><span>Stack</span><select id="stack"></select></label>
         <div class="login-grid" id="manual" hidden>
           <label class="field"><span>Address</span><input id="address" class="mono" placeholder="10.99.4.11" autocomplete="off"></label>
-          <label class="field"><span>Connect with</span>
+          <label class="field" id="protocolField"><span>Connect with</span>
             <select id="protocol"><option value="telnet">Telnet</option><option value="ssh">SSH</option></select>
           </label>
           <label class="field"><span>Switch type</span>
@@ -39,13 +40,23 @@
 
       <section class="panel" aria-labelledby="loginTitle">
         <div class="panel-head">
-          <h2 id="loginTitle">Log in and draw</h2>
-          <p>Passwords are only kept in memory for this run, never saved.</p>
+          <h2 id="loginTitle">Draw</h2>
         </div>
-        <div class="login-grid">
-          <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
-          <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
-          <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+        <fieldset class="read-with" id="readWith">
+          <legend>Read with:</legend>
+          <label class="check"><input type="radio" name="readWith" value="snmp">
+            <span><strong>SNMP (no login)</strong><small>Reads the stack with the Device tracker's saved SNMP login. Read-only, nothing to type. Port configs (and Dell stack cables) need a login.</small></span></label>
+          <label class="check"><input type="radio" name="readWith" value="cli">
+            <span><strong>Log in (CLI)</strong><small>Logs in to the stack over telnet or SSH with the login you type below, and also copies each port's config.</small></span></label>
+          <p class="notice error snmp-missing" aria-live="polite" hidden>Set up the SNMP login on the <a href="/tracker">Device tracker tab</a> first.</p>
+        </fieldset>
+        <div class="login-box" id="cliLogin">
+          <p class="hint">Passwords are only kept in memory for this run, never saved.</p>
+          <div class="login-grid">
+            <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+            <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+            <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
         </div>
         <div class="actions">
           <button class="btn primary big" id="drawBtn">Draw stack</button>
@@ -70,6 +81,7 @@
   (function () {
     "use strict";
     var $ = function (s) { return document.querySelector(s); };
+    var readWith = null;             // Read with: SNMP (no login) or Log in (CLI) (static/readwith.js)
     function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
     function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
     function el(tag, props, text) {
@@ -122,6 +134,8 @@
       $("#protocol").value = (state.settings && state.settings.default_protocol) || "telnet";
       $("#months").value = (state.settings && state.settings.months) || 6;
       $("#user").value = recall("user") || "";
+      readWith = ReadWith.setup($("#readWith"), { tab: "topology", saved: state.settings && state.settings.read_with,
+        snmpLogin: state.snmp_login, cli: [$("#cliLogin"), $("#protocolField")] });
 
       await loadPages();
     }
@@ -148,9 +162,11 @@
       var other = $("#stack").value === "__other";
       var body = {
         address: other ? $("#address").value.trim() : $("#stack").value,
-        months: $("#months").value,
-        username: $("#user").value, password: $("#pass").value, secret: $("#secret").value
+        months: $("#months").value, read: readWith ? readWith.value() : "snmp"
       };
+      if (body.read === "cli") {           // over SNMP the app uses the Device tracker's saved SNMP login
+        body.username = $("#user").value; body.password = $("#pass").value; body.secret = $("#secret").value;
+      }
       if (other) { body.protocol = $("#protocol").value; body.type = $("#type").value; }
       remember("user", $("#user").value);
       remember("topologyStack", $("#stack").value);

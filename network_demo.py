@@ -12,6 +12,8 @@ real switches:
     phones and access points, which are left out
 """
 
+import network
+
 SWITCHES = [
     # address, type, building, location, hostname, model
     ("10.0.0.1", "cisco_nxos", "M Building", "Main MDF", "CORE-1", "Nexus7000 C7010"),
@@ -107,7 +109,7 @@ def _platform(info):
 
 
 def demo_results():
-    """[{"switch", "outputs", "problem"}] as if every switch on SWITCHES had been read."""
+    """[{"switch", "outputs", "read", "problem"}] as if every switch on SWITCHES had been read."""
     info = _info()
     cdp, lldp = {n: [] for n in info}, {n: [] for n in info}
     for a, pa, b, pb, how in LINKS:
@@ -126,7 +128,7 @@ def demo_results():
         switch = {"address": d["address"], "type": d["type"], "protocol": "telnet",
                   "building": d["building"], "location": d["location"], "name": name}
         if d["address"] in REFUSES_LOGIN:
-            results.append({"switch": switch, "outputs": None,
+            results.append({"switch": switch, "outputs": None, "read": None,
                             "problem": "login failed (check the username and password)"})
             continue
         out = {"prompt": name, "macs": "", "arp": ""}
@@ -160,7 +162,7 @@ def demo_results():
                            "----------  ----------         ----------  -----------    ------------------  -----------\n"
                            + "".join(f"{local:<11} {_mac(200):<18} B:R         {remote:<14} 98                  {there}\n"
                                      for local, there, remote in lldp[name]))
-        results.append({"switch": switch, "outputs": out, "problem": ""})
+        results.append({"switch": switch, "outputs": out, "read": None, "problem": ""})
 
     # The Dell nobody reports: its MAC is in CORE-1's table on the port it's plugged into. CORE-2 sees it
     # too, but on its link to CORE-1, so that isn't taken as the Dell's port.
@@ -173,6 +175,9 @@ def demo_results():
     by_name[core]["outputs"]["macs"] = "\n".join(rows) + "\n"
     by_name[core]["outputs"]["arp"] = f"{info[DELL]['address']}   00:05:22  {_dotted(dell_n)}  Vlan99\n"
     by_name["CORE-2"]["outputs"]["macs"] = f"*   99     {_dotted(dell_n)}   dynamic  0         F      F    Ethernet1/1\n"
+    for r in results:
+        if r["outputs"]:
+            r["read"] = network.read_from_outputs(r["outputs"], r["switch"]["type"])
     return results
 
 

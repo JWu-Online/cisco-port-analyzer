@@ -263,6 +263,16 @@ def switch_identity(outputs, vendor):
     return {"hostname": outputs.get("prompt", ""), "model": model, "macs": macs}
 
 
+def read_from_outputs(outputs, vendor):
+    """What the map needs from one switch's CLI outputs. The map reads this (not the raw outputs), so a read
+    over SNMP (snmpread.map_read) can hand it the same thing. arp is {ip: mac}; sightings is the MAC table as
+    [(mac, vlan, port)], for finding switches nothing reported."""
+    ident = switch_identity(outputs, vendor)
+    return {"hostname": ident["hostname"], "model": ident["model"], "macs": ident["macs"],
+            "location": outputs.get("location", ""), "neighbors": neighbors_from(outputs, vendor),
+            "arp": parse_arp(outputs.get("arp")), "sightings": portdocs.mac_sightings(outputs.get("macs"))}
+
+
 def parse_arp(output):
     """'show ip arp' (IOS or NX-OS) -> {ip: mac}."""
     table = {}
@@ -362,7 +372,7 @@ def _node(node_id, name, address, model="", building="", location="", type_="", 
 
 
 def build_map(results, overrides=None, scope="", now=None, also_draw=None, whole_list=None):
-    """results: [{"switch": row from the list, "outputs": {...} or None, "problem": ""}] -> page data.
+    """results: [{"switch": row from the list, "read": read_from_outputs(...) or None, "problem": ""}] -> page data.
 
     also_draw: address ranges (from parse_ranges); a switch a neighbor reports in one of them is drawn
     even though it isn't on the list. whole_list: the whole switch list, when only part of it was read
@@ -373,13 +383,12 @@ def build_map(results, overrides=None, scope="", now=None, also_draw=None, whole
     nodes, by_ip, by_name, by_mac = {}, {}, {}, {}
     for res in results:
         s = res["switch"]
-        outputs = res.get("outputs") or {}
-        ident = switch_identity(outputs, s["type"]) if outputs else {"hostname": "", "model": "", "macs": set()}
+        ident = res.get("read") or {"hostname": "", "model": "", "macs": set(), "location": ""}
         node_id = s["address"]
         node = nodes[node_id] = _node(node_id, ident["hostname"] or s.get("name") or s["address"], s["address"],
                                       ident["model"], s.get("building", ""),
-                                      s.get("location") or (outputs or {}).get("location", ""), s["type"], True, True)
-        node.update(read=bool(outputs), problem=res.get("problem", ""), _macs=ident["macs"])
+                                      s.get("location") or ident.get("location", ""), s["type"], True, True)
+        node.update(read=bool(res.get("read")), problem=res.get("problem", ""), _macs=ident["macs"])
         by_ip[s["address"]] = node_id
         for name in (ident["hostname"], s.get("name")):     # what it calls itself, and its name on the list
             if name:
@@ -392,8 +401,8 @@ def build_map(results, overrides=None, scope="", now=None, also_draw=None, whole
     not_read_names = {s["name"].lower(): s for s in not_read.values() if s.get("name")}
     reported = []                                           # (switch that reported it, neighbor)
     for res in results:
-        if res.get("outputs"):
-            reported += [(res["switch"]["address"], nb) for nb in neighbors_from(res["outputs"], res["switch"]["type"])]
+        if res.get("read"):
+            reported += [(res["switch"]["address"], nb) for nb in res["read"]["neighbors"]]
 
     def chassis_mac(nb):
         raw = re.sub(r"[^0-9a-fA-F]", "", nb["chassis"] or "")
@@ -442,7 +451,7 @@ def build_map(results, overrides=None, scope="", now=None, also_draw=None, whole
     # Links, each kept once however many times (and from which ends) it was reported
     links = {}
     link_ports = {}                                         # node -> ports that lead to another node
-    counts = {r["switch"]["address"]: 0 for r in results if r.get("outputs")}
+    counts = {r["switch"]["address"]: 0 for r in results if r.get("read")}
     seen_at = {}                                            # a listed switch that couldn't be read -> where it's seen
     for here, nb in reported:
         counts[here] = counts.get(here, 0) + 1
@@ -463,10 +472,10 @@ def build_map(results, overrides=None, scope="", now=None, also_draw=None, whole
     arp = {}
     tables = {}
     for res in results:
-        outputs = res.get("outputs")
-        if outputs:
-            arp.update(parse_arp(outputs.get("arp")))
-            tables[res["switch"]["address"]] = portdocs.mac_sightings(outputs.get("macs"))
+        read = res.get("read")
+        if read:
+            arp.update(read.get("arp") or {})
+            tables[res["switch"]["address"]] = read.get("sightings") or []
     linked = {n for pair in links for n in pair}
     mac_found = 0
     for node_id, node in nodes.items():
@@ -659,15 +668,20 @@ def save_debug(debug_dir, address, outputs):
 
 
 def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label, also_draw=None, whole_list=None,
-            learn=None):
-    """Read every switch, a few at a time, then draw and save the map."""
+            learn=None, snmp=None):
+    """Read every switch, a few at a time, then draw and save the map.
+
+    snmp: {"creds", "settings"} reads every switch over read-only SNMP (`logins` is ignored and may be {})."""
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(switch_list)}
+        if snmp:
+            job.log("Reading over SNMP (no logins).")
         job.log(f"Mapping {scope_label}...")
         results = []
         with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
-            futures = {pool.submit(_read_one, job, s, logins[s["protocol"]], int(settings.get("timeout", 20))): s
+            futures = {pool.submit(_read_one, job, s, None if snmp else logins[s["protocol"]],
+                                   int(settings.get("timeout", 20)), snmp, debug_dir): s
                        for s in switch_list}
             for fut in as_completed(futures):
                 res = fut.result()
@@ -676,15 +690,17 @@ def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label
                     continue
                 results.append(res)
                 s = res["switch"]
-                if res["outputs"] is None:
+                if res["read"] is None:
                     job.log(f"Couldn't read {s['address']}: {res['problem']}", "error")
                     continue
-                name = res["outputs"].get("prompt") or s["address"]
+                name = res["read"]["hostname"] or s["address"]
                 where = s["address"] if name == s["address"] else f"{name} ({s['address']})"
-                found = neighbors_from(res["outputs"], s["type"])
+                found = res["read"]["neighbors"]
                 job.log(f"{where}: {len(found)} switch/router neighbor(s)"
-                        + ("" if found else ", none by CDP or LLDP"), "info" if found else "warn")
-                if not found and debug_dir:
+                        + ("" if found else ", none by CDP or LLDP")
+                        + (f". What the switch shared over SNMP is saved in {res['debug_file']}"
+                           if res.get("debug_file") else ""), "info" if found else "warn")
+                if not found and debug_dir and res.get("outputs"):
                     save_debug(debug_dir, s["address"], res["outputs"])
         if job.stop_requested.is_set():
             job.state = "stopped"
@@ -695,9 +711,9 @@ def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label
         path = save_page(data_dir, render_html(data))
         job.report_file = path
         save_suggestions(data_dir, data, path.name)
-        analyzer.share_learned(job, learn, {r["switch"]["address"]: {"name": r["outputs"].get("prompt", ""),
-                                                                     "location": r["outputs"].get("location", "")}
-                                            for r in results if r["outputs"]})
+        analyzer.share_learned(job, learn, {r["switch"]["address"]: {"name": r["read"]["hostname"],
+                                                                     "location": r["read"]["location"]}
+                                            for r in results if r["read"]})
         s = data["summary"]
         job.log(f"Done. {s['read']} of {s['listed']} switches read, {s['links']} links, "
                 f"{s['layers']['core']} core, {s['layers']['distribution']} distribution, "
@@ -709,13 +725,23 @@ def run_job(job, switch_list, logins, settings, data_dir, debug_dir, scope_label
         job.log(f"The map stopped with an error: {sw.friendly_error(exc)}", "error")
 
 
-def _read_one(job, switch, login, timeout):
+def _read_one(job, switch, login, timeout, snmp=None, debug_dir=None):
     if job.stop_requested.is_set():
         return None
+    if snmp:                # read-only SNMP: no outputs to keep; the facts go to data/debug when no neighbors came back
+        import snmpread
+        facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
+        read, problem = snmpread.map_read(switch, snmp["creds"], snmp["settings"], facts=facts)
+        kept = ""
+        if read is not None and not read["neighbors"] and debug_dir:
+            kept = snmpread.save_debug(debug_dir, facts)
+        return {"switch": switch, "outputs": None, "read": read, "problem": problem, "debug_file": kept}
     try:
-        return {"switch": switch, "outputs": collect(switch, login, timeout), "problem": ""}
+        outputs = collect(switch, login, timeout)
+        return {"switch": switch, "outputs": outputs, "read": read_from_outputs(outputs, switch["type"]),
+                "problem": ""}
     except Exception as exc:
-        return {"switch": switch, "outputs": None, "problem": sw.friendly_error(exc)}
+        return {"switch": switch, "outputs": None, "read": None, "problem": sw.friendly_error(exc)}
 
 
 def run_demo(data_dir=None, save=False, overrides=None):

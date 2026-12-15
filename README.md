@@ -47,7 +47,7 @@ You can also **Paste a list** (`address, type, ssh or telnet, location, building
 
 **Names:** the **Name** column is yours, to keep a big list organized; type whatever you call the switch (usually its hostname). Reports still use the name the switch itself gives when it's logged into; your name is used when a switch can't be read, and the Network map also uses it to recognise a switch by name. **Find by name, address, building…** above the list narrows it to the rows that match every word you type.
 
-**Picking a switch fast:** everywhere you choose switches (Port Analyzer, Stack topology, Port documentation, Network map, and the Switch filter on the results), click the **Switches** box and start typing part of a name, an address, a building or a location, like `b3`, `10.0.2` or `c bldg 9300`. The list shrinks as you type; pick with the mouse, or the arrow keys and **Enter**. **Esc** puts it back the way it was. For the type you can write the model, like `2960x`, `N7k`, `5548P` or `S3500`. Use **Test login** on a row to check its type and login: it reads the switch's ports and tells you how many look unused.
+**Picking a switch fast:** everywhere you choose switches (Port Analyzer, Stack topology, Port documentation, Network map, and the Switch filter on the results), click the **Switches** box and start typing part of a name, an address, a building or a location, like `b3`, `10.0.2` or `c bldg 9300`. The list shrinks as you type; pick with the mouse, or the arrow keys and **Enter**. **Esc** puts it back the way it was. For the type you can write the model, like `2960x`, `N7k`, `5548P` or `S3500`. Use **Test** on a row to check its type and that it can be read (with the **Read with** choice above the run button): it reads the switch's ports and tells you how many look unused.
 
 | Type | Use it for |
 |---|---|
@@ -60,10 +60,24 @@ You can also **Paste a list** (`address, type, ssh or telnet, location, building
 - **Switches:** every switch, one building, or one switch. Type part of its name or address to find it.
 - **Unused for at least:** how many months counts as unused (6 by default).
 
-### 3. Log in and run
-Enter your username and password, plus the enable password if your switches ask for one. If the SSH switches (the Nexus cores) use a different login than the telnet switches, tick **SSH switches use a different login**. Click **Check ports**. You can watch each switch being read in the log.
+### 3. Pick how to read the switches, and run
+**Read with: SNMP (no login)** is the default: nothing to type, it uses the Device tracker's saved SNMP login (see [Read with](#read-with-snmp-no-login-or-log-in-cli) below). For **Log in (CLI)**, enter your username and password, plus the enable password if your switches ask for one. If the SSH switches (the Nexus cores) use a different login than the telnet switches, tick **SSH switches use a different login**. Click **Check ports**. You can watch each switch being read in the log.
 
 Passwords are only kept in memory for the run. They are never written to disk.
+
+### Read with: SNMP (no login) or Log in (CLI)
+Port Analyzer, Stack topology, Port documentation, LLDP neighbors and Network map each have a **Read with** choice above their run button:
+- **SNMP (no login)**, the default. Reads each switch over read-only SNMP and **logs in to nothing**, so there's nothing to type. It uses the SNMP login saved on the **Device tracker** tab (and that tab's timeout and retries). Set it up there first: until it's saved, these tabs say "Set up the SNMP login on the Device tracker tab first." and nothing starts. The SNMP login is never typed on these tabs.
+- **Log in (CLI)**. Logs in to each switch over telnet or SSH with the username and password you type, the way the app always has. The login fields only show when this is picked.
+
+Each tab remembers the choice of its last run (in `data\settings.json`).
+
+**When to pick Log in (CLI):**
+- **Stack topology, to copy port configs** (and use the move list). Only a login can read a port's config. Dell stack cables aren't shared over SNMP either.
+- **A switch that doesn't share something over SNMP.** Its log line and its result end with "Not shared over SNMP: ..." (for example VLANs on some Aruba or Dell switches). Run that switch again with Log in to get it.
+- **A switch that doesn't answer SNMP** (its SNMP access list doesn't let your PC in, say). Over SNMP it's listed with that problem; the app never logs in instead by itself.
+
+The **cable test** on a Stack topology drawing always logs in (its button says **Log in and run cable test**): it's an action on the switch, not a read.
 
 ### Reading the results
 
@@ -87,7 +101,7 @@ Click a switch to see only its ports. The table below starts on **Inactive** por
 Click **Stack topology** at the top of the page to draw one **Cisco Catalyst** or **Dell PowerConnect 5500** (5524, 5548, 5548P) stack. A chassis such as a Catalyst 4506/4507 is drawn slot by slot, each line card as its own panel. Every member is drawn as its own front panel with ports 1–48, and each port shows its VLAN. Color the ports by **Use** (green in use, empty socket unused, amber can't tell) or by **VLAN**. The stack cables between members are drawn on the left, and you get a warning if the stack ring is broken.
 
 1. Pick a Cisco or Dell switch from your switch list (type part of its name or address to find it), or choose **Another address…** and type one (and pick its type). Typing an address that isn't on the list and pressing **Enter** picks **Another address…** with it filled in.
-2. Enter your login and click **Draw stack**.
+2. Pick **Read with** (SNMP, or Log in to also get each port's config; see [Read with](#read-with-snmp-no-login-or-log-in-cli)) and click **Draw stack**.
 
 Hover over a port for its description, VLAN number and name (from `show vlan brief`), status and why it got its result. Switch to **Table** for a sortable list, or click **Download CSV**.
 
@@ -106,7 +120,7 @@ It won't let you copy or print while two rows share a new port or a name isn't a
 - **Power:** PoE fault (often a damaged cable or jack, or a bad device), power denied (the switch is out of PoE budget), PoE shut off. A switch with less than 10% of its PoE power left gets a warning at the top, and every member shows how much it's using. The port panel says what each port powers (like `IP Phone 8845 · 5.9 W`).
 - **Slow connection:** lots of damaged (CRC) packets received, late collisions (a duplex mismatch), lots of output drops, half duplex, or a link stuck at 10 Mb. A gigabit port linked at only 100 Mb is mentioned in its panel but not flagged, since old phones and printers do that normally. Small error counts are ignored: it takes at least 100 errors and 0.01% of traffic. Dell drawings don't include error counters, so on a Dell only power, duplex and speed are checked.
 
-**Cable test:** at the bottom of a port's panel (below its config), **Run cable test** runs the switch's own cable test (TDR, `test cable-diagnostics tdr`) on that port and tells you in plain words what it found: cable good and about how long, or which pair is open, shorted or damaged and how far away. It also reads that port's error counters and power again. Things to know:
+**Cable test:** at the bottom of a port's panel (below its config), **Log in and run cable test** logs in to the switch (telnet or SSH, even on a drawing read over SNMP) and runs the switch's own cable test (TDR, `test cable-diagnostics tdr`) on that port and tells you in plain words what it found: cable good and about how long, or which pair is open, shorted or damaged and how far away. It also reads that port's error counters and power again. Things to know:
 - It **interrupts the port**: the link drops for about 6 seconds (about a minute on a 4500 line card) and PoE is cut, so a phone or access point restarts. The panel says who is plugged in, and makes you tick a box first.
 - It only works on copper gigabit ports. Fiber and most 10G ports can't be tested, and some switches won't test a shut-down port. When the switch refuses, you see what it said.
 - "All pairs open" at the same distance on a port with no link usually just means nothing is plugged in at the far end; the distance is how long the run is.
@@ -137,13 +151,13 @@ From the command line:
 
 ## Port documentation
 
-Click **Port documentation** at the top of the page to make CSVs of every port on every switch in your list (or one building, or one switch), for documentation. Enter the login like on the main page and click **Make CSVs**. Each switch is logged into once, several at a time, and the log shows how each one went. When it's done you get two downloads:
+Click **Port documentation** at the top of the page to make CSVs of every port on every switch in your list (or one building, or one switch), for documentation. Pick **Read with** like on the main page (SNMP by default, or Log in) and click **Make CSVs**. Each switch is read once, several at a time, and the log shows how each one went. When it's done you get two downloads:
 - **One CSV, every switch**: every port of every switch in one file.
 - **One CSV per switch (.zip)**: a file per switch, named after it.
 
 Each row has: Switch (its name), Address, Building, Location, **SNMP location** (what the switch's own `snmp-server location` says), Member/slot, Port, Interface, Description, VLAN, VLAN name, Tagged VLANs (the voice VLAN, or what a trunk carries; on a Cisco port that gets its voice VLAN from a `network-policy` profile instead of `switchport voice vlan`, that profile's voice VLAN number, e.g. `40` from `voice vlan 40 cos 5`), **Status** (in the switch's own words, as `show interfaces status` prints them: `connected`, `notconnect`, `disabled`, `err-disabled`, or another word the switch uses such as `sfpAbsent`; Dell and Aruba switches, which only say up or down, get the same words), Speed, Duplex, Result (Active, Inactive or Unsure for the months you picked), Last active, Why, Issues, Power (what the port powers), **MAC addresses** (every MAC the switch has learned on that port, as `0011.2233.4455`) and **MAC count** (how many). Trunk ports just say **Trunk port**, with no count.
 
-- **Cisco Catalyst and Dell** switches get everything the Stack topology page shows, for ports 1–48 of every stack member (uplink ports aren't included). It also updates the same history the Stack topology page keeps, so either one helps the other with Unsure ports.
+- **Cisco Catalyst and Dell** switches, with **Log in (CLI)**, get everything the Stack topology page shows, for ports 1–48 of every stack member (uplink ports aren't included). Over **SNMP** they get every port, with VLAN and its name, tagged VLANs, status, speed, duplex, result, last active, whether it's powering something (Power: Yes) and MACs; Issues stays empty. Either way, a run uses and updates the same history the Stack topology page keeps, so either one helps the other with Unsure ports.
 - **Cisco Nexus and Aruba** switches get every port, with the columns those switches can fill: description, VLAN and its name, status, result, last active and MACs.
 - A switch that couldn't be read is listed under the run as **Not included**, with the reason; the others are still saved.
 
@@ -151,7 +165,7 @@ The CSVs are saved in `data\docs\<date-time>\`, and earlier runs stay listed on 
 
 ## LLDP neighbors
 
-Click **LLDP neighbors** at the top of the page to see **what's plugged into each port**: every phone, access point, switch, router, computer and other device that tells the switch who it is over LLDP (and CDP, on Cisco). Pick the switches (all of them, one building or one switch), enter the login like on the main page and click **Read neighbors**. Each switch is logged into once, several at a time. **See a made-up building** shows the page without logging in anywhere.
+Click **LLDP neighbors** at the top of the page to see **what's plugged into each port**: every phone, access point, switch, router, computer and other device that tells the switch who it is over LLDP (and CDP, on Cisco). Pick the switches (all of them, one building or one switch), pick **Read with** like on the main page (SNMP by default, or Log in) and click **Read neighbors**. Each switch is read once, several at a time. **See a made-up building** shows the page without logging in anywhere.
 
 Each run is saved in `data\lldp\` and listed on the page. **Open** shows it:
 - **Totals** by type: phones, access points, switches or routers, computers, other devices (printers, cameras...), and ports with a link where nothing said who it is. Click a total to show only that type.
@@ -167,6 +181,27 @@ Three CSVs come with each run:
 Columns: Switch, Address, Building, Location, Port, Port description, Status (the switch's own words: connected, notconnect, disabled, err-disabled...), VLAN, Connected device, Device type, Device IP, Model / platform, Its port, Capabilities, Device MAC, Found by.
 
 Good to know: Windows 10 and 11 have a built-in LLDP driver (the "Microsoft LLDP Protocol Driver" on each network adapter) that announces the PC, but it sends only an id (its computer name or its MAC address) and its MAC, no IP or description. A device that sends only that is listed as a **Computer**, named by the id it sent. A PC with that driver turned off, a Mac or a Linux PC without an LLDP agent, and most printers send nothing, so their ports are plain grey; the MAC addresses on them are in Port documentation. A Cisco phone or access point usually answers both CDP and LLDP; it's listed once, as "CDP + LLDP". If a switch gives nothing at all, LLDP may be off on it (`lldp run` on a Catalyst). Dell and Aruba switches only give a short LLDP table, so their devices have no IP or model.
+
+## Access points
+
+Click **Access points** at the top of the page to find **where every access point is plugged in** (the switch and the port), with what you need to plan replacing them. It reads over **SNMP only**, with the Device tracker's saved SNMP login, so it never logs in to a switch and there's no **Read with** choice. Pick the switches (all of them, one building or one switch) and click **Find access points**. **See a made-up building** shows the page without reading anything.
+
+An access point is found two ways, and every row says which:
+- **Announced itself**: the switch heard it over LLDP (or CDP) and it said it's an access point. Its name, model (an Aruba AP that says `MODEL: 515` is shown as **AP-515**) and IP come with it.
+- **MAC maker**: the switch's MAC address table has an address that starts with an access point maker's prefix (the first half of a MAC address says who made the device) on a port that doesn't lead to another switch. That finds the access points a switch didn't hear, for example on a Catalyst where LLDP is off (`lldp run` turns it on). These have only their MAC address (and their IP when a switch knows it), so confirm them on site.
+
+A MAC address shows up on every switch between the access point and the core, so the app picks the right port: a port that leads to another switch (it said so, or it's on your switch list) is skipped, a port with more MAC addresses than the Device tracker's busy limit (40 to start with) is taken as an uplink, and of the ports left, the one with the fewest MAC addresses wins.
+
+**The MAC prefixes** are on the tab: Aruba's to start with. The list may not be complete, so check it against a few real access points (the MAC address on the label, or the controller's AP list) and add any prefix that's missing, one per line (like `00:0B:86`). **Back to the default list** undoes your changes. The prefix of an access point that announced itself is added for that run on its own, so if one access point of a kind announces itself, the silent ones of the same kind are found too. Aruba switches and controllers share some of these prefixes; that's why uplinks and ports to other switches are never counted.
+
+Each run is saved in `data\aps\` and listed on the page. **Open** shows it:
+- **Totals**: access points found, how many announced themselves, how many were found by MAC maker, and how many to **check before replacing** (marked with a red **!** and the words of what to check).
+- **By building** and **By model**.
+- **The table**: switch, port, port description, AP name, model, found by, speed, PoE, PoE class, what to check, status, VLAN, MAC and IP. Click a column name to sort by it. **Building**, **Found by**, **Find** and **Only ones to check** narrow it down. **Print / Save PDF** prints what's showing.
+
+**Check before replacing** flags a port slower than 1 Gb (new access points want 1 Gb or faster) and a port the switch doesn't power (the access point may use a power injector). **PoE class** is the power the current access point asked for (class 4 is PoE+, up to 30 W); it doesn't say how much the port could give.
+
+**Access points CSV**: a row per access point. Columns: Building, Switch, Switch address, Location, Port, Port description, Port status, VLAN, Port speed, PoE, PoE class, AP name, Model, AP MAC, AP IP, Found by, MACs on the port, Check before replacing.
 
 ## Device tracker
 
@@ -204,7 +239,7 @@ How each switch is read: LLDP-MIB for LLDP, CISCO-CDP-MIB for CDP, Q-BRIDGE-MIB 
 
 ## Names and locations filled in from the switches
 
-The first time a switch is logged into (Check ports, Port documentation, LLDP neighbors, Network map, or **Test login** in the switch list), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
+The first time a switch is read (Check ports, Port documentation, LLDP neighbors, Network map, or **Test** in the switch list, over SNMP or with a login), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
 - **Name**: the switch's hostname, the same name the Switch column shows.
 - **Location**: its SNMP location, the `snmp-server location` line in its config (`show running-config | include snmp-server location`; `show snmp location` if the login can't see the config; `syslocation` on an Aruba).
 
@@ -214,7 +249,7 @@ Anything you've typed is never changed. The log says how many it filled in. To h
 
 Click **Network map** at the top of the page to see **which of your switches connect to which**. Each switch on your switch list is logged into once (several at a time) and asked who it's plugged into, using CDP and LLDP. **Only switches are drawn**: the ones on your list, plus any other switch they see whose address is in **Also draw switches found in** (`10.0.0.0/16` to start with; `10.0.x.x` works too, and several ranges can be separated with commas). Those extra switches are drawn with a **dashed outline** and say "not on your list": they aren't logged into, so you only see their links to your switches. Routers, phones, access points, wireless controllers and switches outside the range are left out. Empty the range to draw only your list.
 
-**Drawing one:** pick which switches (all of them, or one building), enter the login like on the main page, and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
+**Drawing one:** pick which switches (all of them, or one building), pick **Read with** like on the main page (SNMP by default, or Log in), and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
 
 **How it's laid out:** the **Nexus switches are the core** at the top (they do distribution too, so it's labelled **Core / distribution**), and every other switch is **access**, grouped by building underneath. A closet plugged into another closet (a daisy chain) hangs under that one; if it has no uplink of its own, it's drawn with the closet it's plugged into, even when that one is in another building. If a switch is in the wrong layer, click it and pick the right one; that's saved (in `data\network\layers.json`) and every map uses it from then on. **Automatic** puts it back.
 
@@ -232,7 +267,7 @@ Click **Network map** at the top of the page to see **which of your switches con
 
 **Update your switch list from the map.** After a map is drawn, the Network map page shows **Update your switch list** with what the map found:
 - **Switches that aren't on your list** (the dashed ones, in your address range): name, address, model, a type worked out from the model, and the building of the closet it hangs off. Tick the ones to add (change the type or building if you need to) and click **Add**. They get the same connection (SSH or telnet) as your other switches of that type, and their Location fills in from the switch the first time it's read.
-- **Switches on your list whose neighbors see them at another address**: the map couldn't log in at the address on your list, but the switch next to it reports it somewhere else (it was probably moved or re-addressed). Tick one to change its address on your list.
+- **Switches on your list whose neighbors see them at another address**: the map couldn't read the address on your list, but the switch next to it reports it somewhere else (it was probably moved or re-addressed). Tick one to change its address on your list.
 - **Switches on your list that nothing answers and no switch sees**: listed so you can check them and delete the ones that are gone.
 
 Nothing on your list is ever replaced by this, and nothing is added twice: an address that's already on the list, or a name that's already on it at another address, is skipped and it says why. The map only logs into switches on your list, so draw it again after adding some: it reads them and may find more switches behind them.
@@ -250,7 +285,105 @@ Each type of switch keeps track differently:
 | Aruba S3500 | `show interface`: link status last changed. |
 | Dell 5548P | No timestamp at all. A down port with 0 packets since the switch started hasn't been used since then. A down port that did have traffic is **Unsure**, because the switch doesn't record when. |
 
+**Over SNMP** (Read with: SNMP) every type is read the same way: a port that's up is Active; a down port went down when its `ifLastChange` says (since the switch started); a Dell down port with no traffic since the switch started hasn't been used since then, and one with traffic is Unsure. The Why column ends with "(SNMP)".
+
 "Never used" only reaches back to when the switch last restarted (or its counters were cleared). So a never-used port is only **Inactive** if the switch has been up longer than the months you picked. Otherwise it's **Unsure**, and the reason says how long the switch has been up. The old version called these inactive no matter what.
+
+## Server (background documentation)
+
+This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app stays as it is**: you still use `RunAnalyzer.bat` for reports and troubleshooting. It reads over SNMP with the Device tracker's saved login, or logs in with a login you type when you pick Log in (CLI). The server is read-only too: it reads the switches over SNMP (GETBULK). Only the optional **config backup** logs in to a switch (telnet/SSH), and it runs `show` commands only.
+
+Both live in this same folder. A work PC just never runs `SetupServer.bat`.
+
+**The campus rule: once a day, weekdays, business hours.** Each collection runs **at most once a day**, only **Monday to Friday**, and only between **09:00 and 17:00**. The scheduled tasks are set up that way, and the website refuses a start time outside those hours or a weekend day. The server itself also refuses any other run, however it was started (by hand, or a second time the same day). It reads nothing and writes the reason in the run log, for example "skipped: outside business hours" or "skipped: already ran today". A run that crashed or was skipped doesn't use up the day.
+
+**What it collects** (each one can be turned on or off, and its start time changed, on the website):
+
+| Collection | When (to start with) | How | What it saves for each switch |
+|---|---|---|---|
+| `status` | Monday to Friday, 09:30 | SNMP | port up/down and admin state, speed, errors and discards, the switch's uptime, and its CPU (Cisco only) |
+| `macs` | Monday to Friday, 10:30 | SNMP | the MAC table per port and VLAN, ARP, LLDP and CDP neighbors |
+| `nightly` (the daily snapshot) | Monday to Friday, 11:30 | SNMP | stack topology, VLANs, port documentation data, neighbors, version, and (Cisco) how long ago the running config last changed |
+| `inactive` | every Monday, 14:00 | SNMP | the same result as Check ports (inactive ports) |
+| `config` (config backup) | Monday to Friday, 12:30 | telnet/SSH | the running config of every switch, secrets masked. **Off by default, and the only collection that logs in** |
+
+The times are spread out so two collections don't read the switches at once; keep them apart when you change them. `nightly` keeps its name in the folders and settings, but it now runs during the day.
+
+**Config backup is the one that logs in.** The other four never open a telnet or SSH session; if a switch doesn't answer SNMP, that switch is recorded as failed and nothing falls back to a login. Turn `config` on only if you want the configuration text saved and compared day to day. When the config backup finishes (12:30, after `nightly`), it writes the day's changes again, so they list the configuration lines added and removed since the newest earlier day that has a config. Before it runs, or for a switch whose backup failed that day, a Cisco switch that reports a changed running config gets *The configuration changed (the config backup didn't run or failed today).* With config backup off, the daily changes still say *The configuration changed (turn on config backup to see what).*, but not what changed.
+
+**Config backup needs the switch login saved first** (`set-logins --cli`, below). If config backup is on but no switch login is saved, each run is skipped and noted as *skipped: no switch login saved (run set-logins --cli on the VM)*, and no switch is contacted. The Collections page says this on the `config` row.
+
+**Changing the business hours.** If the rule changes, edit `data\server\settings.json` on the VM: `"hours": {"start": "09:00", "end": "17:00", "days": ["MON", "TUE", "WED", "THU", "FRI"]}`. A start time must be at or after `start` and before `end`. Then run `SetupServer.bat` again so the scheduled tasks use the new days.
+
+All five start **off**. Turn them on once the access check passes. A run never overlaps itself: if the last run of that collection is still going, the new one stops at once and writes "skipped: previous run still going" in the run log (the Collections page counts these). A switch that can't be reached is skipped and noted; it never stops the whole run.
+
+**Time limit per switch.** Each collection gives one switch a set time before it's recorded as "timed out after N s" and the run moves on: `status` 120 s, `macs` 600 s, `nightly` 900 s, `inactive` 900 s, `config` 900 s. A big stack's SNMP walk, or its config over telnet, can need minutes. To change one, edit `data\server\settings.json` on the VM: `collections.<name>.limit`, in seconds (for example `"nightly": {"on": true, "at": "11:30", "limit": 1200}`). The Collections page shows each limit but doesn't change it.
+
+### Set it up (once, on the VM)
+
+1. Install Python 3.9 or newer **for all users** (not just you), and Git. Clone the repo on the VM like on a work PC.
+2. Right-click `SetupServer.bat` and choose **Run as administrator**. It asks:
+   - the **service account** the collections and the website run as (`DOMAIN\name`),
+   - the **domain group** allowed to open the website and the share (`DOMAIN\group`),
+   - the **folder for the logs** (`D:\PortAnalyzerLogs` to start with; a relative answer is taken from the app folder and saved as a full path, and setup stops if that drive doesn't exist),
+   - the service account's **password** (hidden; used for the scheduled tasks and the website, and not saved by setup).
+3. It then installs the libraries, makes the scheduled tasks, the website in IIS (port 80, Windows sign-in, only the group), and the read-only share `\\<vm-name>\PortAnalyzerLogs`. IIS needs the HttpPlatformHandler module; if it's missing, setup gives the download link. If this PC's `data\switches.csv` exists, the server's switch list starts as a copy of it. An import that finds no switches (wrong column names) or a bad address is refused and the list is left as it was. Setup also lets the service account change its own scheduled tasks, so the Collections page can turn them on and off.
+4. Last, Windows asks for the service account's password again (`runas`) and a new window opens **as that account**. It runs `python -m server set-logins`, then the **access check**. `set-logins` asks, in this order:
+   - the **SNMP version**, `2c` or `3` (Enter keeps the current one; it starts as `2c`). For **3** it also asks the **username**, the **authentication protocol** (`SHA`, `SHA-256`, `SHA-384`, `SHA-512`, `MD5` or `none`) and the **privacy protocol** (`AES`, `AES-192`, `AES-256`, `DES` or `none`). None of these is secret, so they're saved in `data\server\settings.json` (under `snmp`).
+   - only the **SNMP secrets that version needs**: the community string for 2c; for 3, the authentication password and the privacy password (none when that protocol is `none`).
+   - the **switch login** (username, password, enable secret), **only when config backup is on**, or when you run `set-logins --cli`. With config backup off the server never logs in, so it isn't asked.
+
+   Enter keeps anything already saved. To change the SNMP version or the logins later, run `set-logins` again the same way (the setup prints the `runas` command). To turn config backup on later, run `set-logins --cli` once to save the switch login, then turn `config` on in the Collections page.
+
+**The access check** (`check-access`) reads each switch over SNMP and prints one line each: SNMP ok or failed, and why. The CLI column tries the switch login (ok or failed, and why) only when config backup is on and a switch login is saved; when config backup is off the line says `CLI not used (config backup is off)`, and when no switch login is saved it says `CLI skipped: no switch login saved (run set-logins --cli on the VM)`. Either way no telnet or SSH session is opened. Run it before you turn the collections on, and any time later. The setup prints the `runas` command to use for that, or to type the logins again.
+
+Where the logins live: **only in the service account's Windows Credential Manager** on the VM. They are never in a file, a folder, a log or a web page, and the website never asks for or shows one. The website only says which logins are saved.
+
+**Good to know:**
+- **The account must be allowed to log on interactively** for the `runas` window to open. Group Policy often forbids that for service accounts. If the window won't open, ask whoever manages Group Policy to allow it for that account (the "Allow log on locally" right on the VM) while you type the logins. You can take the right away afterward; the scheduled tasks don't need it.
+- **A server set up before config backup existed has no `config` task.** `update.bat` can switch an existing task on or off but can't create one (creating a task needs the service account's password, which only `SetupServer.bat` asks for). Until then, turning `config` on in the Collections page (or `update.bat`'s task step) says "The config backup task isn't set up on this server yet. Run SetupServer.bat again (as administrator) to add it." and the setting stays off. Run `SetupServer.bat` again as administrator once.
+- **Re-running `SetupServer.bat` is safe.** It keeps the logs, the settings and the switch list, and makes the scheduled tasks again from the settings. That is how a changed **weekly day** for the `inactive` collection reaches Task Scheduler. (Changing an on/off or a start time on the Collections page updates Task Scheduler right away.)
+- **If you change the group** on a re-run, the new group gets the rights, but the old group keeps its rights on the share and the folders. Take those away by hand (the share's permissions and the folders' Security tab).
+- **Update the same way as a PC**, but see below: `update.bat` must be run as administrator on the server.
+
+### Running it
+
+- **The server has no start button.** Windows runs it: Task Scheduler collects, and IIS serves the website, even after a reboot or sign-out. To pause, turn collections off on the website.
+- **The PC app** still starts with `RunAnalyzer.bat`, on a work PC or on the VM itself. On the VM both run side by side from the same folder: the PC app on `127.0.0.1:5000` with its own `data` files and its own logins, the server with its saved logins and `data\server`. Neither touches the other's settings or saved runs.
+- To run one collection by hand, start its task: `schtasks /Run /TN "Port Analyzer server - status"` (or `macs`, `nightly`, `inactive`, `config`). That runs it as the service account, with its saved logins. It only reads the switches on a weekday during business hours, and only if that collection hasn't already run today; otherwise it writes why in the run log. Don't run `ServerTask.bat status` as yourself: it would read *your* Credential Manager, which has no switch logins, so every switch would fail at the login.
+
+### The folders
+
+Under the log folder, one folder per day:
+
+```
+2026-12-08\
+  nightly\<switch address>\   topology.json, vlans.json, portdocs.json, neighbors.json, version.txt, meta.json
+  config\<switch address>\    config.txt, secrets masked (only when config backup is on)
+  nightly\changes.md          what changed since the last snapshot, switch by switch, in plain words (config lines from the newest earlier day that has a config; written by nightly, then again by config backup)
+  nightly\changes.json        the same, for a program
+  macs\1030\<address>.json    one file per switch, in a folder named for the run's start time
+  status\status.jsonl         one line per switch from that day's status run
+  inactive\<address>.json     the weekly inactive-ports result
+  runs.jsonl                  every run: what, when, switches ok / failed / skipped, and why
+settings-log.jsonl            who turned what on or off, or changed what, and when
+```
+
+Everything is plain text or JSON (UTF-8), so it can be read without the app. Switches are named by their address; the switch list's Name is shown beside it. **Kept:** `status` and `macs` for 90 days (the day's first run of any collection deletes older ones, so this works with `nightly` off too); `nightly`, `config`, `inactive`, `runs.jsonl` and `settings-log.jsonl` are kept for good.
+
+### Reading it
+
+- **The share:** `\\<vm-name>\PortAnalyzerLogs`, read-only, for the domain group.
+- **The website:** `http://<vm-name>/`. It signs you in with your Windows login, and only the group gets in. Pages:
+  - **Days**: each day's changes and runs (ok, failed, skipped).
+  - **Switch**: one switch's daily snapshots, its changes over time and its last 7 days of status (one check each business day: did it answer, and did its error counters go up since the check before). **Compare** a switch between two dates: the ports, stack members, neighbors and the config diff (days from before config backup existed kept `config.txt` in `nightly\<switch address>\`; both layouts compare).
+  - **Collections**: each collection's on/off switch, its start time (and, for `inactive`, its weekday), its time limit per switch, its last run, how long a run takes, disk used per day and overlap skips in the last 7 days. It shows the business hours and refuses a time outside them or a weekend day. Every change is written to `settings-log.jsonl` with your name. If Task Scheduler refuses a change (the task isn't set up, or the service account isn't allowed to change it), the page says so and the setting stays as it was.
+  - **Settings**: the server's switch list (same columns as the PC's), the log folder, and whether each login is saved. It never shows a login.
+
+### Updating and removing
+
+- **Update:** right-click `update.bat` and choose **Run as administrator**. On the server it pulls the new version, installs new libraries, restarts the website and brings the scheduled tasks in line. Collections use the new code on their next run. Without administrator rights it tells you so, and the server isn't updated.
+- **Remove:** `SetupServer.bat /remove` (as administrator) deletes the scheduled tasks, the website and the share. It keeps the logs, `data\server` and the saved logins.
 
 ## Your data
 
@@ -271,6 +404,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 ## Updating
 
 - Cloned with Git: double-click `update.bat` (or run `git pull`).
+- On the server VM, run `update.bat` as administrator (see **Server**).
 - Downloaded as a ZIP: download the new ZIP and copy your old `data` folder into it.
 
 ## Troubleshooting
@@ -282,7 +416,7 @@ Wrong username or password, or the switch wants an enable password. If the Nexus
 Wrong address, the wrong SSH/Telnet choice, or a firewall in the way. Check that you can reach it from your PC with PuTTY using the same settings.
 
 **"Read the switch, but no ports could be read. Is the type right?"**
-The app logged in but didn't recognise what the switch printed. (The Stack topology page says "couldn't place any of them as front-panel ports" for the same kind of problem.) The type is usually wrong; try **Test login** with another type. If the type is right, the switch printed something in a layout the app hasn't seen. What it printed is saved in `data\debug\` (Stack topology saves `<address>-topology-<type>.txt` there too, with the passwords already taken out of the config); send that file to whoever maintains this repo.
+The app logged in but didn't recognise what the switch printed. (The Stack topology page says "couldn't place any of them as front-panel ports" for the same kind of problem.) The type is usually wrong; try **Test** with another type. If the type is right, the switch printed something in a layout the app hasn't seen. What it printed is saved in `data\debug\` (Stack topology saves `<address>-topology-<type>.txt` there too, with the passwords already taken out of the config); send that file to whoever maintains this repo.
 
 **A full run is slow**
 Each switch takes a few seconds, and one that doesn't answer waits for the login timeout. Raise **Switches at once** under **More settings** (for example to 20), or check one building.
@@ -317,14 +451,19 @@ report.py           the Excel report
 portdocs.py         Port documentation: every port of every switch, with MAC addresses, as CSVs
 lldp.py             LLDP neighbors: what's plugged into each port (LLDP + CDP), the page data and the CSVs
 lldp_demo.py        the made-up building (switch outputs) for the sample page and the tests
+aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
+snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
 tracker_demo.py     the made-up campus (five daily scans) for the sample page
+server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
+SetupServer.bat     sets up or removes the server on the VM (server/setup.ps1); ServerTask.bat is what the scheduled tasks run
 network.py          Network map: CDP/LLDP from the switches on the list, plus unlisted switches in an address range, Nexus = core
 network_demo.py     the made-up campus (switch outputs) for the sample map and the tests
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
 topology_demo.py    made-up Cisco and Dell stacks for the example pages and the tests
-templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog)
+templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog;
+                    static/readwith.js: the Read with: SNMP / Log in (CLI) choice)
 examples/           a made-up switch list
 tests/              pretend switches, sample output for each type, end-to-end tests
 ```
@@ -338,6 +477,9 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_lldp.py
 .venv\Scripts\python tests\test_saved.py
 .venv\Scripts\python tests\test_tracker.py
+.venv\Scripts\python tests\test_server.py
+.venv\Scripts\python tests\test_snmpread.py
+.venv\Scripts\python tests\test_aps.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.
