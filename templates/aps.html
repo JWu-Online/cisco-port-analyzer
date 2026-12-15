@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/picker.js"></script>
   <script src="/static/saved.js"></script>
+  <script src="/static/readwith.js"></script>
   <style>
     .runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
     .runs > li { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 14px; display: grid; gap: 6px; }
@@ -27,7 +28,7 @@
   <header class="topbar">
     <a class="link" href="/">&larr; Port Analyzer</a>
     <h1>Access points</h1>
-    <p>Where every access point is plugged in: the switch and port, with the port's speed and power, so you can plan replacing them. Reads over SNMP only; nothing is logged into.</p>
+    <p>Where every access point is plugged in: the switch and port, with the port's speed and power, so you can plan replacing them. Reads over SNMP; it logs in only if you pick that, and then only to the switches SNMP couldn't read.</p>
   </header>
 
   <main>
@@ -47,6 +48,27 @@
           <h2 id="runTitle">Find the access points</h2>
         </div>
         <p class="notice error snmp-missing" id="snmpMissing" hidden>Set up the SNMP login on the <a href="/tracker">Device tracker tab</a> first.</p>
+        <fieldset class="read-with" id="readWith">
+          <legend>Read with:</legend>
+          <label class="check"><input type="radio" name="readWith" value="snmp">
+            <span><strong>SNMP (no login)</strong><small>Reads each switch with the Device tracker's saved SNMP login. Read-only, nothing to type.</small></span></label>
+          <label class="check"><input type="radio" name="readWith" value="cli">
+            <span><strong>SNMP, then log in where SNMP can't</strong><small>SNMP first. Then it logs in (telnet or SSH, show commands only) with the login you type below, but only to the switches that didn't answer SNMP or gave no MAC address table.</small></span></label>
+        </fieldset>
+        <div class="login-box" id="cliLogin">
+          <p class="hint">Passwords are only kept in memory for this run, never saved.</p>
+          <div class="login-grid">
+            <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+            <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+            <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="sshDifferent"> <span>SSH switches use a different login</span></label>
+          <div class="login-grid" id="sshLogin" hidden>
+            <label class="field"><span>SSH username</span><input id="sshUser" autocomplete="off"></label>
+            <label class="field"><span>SSH password</span><input id="sshPass" type="password" autocomplete="off"></label>
+            <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+        </div>
         <div class="actions">
           <button class="btn primary big" id="runBtn">Find access points</button>
           <button class="btn" id="stopBtn" hidden>Stop</button>
@@ -96,6 +118,7 @@
           <dt>Found by</dt><dd><em>Announced itself (LLDP)</em>, or <em>MAC maker (00:0B:86)</em> with the prefix that matched.</dd>
           <dt>MACs on the port</dt><dd>For one found by MAC: how many MAC addresses the port has. One or a few is a single device.</dd>
           <dt>Check before replacing</dt><dd>A port slower than 1 Gb, or one the switch doesn't power (the AP may use a power injector).</dd>
+          <dt>Read by</dt><dd>SNMP, or Login for a switch SNMP couldn't read (when you picked that).</dd>
         </dl>
       </details>
     </section>
@@ -237,7 +260,15 @@
     }
     function start() {
       remember("apsScope", $("#scope").value);
-      api("/api/aps/run", { scope: $("#scope").value }).then(function (r) {
+      var body = { scope: $("#scope").value, read: state.readWith ? state.readWith.value() : "snmp" };
+      if (body.read === "cli") {                  // typed for this run only; SNMP uses the Device tracker's login
+        remember("user", $("#user").value);
+        remember("sshUser", $("#sshUser").value);
+        body.username = $("#user").value; body.password = $("#pass").value; body.secret = $("#secret").value;
+        body.ssh_different = $("#sshDifferent").checked;
+        body.ssh_username = $("#sshUser").value; body.ssh_password = $("#sshPass").value; body.ssh_secret = $("#sshSecret").value;
+      }
+      api("/api/aps/run", body).then(function (r) {
         if (!r.ok) { notice("error", r.data.problems || ["Couldn't start."]); return; }
         notice("", []);
         $("#log").textContent = "";
@@ -253,6 +284,12 @@
         state.switches = data.switches || [];
         state.types = data.types || {};
         $("#snmpMissing").hidden = data.snmp_login !== false;
+        $("#user").value = recall("user") || "";
+        $("#sshUser").value = recall("sshUser") || "";
+        $("#sshDifferent").checked = recall("sshDifferent") === "1";
+        $("#sshLogin").hidden = !$("#sshDifferent").checked;
+        state.readWith = ReadWith.setup($("#readWith"), { tab: "aps", saved: data.settings && data.settings.read_with,
+          snmpLogin: data.snmp_login, cli: [$("#cliLogin")] });
         SwitchPicker.attach($("#scope"));
         renderScope();
         loadRuns();
@@ -265,6 +302,11 @@
 
     $("#scope").addEventListener("change", hint);
     $("#runBtn").addEventListener("click", start);
+    $("#sshDifferent").addEventListener("change", function () {
+      $("#sshLogin").hidden = !$("#sshDifferent").checked;
+      remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
+    });
+    $("#pass").addEventListener("keydown", function (e) { if (e.key === "Enter") start(); });
     $("#stopBtn").addEventListener("click", function () { $("#stopBtn").disabled = true; api("/api/aps/stop", {}); });
     $("#savePrefixes").addEventListener("click", function () { savePrefixes({ text: $("#prefixes").value }, "Saved."); });
     $("#resetPrefixes").addEventListener("click", function () { savePrefixes({ reset: true }, "Back to the default list."); });

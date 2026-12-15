@@ -140,11 +140,11 @@ def snmp_runs(client, base, addr, switches):
                                     encoding="utf-8")
     ok &= check("a settings file from before 'read_with' -> SNMP on every tab",
                 webapp.load_settings().get("read_with") == {"analyzer": "snmp", "docs": "snmp", "lldp": "snmp",
-                                                            "network": "snmp", "topology": "snmp"})
+                                                            "network": "snmp", "topology": "snmp", "aps": "snmp"})
     webapp.SETTINGS_FILE.write_text('{"read_with": {"docs": "cli", "lldp": "telnet", "x": "cli"}}', encoding="utf-8")
     ok &= check("only known tabs and choices are kept",
                 webapp.load_settings().get("read_with") == {"analyzer": "snmp", "docs": "cli", "lldp": "snmp",
-                                                            "network": "snmp", "topology": "snmp"})
+                                                            "network": "snmp", "topology": "snmp", "aps": "snmp"})
     webapp.SETTINGS_FILE.write_text('{"read_with": "cli"}', encoding="utf-8")
     ok &= check("a broken one -> the defaults", webapp.load_settings().get("read_with", {}).get("docs") == "snmp")
     webapp.SETTINGS_FILE.write_text(saved_settings, encoding="utf-8")

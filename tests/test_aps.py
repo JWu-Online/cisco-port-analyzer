@@ -179,6 +179,125 @@ def poe_class():
     return ok
 
 
+# ---- what a Catalyst says when logged into (show commands) ----
+CLI_STATUS = """
+Port         Name               Status       Vlan       Duplex  Speed Type
+Gi1/0/1      AP M101            connected    120        a-full a-1000 10/100/1000BaseTX
+Gi1/0/2      AP old             connected    120        a-full  a-100 10/100/1000BaseTX
+Gi1/0/3      AP injector        connected    120        a-full a-1000 10/100/1000BaseTX
+Gi1/0/4      desk               connected    15         a-full a-1000 10/100/1000BaseTX
+Te1/1/1      Uplink to core     connected    trunk        full    10G SFP-10GBase-SR
+Po1                             connected    trunk      a-full a-1000
+"""
+CLI_DESCRIPTIONS = """Interface                      Status         Protocol Description
+Gi1/0/1                        up             up       AP M101
+Gi1/0/2                        up             up       AP old
+Gi1/0/3                        up             up       AP injector
+Gi1/0/4                        up             up       desk
+Te1/1/1                        up             up       Uplink to core
+"""
+CLI_LLDP = """Capability codes:
+    (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+    (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+------------------------------------------------
+Local Intf: Gi1/0/1
+Chassis id: 204c.0311.0101
+Port id: 204c.0311.0101
+Port Description: bond0
+System Name: M101-AP
+
+System Description:
+ArubaOS (MODEL: 515), Version 8.10.0.6
+
+Time remaining: 98 seconds
+System Capabilities: B,W
+Enabled Capabilities: W
+Management Addresses:
+    IP: 10.0.120.21
+"""
+CLI_CDP = """-------------------------
+Device ID: M-CORE
+Entry address(es):
+  IP address: 10.0.0.1
+Platform: cisco N9K-C93180YC-EX,  Capabilities: Router Switch IGMP
+Interface: TenGigabitEthernet1/1/1,  Port ID (outgoing port): Ethernet1/12
+"""
+CLI_MACS = """          Mac Address Table
+-------------------------------------------
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ 120    204c.0311.0101    DYNAMIC     Gi1/0/1
+ 120    0024.6c00.0202    DYNAMIC     Gi1/0/2
+ 120    94b4.0f00.0303    DYNAMIC     Gi1/0/3
+  15    0050.5600.0404    DYNAMIC     Gi1/0/4
+ 120    0024.6c00.0999    DYNAMIC     Te1/1/1
+ 120    0024.6c00.0888    DYNAMIC     Po1
+Total Mac Addresses for this criterion: 6
+"""
+CLI_POWER = """Module   Available     Used     Remaining
+          (Watts)     (Watts)    (Watts)
+------   ---------   --------   ---------
+1           740.0       45.4       694.6
+Interface Admin  Oper       Power   Device              Class Max
+                            (Watts)
+--------- ------ ---------- ------- ------------------- ----- ----
+Gi1/0/1   auto   on         15.4    Ieee PD             4     30.0
+Gi1/0/2   auto   on         15.4    Ieee PD             3     30.0
+Gi1/0/3   auto   off        0.0     n/a                 n/a   30.0
+Gi1/0/4   auto   off        0.0     n/a                 n/a   30.0
+"""
+CLI_ARP = """Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  10.0.120.32            12   0024.6c00.0202  ARPA   Vlan120
+"""
+CLI_OUTPUTS = {"prompt": "M1-IDF", "status": CLI_STATUS, "descriptions": CLI_DESCRIPTIONS, "lldp": CLI_LLDP,
+               "cdp": CLI_CDP, "macs": CLI_MACS, "power": CLI_POWER, "arp": CLI_ARP, "location": "M bldg 1st floor"}
+
+
+def logging_in():
+    ok = True
+    print("\nLogging in (only where SNMP couldn't read)")
+    ok &= check("speeds from the status table", [A.speed_mbps(t) for t in ("a-1000", "1000", "a-100", "10G", "auto", "--", "")]
+                == [1000, 1000, 100, 10000, None, None, None])
+    ok &= check("ARP: MAC -> IP", A.arp_from(CLI_ARP) == {"0024.6c00.0202": "10.0.120.32"})
+    switch = {"address": "10.0.40.11", "type": "cisco_ios", "protocol": "telnet", "building": "M", "location": "",
+              "name": ""}
+    read = A.read_from_outputs(switch, CLI_OUTPUTS)
+    ok &= check("ports: status words, speed, PoE state and class", read["ports"]["Gi1/0/1"]["status"] == "connected"
+                and read["ports"]["Gi1/0/1"]["speed"] == 1000 and read["ports"]["Gi1/0/1"]["poe"] == "delivering"
+                and read["ports"]["Gi1/0/1"]["poe_class"] == "class4" and read["ports"]["Gi1/0/3"]["poe"] == "searching"
+                and read["ports"]["Gi1/0/2"]["speed"] == 100, read["ports"].get("Gi1/0/1"))
+    ok &= check("the switch's name from its prompt, its location, read by Login",
+                read["name"] == "M1-IDF" and read["location"] == "M bldg 1st floor" and read["read_by"] == "Login"
+                and not read["problem"])
+    found, _learned, _notes = A.find([read], [switch], A.DEFAULT_PREFIXES)
+    by = {a["port"]: a for a in found}
+    ok &= check("the AP that announced itself, the two found by MAC; not the uplink, the port-channel or the desk",
+                sorted(by) == ["Gi1/0/1", "Gi1/0/2", "Gi1/0/3"], sorted(by))
+    a = by.get("Gi1/0/1", {})
+    ok &= check("announced: name, model, IP, PoE+, status, read by Login",
+                (a.get("name"), a.get("model"), a.get("ip"), a.get("poe_class"), a.get("status"), a.get("read_by"))
+                == ("M101-AP", "AP-515", "10.0.120.21", "4 (PoE+, up to 30 W)", "connected", "Login"), a)
+    ok &= check("found by MAC: IP from the switch's ARP, slow port and no power flagged",
+                by["Gi1/0/2"]["ip"] == "10.0.120.32" and "100 Mb" in by["Gi1/0/2"]["check"]
+                and "power injector" in by["Gi1/0/3"]["check"], (by["Gi1/0/2"], by["Gi1/0/3"]["check"]))
+    ok &= check("SNMP couldn't read: no answer, or no MAC table at all; a full read doesn't need a login",
+                A.needs_login({"problem": "No answer", "macs": [], "macs_ok": False})
+                and A.needs_login({"problem": "", "macs": [], "macs_ok": False})
+                and not A.needs_login({"problem": "", "macs": [{"mac": "x"}], "macs_ok": False})
+                and not A.needs_login({"problem": "", "macs": [], "macs_ok": True}))
+    real = A.collect_cli
+
+    def refused(*a, **k):
+        raise OSError("Authentication failed.")
+    A.collect_cli = refused
+    try:
+        bad = A.read_cli(switch, None)
+    finally:
+        A.collect_cli = real
+    ok &= check("a login that fails comes back as that switch's problem", bad["problem"] and bad["read_by"] == "Login", bad)
+    return ok
+
+
 def web():
     ok = True
     print("\nThe web page")
@@ -215,8 +334,8 @@ def web():
         ok &= check("no SNMP login saved -> refused with the Device tracker sentence",
                     r.status_code == 400 and r.json["problems"] == [webapp.NO_SNMP_LOGIN] and not fake.asked, r.json)
         F.save_login()
-        r = client.post("/api/aps/run", json={"scope": "", "read": "cli", "password": "x"}, **base)
-        ok &= check("the run starts (and asking to log in changes nothing)", r.status_code == 200, r.json)
+        r = client.post("/api/aps/run", json={"scope": ""}, **base)
+        ok &= check("the run starts (SNMP only when nothing else is picked)", r.status_code == 200, r.json)
         started = time.time()
         while client.get("/api/aps/job", **base).json["state"] == "running" and time.time() - started < 120:
             time.sleep(0.2)
@@ -241,8 +360,55 @@ def web():
                 and client.get("/aps/download/20260101-000000", **base).status_code == 404)
     ok &= check("no SNMP community saved anywhere", not any(F.COMMUNITY.encode() in p.read_bytes()
                                                             for p in Path(webapp.DATA_DIR).rglob("*") if p.is_file()))
-    r = client.post("/api/saved/delete", json={"kind": "aps", "name": run["run"]}, **base)
-    ok &= check("a run can be deleted like the other tabs'", r.status_code == 200 and not webapp.saved_items("aps"), r.json)
+    ok &= check("SNMP only: the choice is remembered", webapp.load_settings()["read_with"]["aps"] == "snmp")
+
+    # "SNMP, then log in where SNMP can't": a login only to the switch that didn't answer SNMP
+    logged_into = []
+
+    def fake_collect(switch, login, timeout=20):
+        logged_into.append((switch["address"], login.username, login.password))
+        if switch["type"] != "cisco_ios":
+            raise OSError("Authentication failed.")
+        return CLI_OUTPUTS
+    real_collect = A.collect_cli
+    A.collect_cli = fake_collect
+    try:
+        with F.SnmpSwitches(dead={"10.0.40.13"}) as fake:
+            r = client.post("/api/aps/run", json={"scope": "", "read": "cli", "username": "jw"}, **base)
+            ok &= check("log in picked without a password -> refused", r.status_code == 400
+                        and r.json["problems"] == ["Enter the password."], r.json)
+            r = client.post("/api/aps/run", json={"scope": "", "read": "cli", "username": "jw", "password": "pw-typed"},
+                            **base)
+            ok &= check("the run starts", r.status_code == 200, r.json)
+            started = time.time()
+            while client.get("/api/aps/job", **base).json["state"] == "running" and time.time() - started < 120:
+                time.sleep(0.2)
+            job = client.get("/api/aps/job", **base).json
+            log = [ln["msg"] for ln in job["lines"]]
+            for m in log:
+                print("    " + m)
+            ok &= check("SNMP first, then a login only to the switches SNMP couldn't read (no answer; no MAC table)",
+                        job["state"] == "done" and sorted(a for a, _u, _p in logged_into) == ["10.0.40.12", "10.0.40.13"]
+                        and logged_into[0][1:] == ("jw", "pw-typed")
+                        and sorted(a for a, _c, _s in fake.asked) == ["10.0.40.11", "10.0.40.12", "10.0.40.13"], logged_into)
+            ok &= check("the log says so", log[0].startswith("Reading over SNMP first; logging in only")
+                        and any(m.startswith("Logging in to 2 switches SNMP couldn't read") for m in log)
+                        and any("MAS-LIB-1" in m and "logging in didn't work either: login failed" in m
+                                for m in log), log)
+    finally:
+        A.collect_cli = real_collect
+    run = client.get("/api/aps/runs", **base).json["runs"][0]
+    ok &= check("nothing failed: the dead switch was read by logging in", run["failed"] == [] and run["switches"] == 3, run)
+    rows = list(csv.DictReader(io.StringIO(client.get(f"/aps/download/{run['run']}", **base).data.decode("utf-8-sig"))))
+    ok &= check("its APs are in the CSV, Read by Login",
+                any(row["Switch"] == "M1-IDF" and row["Read by"] == "Login" and row["AP name"] == "M101-AP" for row in rows)
+                and any(row["Read by"] == "SNMP" for row in rows), [(r_["Switch"], r_["Read by"]) for r_ in rows])
+    ok &= check("the choice is remembered", webapp.load_settings()["read_with"]["aps"] == "cli")
+    ok &= check("the typed password is saved nowhere", not any(b"pw-typed" in p.read_bytes()
+                                                               for p in Path(webapp.DATA_DIR).rglob("*") if p.is_file()))
+    for name in [p.name for p in webapp.saved_items("aps")]:
+        r = client.post("/api/saved/delete", json={"kind": "aps", "name": name}, **base)
+    ok &= check("runs can be deleted like the other tabs'", r.status_code == 200 and not webapp.saved_items("aps"), r.json)
     return ok
 
 
@@ -264,6 +430,7 @@ def main():
     ok &= words()
     ok &= finding()
     ok &= poe_class()
+    ok &= logging_in()
     ok &= web()
     ok &= py39()
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")

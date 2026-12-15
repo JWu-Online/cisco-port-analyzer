@@ -55,7 +55,7 @@ COLUMNS = [
     ("Port", "port"), ("Port description", "description"), ("Port status", "status"), ("VLAN", "vlan"),
     ("Port speed", "speed"), ("PoE", "poe"), ("PoE class", "poe_class"), ("AP name", "name"), ("Model", "model"),
     ("AP MAC", "mac"), ("AP IP", "ip"), ("Found by", "found_by"), ("MACs on the port", "macs_on_port"),
-    ("Check before replacing", "check"),
+    ("Check before replacing", "check"), ("Read by", "read_by"),
 ]
 
 _POE_WORDS = {"delivering": "On", "searching": "Off", "disabled": "Turned off",
@@ -151,7 +151,7 @@ def switch_read(switch, facts):
             "problem": facts.get("problem", ""), "ports": facts.get("ports", {}),
             "neighbors": facts.get("neighbors", []), "macs": facts.get("macs", []), "arp": facts.get("arp", {}),
             "lldp_ok": facts.get("lldp_ok", True), "macs_ok": facts.get("macs_ok", True),
-            "mac_problem": facts.get("mac_problem", "")}
+            "mac_problem": facts.get("mac_problem", ""), "read_by": "SNMP"}
 
 
 def _port_info(read, port):
@@ -166,10 +166,11 @@ def _row(read, port, how, found_by, macs_here, name="", model="", mac="", ip="")
     port_name, info = _port_info(read, port)
     state = "up" if info.get("oper") == "up" else "disabled" if info.get("admin") == "down" else \
         "down" if info.get("oper") else ""
+    status = info["status"] if "status" in info else lldp.status_word(state) if state else ""   # (logged in: its words)
     checks = checks_for(info)
     return {"building": read["building"], "switch": read["name"], "address": read["address"],
             "location": read["location"], "port": port_name, "description": info.get("description", ""),
-            "status": lldp.status_word(state) if state else "", "vlan": info.get("vlan", ""),
+            "status": status, "vlan": info.get("vlan", ""), "read_by": read.get("read_by", "SNMP"),
             "speed": speed_text(info.get("speed")), "speed_mb": info.get("speed") or 0,
             "poe": _POE_WORDS.get(info.get("poe") or "", info.get("poe") or ""),
             "poe_class": _CLASS_WORDS.get(info.get("poe_class") or "", info.get("poe_class") or ""),
@@ -226,6 +227,8 @@ def find(reads, listed, prefixes, busy=40):
             if prefix_of(mac) not in looking or mac in announced_macs or where in passing or where in ap_ports \
                     or analyzer.SKIP_PORTS.match(port):
                 continue
+            if portdocs.is_port_channel(port):                    # a bundle of uplinks
+                continue
             if per_port[port] > busy:
                 busy_skipped.add(mac)
                 continue
@@ -255,6 +258,99 @@ def summary(aps):
             "by_model": sorted(by_model.items(), key=lambda kv: (-kv[1], kv[0].lower()))}
 
 
+
+# ---------------------------------------------------------------------------
+# Logging in, only to the switches SNMP couldn't read (the run's "SNMP, then log in" choice)
+# ---------------------------------------------------------------------------
+ARP_COMMANDS = {"cisco_ios": ("show ip arp",), "cisco_nxos": ("show ip arp",), "dell_powerconnect": ("show arp",),
+                "aruba_mas": ("show arp",)}
+POWER_COMMANDS = {"cisco_ios": ("show power inline",), "dell_powerconnect": ("show power inline",)}
+_IP = re.compile(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])")
+_POE_STATES = {"on": "delivering", "off": "searching", "searching": "searching", "faulty": "fault",
+               "fault": "fault", "power-deny": "fault", "err-disable": "fault", "disabled": "disabled"}
+
+
+def needs_login(read):
+    """SNMP couldn't read this switch: no answer, or no MAC address table (so its silent APs can't be found)."""
+    return bool(read["problem"]) or (not read["macs"] and not read["macs_ok"])
+
+
+def collect_cli(switch, login, timeout=20):
+    """Log in once and run `show` commands only. A command the switch doesn't know gives ''."""
+    vendor = switch["type"]
+    commands = {**lldp.COMMANDS[vendor], "macs": portdocs.MAC_COMMANDS[vendor], "arp": ARP_COMMANDS[vendor]}
+    if vendor in POWER_COMMANDS:
+        commands["power"] = POWER_COMMANDS[vendor]
+    outputs = {}
+    with sw.connect(switch["address"], vendor, switch["protocol"], login, timeout) as conn:
+        outputs["prompt"] = sw.prompt_name(conn)
+        for key, tries in commands.items():
+            _, outputs[key] = sw.run_first_working(conn, list(tries),
+                                                   read_timeout=300 if key in ("macs", "lldp", "cdp", "interfaces") else 120)
+        outputs["location"] = sw.read_location(conn, vendor)
+    return outputs
+
+
+def speed_mbps(text):
+    """'a-1000', '1000', '100', '10G', 'a-2500', 'auto', '--' -> Mb/s or None."""
+    m = re.search(r"(?i)(\d+(?:\.\d+)?)\s*(g)?\b", text or "")
+    if not m:
+        return None
+    n = float(m.group(1)) * (1000 if m.group(2) else 1)
+    return int(n) if n >= 10 else None
+
+
+def arp_from(output):
+    """Any 'show ip arp' / 'show arp': {mac: ip}."""
+    found = {}
+    for line in (output or "").splitlines():
+        ip, mac = _IP.search(line), portdocs._MAC.search(line)
+        if ip and mac:
+            found.setdefault(portdocs.mac_dotted(mac.group(1)), ip.group(1))
+    return found
+
+
+def read_from_outputs(switch, outputs):
+    """What find() needs, from the show commands of one switch (the same shape switch_read gives)."""
+    import topology
+    vendor = switch["type"]
+    status_key = "interfaces" if vendor == "aruba_mas" else "status"
+    speeds = {analyzer.match_key(k): speed_mbps(v.get("speed"))
+              for k, v in analyzer.column_table(outputs.get(status_key), ["Port", "Speed"]).items()}
+    power = {analyzer.match_key(k): v for k, v in topology.parse_power_inline(outputs.get("power"), vendor)[0].items()} \
+        if outputs.get("power") else {}
+    ports = {}
+    for p in lldp.ports_from(outputs, vendor):
+        key = analyzer.match_key(p["port"])
+        poe = power.get(key) or {}
+        cls = poe.get("cls", "")
+        ports[p["port"]] = {"status": p["status"], "description": p["description"], "vlan": p["vlan"],
+                            "speed": speeds.get(key), "poe": _POE_STATES.get(poe.get("state", ""), poe.get("state", "")),
+                            "poe_class": f"class{cls}" if cls.isdigit() else ""}
+    macs = [{"mac": mac, "vlan": vlan, "port": analyzer.short_port(port)}
+            for mac, vlan, port in portdocs.mac_sightings(outputs.get("macs"))]
+    name = outputs.get("prompt") or switch.get("name") or switch["address"]
+    heard = bool((outputs.get("lldp") or "").strip() or (outputs.get("cdp") or "").strip())
+    problem = "" if ports else "Logged in, but no ports could be read. Is the switch type right?"
+    return {"address": switch["address"], "name": name, "type": vendor, "building": switch.get("building", ""),
+            "location": switch.get("location") or outputs.get("location", ""),
+            "snmp_location": outputs.get("location", ""), "hostname": outputs.get("prompt", ""), "problem": problem,
+            "ports": ports, "neighbors": lldp.neighbors_from(outputs, vendor), "macs": macs,
+            "arp": arp_from(outputs.get("arp")), "lldp_ok": heard, "macs_ok": bool((outputs.get("macs") or "").strip()),
+            "mac_problem": "" if (outputs.get("macs") or "").strip() else "No MAC address table came back.",
+            "read_by": "Login"}
+
+
+def read_cli(switch, login, timeout=20):
+    """Never raises: a switch that can't be logged into comes back with its problem."""
+    try:
+        return read_from_outputs(switch, collect_cli(switch, login, timeout))
+    except Exception as exc:
+        read = switch_read(switch, {"problem": sw.friendly_error(exc)})
+        read["read_by"] = "Login"
+        return read
+
+
 # ---------------------------------------------------------------------------
 # Runs
 # ---------------------------------------------------------------------------
@@ -262,13 +358,16 @@ def page_data(reads, listed, prefixes, busy, scope, created=None):
     aps, learned, notes = find(reads, listed, prefixes, busy)
     failed = [{"address": r["address"], "name": r["name"], "problem": r["problem"]} for r in reads if r["problem"]]
     for r in reads:
+        if r.get("notes_login"):
+            notes.append(f"{r['name']} ({r['address']}): logging in didn't work either: {r['notes_login']}")
         if not r["problem"] and (r["mac_problem"] or not r["macs_ok"]):
             notes.append(f"{r['name']} ({r['address']}): the MAC address table was only partly read, so APs there "
                          "that didn't announce themselves may be missing. " + r["mac_problem"])
     return {"created": (created or datetime.now()).strftime("%Y-%m-%d %H:%M"), "scope": scope, "aps": aps,
             "summary": summary(aps), "learned": [shown_prefix(p) for p in learned],
             "prefixes": [shown_prefix(p) for p in prefixes], "busy": busy, "notes": notes, "failed": failed,
-            "read": len(reads) - len(failed)}
+            "read": len(reads) - len(failed),
+            "logged_in": sum(r.get("read_by") == "Login" and not r["problem"] for r in reads)}
 
 
 def csv_text(aps):
@@ -306,13 +405,16 @@ def load_data(folder):
     return json.loads((Path(folder) / "data.json").read_text(encoding="utf-8"))
 
 
-def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label, prefixes, busy, learn=None):
-    """Read the chosen switches over SNMP (snmp = {"creds", "settings"}) and save where the APs are."""
+def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label, prefixes, busy, learn=None,
+            logins=None):
+    """Read the chosen switches over SNMP (snmp = {"creds", "settings"}) and save where the APs are. With `logins`
+    ({"telnet": Login, "ssh": Login}, typed for this run), log in to the switches SNMP couldn't read, and only those."""
     import snmpread
     job.state = "running"
     try:
         job.progress = {"done": 0, "total": len(chosen)}
-        job.log("Reading over SNMP (no logins).")
+        job.log("Reading over SNMP (no logins)." if not logins else
+                "Reading over SNMP first; logging in only to the switches SNMP can't read.")
         job.log(f"Looking for access points on {scope_label}...")
         reads = []
 
@@ -336,12 +438,37 @@ def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label
                 kept = read.pop("debug_file", "")
                 reads.append(read)
                 where = read["address"] if read["name"] == read["address"] else f"{read['name']} ({read['address']})"
-                if read["problem"]:
-                    job.log(f"Couldn't read {where}: {read['problem']}", "error")
-                else:
-                    heard = sum(nb["kind"] == "ap" for nb in read["neighbors"])
-                    job.log(f"{where}: {heard} AP announcement{'' if heard == 1 else 's'}, "
-                            f"{len(read['macs'])} MAC addresses" + (f". Saved what it shared in {kept}" if kept else ""))
+                _log_read(job, read, kept, logins and needs_login(read))
+        if logins and not job.stop_requested.is_set():
+            again = [r for r in reads if needs_login(r)]
+            if again:
+                job.log(f"Logging in to {len(again)} switch{'' if len(again) == 1 else 'es'} SNMP couldn't read "
+                        "(show commands only)...")
+                job.progress["total"] += len(again)
+                by_address = {s["address"]: s for s in chosen}
+                timeout = int(settings.get("timeout", 20))
+
+                def login_one(read):
+                    if job.stop_requested.is_set():
+                        return read, None
+                    switch = by_address[read["address"]]
+                    return read, read_cli(switch, logins[switch["protocol"]], timeout)
+
+                with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
+                    for fut in as_completed([pool.submit(login_one, r) for r in again]):
+                        old, new = fut.result()
+                        job.progress["done"] += 1
+                        if new is None:
+                            continue
+                        if new["problem"] and not old["problem"]:
+                            old["notes_login"] = new["problem"]   # keep what SNMP gave; the page says the login failed
+                            continue
+                        if new["problem"]:
+                            new["problem"] = f"Over SNMP: {old['problem']} Logging in: {new['problem']}"
+                        reads[reads.index(old)] = new
+                        _log_read(job, new, "", False)
+            else:
+                job.log("SNMP read every switch, so no login was needed.")
         if job.stop_requested.is_set():
             job.state = "stopped"
             job.log("Stopped. Nothing was saved.", "warn")
@@ -354,7 +481,8 @@ def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label
         analyzer.share_learned(job, learn, {r["address"]: {"name": r["hostname"], "location": r["snmp_location"]}
                                             for r in reads})
         s = data["summary"]
-        job.log(f"Done. {s['total']} access point{'' if s['total'] == 1 else 's'} on {data['read']} switches: "
+        by_login = f" ({data['logged_in']} by logging in)" if data["logged_in"] else ""
+        job.log(f"Done. {s['total']} access point{'' if s['total'] == 1 else 's'} on {data['read']} switches{by_login}: "
                 f"{s['announced']} announced {'itself' if s['announced'] == 1 else 'themselves'}, "
                 f"{s['by_mac']} found by MAC maker"
                 + (f", {s['to_check']} to check before replacing" if s["to_check"] else "")
@@ -363,6 +491,21 @@ def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label
     except Exception as exc:
         job.state = "failed"
         job.log(f"The run stopped with an error: {sw.friendly_error(exc)}", "error")
+
+
+def _log_read(job, read, kept, will_log_in):
+    where = read["address"] if read["name"] == read["address"] else f"{read['name']} ({read['address']})"
+    how = " after logging in" if read.get("read_by") == "Login" else ""
+    later = " It will be logged into next." if will_log_in else ""
+    saved = f" Saved what it shared in {kept}" if kept else ""
+    if read["problem"]:
+        job.log(f"Couldn't read {where}{how}: {read['problem']}{later}", "warn" if will_log_in else "error")
+        return
+    heard = sum(nb["kind"] == "ap" for nb in read["neighbors"])
+    msg = f"{where}{how}: {heard} AP announcement{'' if heard == 1 else 's'}, {len(read['macs'])} MAC addresses."
+    if will_log_in:
+        msg += " No MAC address table over SNMP." + later
+    job.log(msg + saved, "warn" if will_log_in else "info")
 
 
 # ---------------------------------------------------------------------------
