@@ -4,7 +4,7 @@ A Flask web app the LaGuardia Community College Network Management team runs on 
 document the campus switches. Users start it with `RunAnalyzer.bat`. It serves on 127.0.0.1 only, through waitress.
 The user guide and the map of the files are in `README.md` (see "For maintainers"); read it before changing a feature.
 
-Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology, Port documentation (CSVs), LLDP neighbors,
+Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology (and every switch in one PDF), Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
 "SNMP, then log in where SNMP can't" is picked), Device tracker (daily SNMP scans, what moved, names
@@ -63,11 +63,12 @@ from DHCP).
   (tests only).
 - **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
-  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`.
+  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
+  `test_topobook.py`.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
-- **Pages with made-up data** (no switches needed): `/topology/demo`, `/lldp/demo`, `/network/demo`, `/tracker/demo`.
+- **Pages with made-up data** (no switches needed): `/topology/demo`, `/topology/all/demo` (`?style=color`), `/lldp/demo`, `/network/demo`, `/tracker/demo`.
   Check page changes with a browser screenshot, in light and dark mode.
 
 ## The network (facts the code depends on)
@@ -107,6 +108,9 @@ from DHCP).
   - Cisco-only MIBs are skipped on other vendors.
   - The PC uses the Device tracker's saved SNMP login. There's no automatic fallback to a login: an SNMP failure
     is that switch's problem, and a login happens only when the run says `"read": "cli"`.
+- **Every switch in one PDF** (`topobook.py`, `templates/topology_all.html`): takes its look from `topology.html`'s
+  own `<style>` with the print rules always on, so change the look there. No text shadows or drawn dots in it: they
+  make the PDF many times bigger. The color set never shows a management address.
 - **Design docs and plans:** `docs/superpowers/`.
 
 ## Planned next: a network monitor (idea only, nothing built)
@@ -184,6 +188,9 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   made-up SNMP tables. These vendor MIBs need a check on real gear: ENTITY-MIB hardware, CISCO-STACKWISE,
   VTP / vmVlan / vmVoiceVlan, Q-BRIDGE egress / untagged, POWER-ETHERNET, EtherLike duplex, CONFIG-MAN,
   snmpEngineTime.
+- **Every switch in one PDF** (`topobook.py`): the PDFs are made with real Edge here, but not yet on a work PC, where
+  a policy could block Edge from running without a window. Drawing a real Nexus (FEX names like `Eth101/1/3`) or Aruba
+  (ports numbered from 0) is tested only with made-up tables.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)
   is from memory, not checked against the IEEE registry: check it against real AP MAC addresses. Also unproven:
   what Aruba APs send over LLDP (`ArubaOS (MODEL: 515)` is assumed), and POWER-ETHERNET's power class.

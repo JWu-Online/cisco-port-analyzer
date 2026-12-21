@@ -29,6 +29,7 @@ import portdocs
 import report
 import switches as sw
 import snmpwalk
+import topobook
 import topology
 import tracker
 import tracker_demo
@@ -47,7 +48,7 @@ APS_DIR = DATA_DIR / "aps"
 TRACKER = tracker.Store(DATA_DIR)
 
 READ_TABS = ("analyzer", "docs", "lldp", "network", "topology",    # the tabs with "Read with: SNMP / Log in (CLI)"
-             "aps")                # (Access points: "cli" is "SNMP, then log in only where SNMP couldn't read")
+             "aps", "topologies")  # (these two: "cli" is "SNMP, then log in only where SNMP couldn't read")
 DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20,
                     "read_with": {tab: "snmp" for tab in READ_TABS},
                     "ap_prefixes": None}          # None: the Access points tab uses aps.DEFAULT_PREFIXES
@@ -67,6 +68,8 @@ lldp_job = analyzer.Job()          # and LLDP neighbors
 lldp_lock = threading.Lock()
 aps_job = analyzer.Job()           # and Access points
 aps_lock = threading.Lock()
+book_job = analyzer.Job()          # and All topologies (every switch's drawing in one PDF)
+book_lock = threading.Lock()
 tracker_job = analyzer.Job()       # and the Device tracker's scan started from the page
 tracker_lock = threading.Lock()
 
@@ -263,6 +266,7 @@ def report_path(name=None):
 SAVED = {   # kind: where it's saved and what its names look like. Nothing else in those folders is touched.
     "reports": {"dir": REPORTS_DIR, "name": r"report-\d{8}-\d{6}\.json"},
     "topology": {"dir": TOPOLOGY_DIR / "pages", "name": r"[\w.-]+-\d{8}-\d{6}\.html"},
+    "topologies": {"dir": TOPOLOGY_DIR / "all", "name": r"\d{8}-\d{6}", "folder": True},
     "docs": {"dir": DOCS_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "lldp": {"dir": LLDP_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "aps": {"dir": APS_DIR, "name": r"\d{8}-\d{6}", "folder": True},
@@ -632,6 +636,90 @@ def topology_demo():
     vendor = "dell_powerconnect" if request.args.get("type", "").lower().startswith("dell") else "cisco_ios"
     _, html, _ = topology.run_demo(save=False, vendor=vendor)
     return html
+
+
+# ---------------------------------------------------------------------------
+# All topologies: every switch's drawing in one PDF (topobook.py)
+# ---------------------------------------------------------------------------
+@app.get("/topology/all")
+def topologies_page():
+    return render_template("topologies.html")
+
+
+@app.post("/api/topologies/run")
+def topologies_run():
+    global book_job
+    payload = request.json or {}
+    with book_lock:
+        if book_job.state == "running":
+            return jsonify({"ok": False, "problems": ["The switches are already being drawn."]}), 409
+        listed = load_switches()
+        chosen, label = pick_switches(str(payload.get("scope", "")), listed)
+        problems = []
+        if not chosen:
+            problems.append("Add your switches on the Port Analyzer page first." if not listed
+                            else "No switches match that choice.")
+        try:
+            months = parse_months(payload.get("months", load_settings()["months"]))
+        except (TypeError, ValueError):
+            months = None
+            problems.append("Months must be a number from 0.5 to 120.")
+        snmp, more = _snmp_for_run({"read": "snmp"})        # SNMP first, always
+        logins = None
+        if read_choice(payload) == "cli":                     # then log in, but only where SNMP couldn't read
+            logins = logins_from(payload)
+            more += _cli_problems(payload, [s for s in chosen if s["type"] in topology.VENDORS], logins)
+        problems = list(dict.fromkeys(problems + more))
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        settings = remember_read("topologies", read_choice(payload))
+        book_job = analyzer.Job()
+        threading.Thread(target=topobook.run_job,
+                         args=(book_job, chosen, snmp, settings, months, TOPOLOGY_DIR, DEBUG_DIR, label),
+                         kwargs={"learn": learn_from_switches, "logins": logins}, daemon=True).start()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/topologies/stop")
+def topologies_stop():
+    book_job.stop_requested.set()
+    book_job.log("Stopping after the switches already in progress finish...", "warn")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/topologies/job")
+def topologies_job_status():
+    return jsonify(book_job.snapshot(int(request.args.get("since", 0))))
+
+
+@app.get("/api/topologies/runs")
+def topologies_runs():
+    return jsonify({"runs": topobook.list_runs(TOPOLOGY_DIR / "all"), "total": len(saved_items("topologies"))})
+
+
+def _book_file(run, style, ext):
+    """One saved file of a run, or 404. `run` and `style` come from the browser, so both are checked."""
+    folder = topobook.run_folder(TOPOLOGY_DIR / "all", run)
+    if not folder or style not in topobook.STYLES or not (folder / f"{style}.{ext}").is_file():
+        abort(404)
+    return (folder / f"{style}.{ext}").read_bytes()
+
+
+@app.get("/topology/all/view/<run>/<style>")
+def topologies_view(run, style):
+    return Response(_book_file(run, style, "html"), mimetype="text/html")
+
+
+@app.get("/topology/all/download/<run>/<style>")
+def topologies_download(run, style):
+    name = f"switch-topologies-{run}{'-color' if style == 'color' else ''}.pdf"
+    return Response(_book_file(run, style, "pdf"), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/topology/all/demo")
+def topologies_demo():
+    return topobook.run_demo("color" if request.args.get("style") == "color" else "bw")
 
 
 # ---------------------------------------------------------------------------

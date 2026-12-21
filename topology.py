@@ -79,6 +79,8 @@ DELL_COMMANDS = {
     "config": "show running-config",
 }
 VENDORS = {"cisco_ios": "Cisco Catalyst", "dell_powerconnect": "Dell PowerConnect"}
+# Over SNMP the "every switch" PDF (topobook.py) draws these too
+SNMP_VENDORS = dict(VENDORS, cisco_nxos="Cisco Nexus", aruba_mas="Aruba Mobility Access")
 COMMANDS_FOR = {"cisco_ios": COMMANDS, "dell_powerconnect": DELL_COMMANDS}
 LABEL = {"active": "Active", "inactive": "Inactive", "unsure": "Unsure"}
 
@@ -112,6 +114,7 @@ def port_position(short_name):
     Gi2/0/14 -> ('Gi', 2, 0, 14)   stack member 2
     Fa0/7    -> ('Fa', 1, 0, 7)    standalone switch, member 1
     Gi3/14   -> ('Gi', 3, 0, 14)   chassis (4500, 4948): line card in slot 3 is drawn like a member
+    Eth101/1/3 -> ('Eth', 101, 0, 3)   Nexus fabric extender 101 is drawn like a member
     """
     m = _NAME_RE.match(short_name)
     if not m:
@@ -120,6 +123,8 @@ def port_position(short_name):
     parts = [int(n) for n in nums.split("/")]
     if len(parts) == 3:
         member, slot, port = parts
+        if member >= 100 and slot == 1 and prefix.lower().startswith("eth"):     # Nexus FEX: always module 1
+            slot = 0
     else:
         first, port = parts
         member, slot = (first or 1), 0
@@ -665,8 +670,8 @@ def _port_count(max_port, model=""):
     return next((size for size in (8, 12, 16, 24, 48) if max_port <= size), LAST_PORT)
 
 
-def _front_panel(names):
-    """{member: {port number: name}} for front-panel ports 1-48.
+def _front_panel(names, first=FIRST_PORT):
+    """{member: {port number: name}} for front-panel ports 1-48 (0-47 with first=0).
 
     Two names on one number (2960-X: Gi1/0/1 and uplink Te1/0/1)? Keep the type
     with the most ports on that member: that's the row of access ports.
@@ -677,7 +682,7 @@ def _front_panel(names):
         if not pos:
             continue
         ptype, member, slot, port = pos
-        if slot != 0 or ptype in EXCLUDED_TYPES or not FIRST_PORT <= port <= LAST_PORT:
+        if slot != 0 or ptype in EXCLUDED_TYPES or not first <= port <= first + LAST_PORT - FIRST_PORT:
             continue
         by_member.setdefault(member, {}).setdefault(port, []).append((ptype, name))
     chosen = {}
@@ -923,9 +928,13 @@ def build_stack_snmp(facts, host, months=6, history=None, now=None, where=""):
     if not ports:
         raise ValueError("Read the switch over SNMP, but no ports came back. "
                          "Is SNMP allowed to see the interface tables?")
-    chosen = _front_panel(set(ports))
+    # An Aruba Mobility Access switch can number its ports 0-47
+    first = 0 if vendor == "aruba_mas" and any((port_position(n) or (0, 0, 1, 1))[2:] == (0, 0) for n in ports) \
+        else FIRST_PORT
+    chosen = _front_panel(set(ports), first)
     if not chosen:
         raise ValueError(no_ports_message(set(ports)))
+    nexus = vendor == "cisco_nxos"
     use = dict(zip(ports, snmpread.analyzer_ports(facts, now=now)))
     uptime_s = facts.get("uptime_s")
     uptime = timedelta(seconds=uptime_s) if isinstance(uptime_s, int) else None
@@ -942,14 +951,15 @@ def build_stack_snmp(facts, host, months=6, history=None, now=None, where=""):
     vlan_counts = {}
     for pos, num in enumerate(member_numbers):
         fm = facts_members.get(num, {})
-        model = fm.get("model") or (hardware[pos].get("model", "") if pos < len(hardware) else "")
+        fex = nexus and num >= 100
+        model = fm.get("model") or (hardware[pos].get("model", "") if pos < len(hardware) and not fex else "")
         covered_since = update_coverage(history, num, now, uptime)
         names = chosen.get(num, {})
-        size = _port_count(max(names) if names else LAST_PORT, model)
+        size = _port_count(max(names) + 1 - first if names else LAST_PORT, model)
         counts = {"active": 0, "inactive": 0, "unsure": 0, "up_now": 0}
         undated_count = 0
         ports_out = []
-        for port in range(1, size + 1):
+        for port in range(first, first + size):
             name = names.get(port)
             if not name:
                 ports_out.append({"num": port, "absent": True})
@@ -1009,7 +1019,7 @@ def build_stack_snmp(facts, host, months=6, history=None, now=None, where=""):
                 f"a later run turns Active.")
         sp, nb = stack_ports.get(num, ("", "")), neighbors.get(num, ("", ""))
         members_out.append({
-            "number": num, "card": "", "poe": budgets.get(num),
+            "number": num, "card": "Fabric extender (FEX)" if fex else "", "poe": budgets.get(num),
             "role": SNMP_ROLE.get(fm.get("role", ""), _snmp_word(fm.get("role", "")))
             or ("Standalone" if len(member_numbers) == 1 else ""),
             "state": _snmp_word(fm.get("state", "")), "model": model,
@@ -1039,8 +1049,9 @@ def build_stack_snmp(facts, host, months=6, history=None, now=None, where=""):
     vlan_names = facts.get("vlan_names") or {}
     tagged_seen = {v for m in members_out for p in m["ports"] for v in p.get("tagged", [])}
     data = {
-        "host": host, "where": where, "vendor": vendor, "vendor_name": VENDORS.get(vendor, vendor),
-        "unit": "Switch", "units": "members", "model": "", "poe": None, "issues": issue_count,
+        "host": host, "where": where, "vendor": vendor, "vendor_name": SNMP_VENDORS.get(vendor, vendor),
+        "unit": "Module" if nexus else "Switch", "units": "modules" if nexus else "members",
+        "model": "", "poe": None, "issues": issue_count,
         "hostname": facts.get("name") or host,
         "generated": now.strftime("%Y-%m-%d %H:%M"),
         "months": months, "summary": totals, "warnings": warnings,
@@ -1771,10 +1782,9 @@ def save_debug(debug_dir, address, vendor, outputs):
     return path
 
 
-def run_topology(address, protocol, login, months=6, timeout=20, data_dir=None, where="", progress=print,
-                 vendor="cisco_ios"):
-    """Read the stack, decide each port, remember what we saw, save the page.
-    Returns (data, html, saved_path)."""
+def draw_topology(address, protocol, login, months=6, timeout=20, data_dir=None, where="", progress=print,
+                  vendor="cisco_ios"):
+    """Log in, read the stack, decide each port and remember what we saw. Returns the page data."""
     data_dir = Path(data_dir or DEFAULT_DIR)
     outputs = collect_outputs(address, protocol, login, timeout, progress, vendor)
     try:
@@ -1785,8 +1795,15 @@ def run_topology(address, protocol, login, months=6, timeout=20, data_dir=None, 
                                 vendor=vendor)
     data["protocol"] = protocol
     save_history(data_dir, address, history)
+    return data
+
+
+def run_topology(address, protocol, login, months=6, timeout=20, data_dir=None, where="", progress=print,
+                 vendor="cisco_ios"):
+    """draw_topology, then save the page. Returns (data, html, saved_path)."""
+    data = draw_topology(address, protocol, login, months, timeout, data_dir, where, progress, vendor)
     html = render_html(data)
-    return data, html, save_page(data_dir, data, html)
+    return data, html, save_page(Path(data_dir or DEFAULT_DIR), data, html)
 
 
 def run_topology_snmp(address, vendor, creds, snmp_settings, months=6, data_dir=None, where="", protocol=""):

@@ -130,6 +130,18 @@ It won't let you copy or print while two rows share a new port or a name isn't a
 
 **Color PDF for vendors:** to send a stack's layout to a vendor (a cabling contractor, a support company), click **Print / Save PDF**, set **Style** to **Color for sharing**, click **Print…** and pick **Save as PDF** as the printer. It's a landscape page made to be read on screen: the switch name, location and date at the top, a key of the VLANs by color (number, name and how many ports), then each switch with every port colored by its VLAN. A **filled** box is in use, an **outline** is not used in the timeframe, a **striped** box is unsure, a **diagonal line** means shut down, and the VLAN number is in every box. The 8 most-used VLANs get their own colors; the rest share grey **Other**, and trunk ports are light grey. It leaves out the switch's IP address, the tick boxes, the notes and the problem flags. Port descriptions are left out too, unless you tick **Include port descriptions** (they come as a table on the next page). The PDF leaves the college, so check it before you send it.
 
+**Every switch in one PDF:** to download or print the whole campus at once, click **Every switch in one PDF** on the Stack topology page. Pick the switches (all of them, one building or one switch) and click **Draw every switch**. When it's done, the set is listed under **Saved sets** with:
+- **Black and white PDF**: for paper. The first page lists every switch (sheet number, building, name, address, ports in use and unused). Then each switch starts on its own landscape sheet, drawn like the single-switch printout. The sheets go by building, then location, then name. Click a switch in the list, or use the PDF's bookmarks, to jump to it.
+- **Color PDF**: the same set colored by VLAN, for sharing. It leaves out the switches' addresses and the reasons a switch wasn't drawn. Check it before it leaves the college.
+- **Open to print**: the same pages in the browser. Press **Ctrl+P**.
+
+Things to know:
+- It draws Cisco Catalyst, Dell PowerConnect, Cisco Nexus (with its fabric extenders) and Aruba switches, front-panel ports 1–48 of each. Uplink ports on a separate module and ports above 48 aren't drawn.
+- It reads over **SNMP** with the Device tracker's saved login. If some switches don't have SNMP, pick **SNMP, then log in where SNMP can't**: after SNMP, it logs in (telnet or SSH, `show` commands only) to **only** the Cisco Catalyst and Dell switches SNMP couldn't draw. A Nexus or Aruba needs SNMP. The password is only kept in memory for the run.
+- A switch that couldn't be drawn is listed on the first page with the reason, so nothing goes missing quietly.
+- The PDFs are made by Microsoft Edge (or Chrome), which is already on the PC; no window opens. If the PC doesn't allow that, the set is still saved: use **Open to print** and pick **Save as PDF** as the printer.
+- The sets are saved in `data\topology\all`. Port configs aren't in them. To see what one looks like first, open the made-up examples on the page.
+
 It decides Active, Inactive and Unsure a bit more carefully than the main check, because a stack can tell it more:
 - **Active** if the link is up now, or went down in the months you picked (`show interfaces link`), or Last input/output is recent, or an earlier drawing saw it up.
 - **Inactive** only if the switch can see back that far: its uptime plus earlier drawings.
@@ -455,6 +467,7 @@ report.py           the Excel report
 portdocs.py         Port documentation: every port of every switch, with MAC addresses, as CSVs
 lldp.py             LLDP neighbors: what's plugged into each port (LLDP + CDP), the page data and the CSVs
 lldp_demo.py        the made-up building (switch outputs) for the sample page and the tests
+topobook.py         Every switch in one PDF: draws each switch, the combined page (templates/topology_all.html), the PDFs through Edge
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
@@ -484,6 +497,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_server.py
 .venv\Scripts\python tests\test_snmpread.py
 .venv\Scripts\python tests\test_aps.py
+.venv\Scripts\python tests\test_topobook.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.
