@@ -64,6 +64,125 @@ class MockCLI:
         return "                 ^\n% Invalid input detected at '^' marker.\n"
 
 
+class ConfigCLI(MockCLI):
+    """A switch whose running-config really changes. Sections are one level deep, which is all the tests need.
+
+    refuse: {"line": "what it says"}  - a config line it won't take
+    ripple: {"line": "other line"}    - taking `line` also removes `other line`
+    asks:   {"line": "question"}      - a line that asks yes or no; only y runs it"""
+
+    def __init__(self, hostname, config, vendor="cisco_ios", refuse=None, ripple=None, asks=None, save_says=None,
+                 drop_on="", **kw):
+        super().__init__(hostname, {}, prompt_style="aruba" if vendor == "aruba_mas" else "cisco", **kw)
+        self.vendor, self.refuse, self.ripple, self.asks = vendor, refuse or {}, ripple or {}, asks or {}
+        self.save_says, self.drop_on = save_says, drop_on
+        self.in_config, self.section, self.question, self.saves = False, None, None, 0
+        self.tree = []                                        # [[line, [lines inside]]]
+        inside = False
+        for raw in config.strip("\n").splitlines():
+            text = raw.strip()
+            if text in ("!", "exit"):
+                inside = False
+            elif (raw != text or (inside and vendor == "dell_powerconnect")) and self.tree:
+                self.tree[-1][1].append(text)
+            else:
+                self.tree.append([text, []])
+                inside = self._opens(text)
+        self.startup = self.show()
+
+    @staticmethod
+    def _opens(line):
+        return line.startswith(("interface ", "ip access-list ", "line ", "vlan "))
+
+    @property
+    def prompt(self):
+        if not self.in_config:
+            return super().prompt
+        mode = "(config-sub)" if self.section else "(config)"
+        return f"({self.hostname}) {mode} #" if self.prompt_style == "aruba" else f"{self.hostname}{mode}#"
+
+    def show(self):
+        out = []
+        for head, kids in self.tree:
+            pad = "" if self.vendor == "dell_powerconnect" else " "
+            out += [head] + [pad + k for k in kids]
+            out += (["exit"] if self.vendor == "dell_powerconnect" else ["!"]) if kids else []
+        return "\n".join(out) + "\n"
+
+    def handle(self, line):
+        cmd = " ".join(line.split())
+        if self.question:
+            asked, self.question = self.question, None
+            self.commands.append(cmd)
+            return self._do(asked) if cmd.lower().startswith("y") else ""
+        if not self.enabled or self.awaiting_enable or not cmd:
+            return super().handle(line)
+        self.commands.append(cmd)
+        if cmd in self.asks:
+            self.question = cmd
+            return self.asks[cmd]
+        return self._do(cmd)
+
+    def _do(self, cmd):
+        if cmd == self.drop_on:
+            raise ConnectionResetError
+        if not self.in_config:
+            if cmd in ("configure terminal", "config", "configure term"):
+                self.in_config = True
+                return "Enter configuration commands, one per line.  End with CNTL/Z.\n"
+            if cmd == "show running-config":
+                return "Building configuration...\n\nCurrent configuration : 4000 bytes\n!\n" + self.show() + "end\n"
+            if cmd in ("write memory", "copy running-config startup-config"):
+                if self.save_says:
+                    return self.save_says
+                self.saves += 1
+                self.startup = self.show()
+                return "[########################################] 100%\nCopy complete.\n[OK]\n"
+            self.commands.pop()
+            return super().handle(cmd)
+        if cmd == "end":
+            self.in_config, self.section = False, None
+            return ""
+        if cmd == "exit":
+            if self.section:
+                self.section = None
+            else:
+                self.in_config = False
+            return ""
+        if cmd in self.refuse:
+            return self.refuse[cmd]
+        body = self.section[1] if self.section else None
+        if cmd.startswith("no "):
+            gone = cmd[3:]
+            # Like a real Catalyst: "no access-list 10 permit ..." deletes the whole list, whatever follows the number
+            if gone.startswith("access-list "):
+                self.tree = [t for t in self.tree if not t[0].startswith(" ".join(gone.split()[:2]) + " ")]
+                return ""
+            numbered = self.section and self.section[0].split()[-1].isdigit() and self.section[0].startswith("ip access-list")
+            for text in [gone] + ([self.ripple[cmd]] if cmd in self.ripple else []):
+                if numbered:
+                    whole = f"access-list {self.section[0].split()[-1]} {text}"
+                    self.tree = [t for t in self.tree if t[0] != whole]
+                elif body is not None and text in body:
+                    body.remove(text)
+                else:
+                    self.tree = [t for t in self.tree if t[0] != text]
+            return ""
+        if self._opens(cmd):
+            self.section = next((t for t in self.tree if t[0] == cmd), None)
+            if not self.section:
+                self.section = [cmd, []]
+                if not (cmd.startswith("ip access-list") and cmd.split()[-1].isdigit()):
+                    self.tree.append(self.section)
+            return ""
+        if body is not None:
+            if cmd not in body:
+                body.append(cmd)
+        elif cmd not in [t[0] for t in self.tree]:
+            self.tree.append([cmd, []])
+        return ""
+
+
 class _Lines:
     """Turns a stream of bytes into typed lines (handles \\r\\n, \\r\\0 and telnet IAC)."""
 
@@ -99,10 +218,13 @@ def _serve_shell(send, recv, cli, after_login=""):
             return
         for line in lines.feed(data):
             send(line + "\r\n")                          # echo, like a real switch
-            if line.strip() in ("exit", "logout", "quit"):
+            if line.strip() in ("exit", "logout", "quit") and not getattr(cli, "in_config", False):
                 return
-            out = cli.handle(line)
-            if out.endswith("Password: "):
+            try:
+                out = cli.handle(line)
+            except ConnectionResetError:                 # a ConfigCLI told to drop the line here
+                return
+            if out.endswith("Password: ") or getattr(cli, "question", None):
                 send(out)
                 continue
             send(out.replace("\n", "\r\n") + cli.prompt)

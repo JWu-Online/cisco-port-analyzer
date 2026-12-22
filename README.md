@@ -253,6 +253,42 @@ What it remembers is kept in `data\tracker\history.json`. Scans are in `data\tra
 
 How each switch is read: LLDP-MIB for LLDP, CISCO-CDP-MIB for CDP, Q-BRIDGE-MIB for the MAC table (Dell, Aruba, Nexus), or on a Cisco Catalyst, one MAC table per VLAN. With v2c that's `community@vlan`. With SNMPv3, the switch's SNMP group needs `context vlan- match prefix` (for example `snmp-server group TRACKER v3 priv context vlan- match prefix`). Without it, the scan says the MAC table couldn't be read for that switch, and only LLDP/CDP devices are counted there. IP addresses come from LLDP/CDP and the switches' ARP tables.
 
+## Config change
+
+Click **Config change** at the top of the page to **run commands on the switches you tick**, or to **find a config line and remove it**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
+
+**Which switches:** tick them in the list, use the filter and **Tick all shown**, tick a whole building, or paste names or addresses under **Or type or paste a list**. Only switches on your switch list can be ticked.
+
+**Run commands** has two choices:
+- **Look only**: `show`, `ping` and `traceroute` commands. Each switch's answer is listed. Changes nothing.
+- **Change the config**: the lines you'd type after `configure terminal`, one per line, with the section first. For example:
+  ```
+  ip access-list standard SNMP-Access
+  permit 100.110.12.0 0.0.0.255
+  ```
+  Leave out `configure terminal`, `end` and `write memory`: the app does those. Click **Review and run** to see exactly what will be sent, and to which switches, before anything is.
+
+**Find and remove:**
+1. Type the whole line the way `show running-config` prints it. If it should only count inside one section, type that too (`ip access-list standard SNMP-Access`, or `interface *` for every port).
+2. **Find it** logs in and looks. It changes nothing, and lists which switches have the line.
+3. Untick any switch that should keep it, then click **Remove it from ... switches**. You see what will be sent before it is.
+
+**What happens on each switch when it changes something:**
+1. It reads the config first. A switch that already has the lines (or no longer has the line you're removing) is left alone.
+2. It sends one line at a time and reads the answer. At the first line the switch refuses, it stops there. If the switch asks a yes/no question, the app answers no and stops.
+3. It reads the config again and shows what's gone and what's new.
+4. It saves on the switch (`write memory`, or that switch type's own command) only if every line was taken. If a removal took other lines with it, it doesn't save and tells you. Untick **Save it on the switch** to never save: then a reboot undoes the change.
+
+Switches go **one at a time until it has worked on one**, then 5 at a time. By default the first problem stops the run and the switches after it aren't touched. A switch that just doesn't answer is skipped, but a refused login stops the run, so a mistyped password can't lock your account.
+
+**Good to know:**
+- A new access list line goes at the **bottom** of the list. If the list has its own `deny any`, the line would do nothing there, so the app won't send it: put a lower number in front (`15 permit ...`).
+- Every ticked switch gets the same lines. Catalyst, Nexus, Dell and Aruba don't type everything the same way, so do one kind at a time.
+- `reload`, `erase`, `delete`, `copy`, `hostname`, `banner` and similar are refused. Lines that can cut you off (`shutdown`, `line vty`, `aaa`, deleting a whole access list) get a warning in the review, but you can still send them. Try a change on one switch first.
+- **To undo a change**, use the tab again with the opposite lines. What changed on each switch is listed in the run.
+
+Each run is saved in `data\config\` and listed under **Earlier runs**: who ran it, what was sent, what changed, and each switch's config from before the change (`before\<address>.txt`). Passwords and SNMP communities are taken out, so that copy is for reading, not for loading back into a switch.
+
 ## Names and locations filled in from the switches
 
 The first time a switch is read (Check ports, Port documentation, LLDP neighbors, Network map, or **Test** in the switch list, over SNMP or with a login), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
@@ -403,7 +439,7 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 
 ## Your data
 
-Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
+Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
 
 ### Deleting saved runs
 
@@ -414,6 +450,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 - **Runs** on LLDP neighbors
 - **Maps** on Network map
 - **Scans** on Device tracker
+- **Earlier runs** on Config change (deleting one also deletes its copy of each switch's config from before)
 
 **Delete** removes that one right away. **Delete all** asks first ("Are you sure?"), and it deletes every saved run of that kind, including older ones the list doesn't show. Only what that tool saved is deleted: your switch list, settings, Network map layer choices and what Stack topology remembers about each switch stay. If a file can't be deleted because it's open (a CSV in Excel, say), it says so; close it and try again.
 
@@ -469,6 +506,7 @@ lldp.py             LLDP neighbors: what's plugged into each port (LLDP + CDP), 
 lldp_demo.py        the made-up building (switch outputs) for the sample page and the tests
 topobook.py         Every switch in one PDF: draws each switch, the combined page (templates/topology_all.html), the PDFs through Edge
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
+configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
 snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
@@ -498,6 +536,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_snmpread.py
 .venv\Scripts\python tests\test_aps.py
 .venv\Scripts\python tests\test_topobook.py
+.venv\Scripts\python tests\test_configchange.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.

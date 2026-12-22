@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Config change - Port Analyzer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Cpath d='M8 12l5 5-5 5' stroke='%233FBF63' stroke-width='3' fill='none'/%3E%3Crect x='16' y='20' width='9' height='3' fill='%23E3E9EE'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/saved.js"></script>
+  <style>
+    .tools { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tools .btn[aria-pressed="true"] { border-color: var(--action); box-shadow: inset 0 -3px 0 var(--action); }
+    .tool { display: grid; gap: 14px; }
+    textarea.cmd, input.cmd { width: 100%; font: 0.9rem/1.5 var(--mono); }
+    textarea.cmd { min-height: 8.5em; resize: vertical; }
+    #typed { min-height: 4em; }
+    .mode { display: grid; gap: 6px; }
+    .mode .check { align-items: flex-start; width: auto; }
+    .mode small { display: block; color: var(--ink-2); font-size: 0.86rem; }
+    .pick-tools { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
+    .pick-tools input { flex: 1 1 200px; min-width: 0; }
+    .pick-list { border: 1px solid var(--line-soft); border-radius: 4px; max-height: 420px; overflow-y: auto; }
+    .pick-group { position: sticky; top: 0; background: var(--sunken); padding: 5px 12px; font-weight: 600; font-size: 0.86rem;
+                  display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line-soft); z-index: 1; }
+    .pick-list .check { width: auto; max-width: none; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); }
+    .pick-list .check:hover { background: var(--sunken); }
+    .pick-list .check small { color: var(--ink-3); }
+    .pick-list .check > span { min-width: 0; }
+    .res { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .res > li { border: 1px solid var(--line-soft); border-left: 4px solid var(--line); border-radius: 4px; padding: 9px 14px; }
+    .res > li.good { border-left-color: var(--found); }
+    .res > li.bad { border-left-color: var(--danger); }
+    .res-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+    .res-head .rm { width: 17px; height: 17px; margin: 0; flex: none; align-self: center; accent-color: var(--action); }
+    .res-head .state { font-weight: 600; font-size: 0.88rem; margin-left: auto; }
+    .bad .state { color: var(--danger); }
+    .good .state { color: var(--found); }
+    .res pre, .dlg pre { font: 0.84rem/1.5 var(--mono); background: var(--sunken); border: 1px solid var(--line-soft); border-radius: 4px;
+                         padding: 8px 12px; margin: 6px 0 0; overflow: auto; max-height: 380px; white-space: pre; }
+    .res p { margin: 5px 0 0; }
+    .res .lbl { font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
+    .res details { margin-top: 6px; }
+    .res summary { cursor: pointer; font-size: 0.88rem; color: var(--action); font-weight: 600; }
+    .minus { color: var(--danger); }
+    .plus { color: var(--found); }
+    .res-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .dlg { width: min(680px, 94vw); max-width: none; }
+    .dlg .notice { margin: 10px 0; }
+    .dlg .confirm-actions { margin-top: 14px; }
+    #tickTyped { margin-top: 8px; }
+    .runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .runs li { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; border: 1px solid var(--line-soft); border-radius: 4px; padding: 8px 14px; }
+    .runs .what { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link" href="/">&larr; Port Analyzer</a>
+    <h1>Config change</h1>
+    <p>Run commands on the switches you tick, or find a config line and remove it. This is the only tab that can change a switch. You see exactly what will be sent before anything is.</p>
+  </header>
+
+  <main>
+    <div class="setup">
+      <section class="panel" aria-labelledby="whatTitle">
+        <div class="panel-head"><h2 id="whatTitle">What to do</h2></div>
+        <div class="tools" role="group" aria-label="Tool">
+          <button type="button" class="btn" id="toolRun" aria-pressed="true">Run commands</button>
+          <button type="button" class="btn" id="toolFind" aria-pressed="false">Find and remove</button>
+        </div>
+
+        <div class="tool" id="runTool">
+          <div class="mode">
+            <label class="check"><input type="radio" name="mode" value="show" checked>
+              <span><strong>Look only</strong><small>show, ping and traceroute commands. Changes nothing.</small></span></label>
+            <label class="check"><input type="radio" name="mode" value="config">
+              <span><strong>Change the config</strong><small>The lines you'd type after "configure terminal". The app does "configure terminal", "end" and saving itself.</small></span></label>
+          </div>
+          <label class="field"><span>Commands, one per line</span>
+            <textarea id="commands" class="cmd" spellcheck="false" autocomplete="off"></textarea></label>
+          <p class="hint" id="cmdHint"></p>
+        </div>
+
+        <div class="tool" id="findTool" hidden>
+          <label class="field"><span>Config line to look for</span>
+            <input id="findLine" class="cmd" spellcheck="false" autocomplete="off" placeholder="permit 100.110.12.0 0.0.0.255"></label>
+          <label class="field"><span>Only inside this section <em>(optional)</em></span>
+            <input id="findSection" class="cmd" spellcheck="false" autocomplete="off" placeholder="ip access-list standard SNMP-Access"></label>
+          <p class="hint">Type the whole line the way <span class="mono">show running-config</span> prints it, not shortened. An access list's
+            line numbers can be left out. For every port, use <span class="mono">interface *</span> as the section.
+            Looking changes nothing: you pick what to remove after you see where it is.</p>
+        </div>
+
+        <div class="tool" id="changeOptions" hidden>
+          <label class="check"><input type="checkbox" id="save" checked> <span>Save it on the switch when it worked (or a reboot undoes it)</span></label>
+          <label class="check"><input type="checkbox" id="stopOnProblem" checked> <span>Stop at the first problem, and leave the other switches alone</span></label>
+          <p class="hint">Switches go one at a time until it has worked on one. The rest then go 5 at a time.</p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="whichTitle">
+        <div class="panel-head"><h2 id="whichTitle">Which switches</h2></div>
+        <div class="pick-tools">
+          <input id="filter" type="search" placeholder="Filter by name, address, building or type" aria-label="Filter the switches">
+          <button type="button" class="btn small" id="tickShown">Tick all shown</button>
+          <button type="button" class="btn small" id="untick">Untick all</button>
+        </div>
+        <div class="pick-list" id="pickList"></div>
+        <details class="more">
+          <summary>Or type or paste a list</summary>
+          <label class="field"><span>Addresses or names, one per line or with commas</span><textarea id="typed" class="cmd" spellcheck="false"></textarea></label>
+          <button type="button" class="btn small" id="tickTyped">Tick these</button>
+          <p class="hint" id="typedResult" aria-live="polite"></p>
+        </details>
+        <p><strong id="pickedCount">0 switches ticked.</strong></p>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="runTitle">
+      <div class="panel-head"><h2 id="runTitle">Log in and run</h2>
+        <p>Passwords are only kept in memory for this run, never saved.</p></div>
+      <div class="login-grid">
+        <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+        <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+        <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="sshDifferent"> <span>SSH switches use a different login</span></label>
+      <div class="login-grid" id="sshLogin" hidden>
+        <label class="field"><span>SSH username</span><input id="sshUser" autocomplete="off"></label>
+        <label class="field"><span>SSH password</span><input id="sshPass" type="password" autocomplete="off"></label>
+        <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
+      </div>
+      <div class="actions">
+        <button class="btn primary big" id="goBtn">Run</button>
+        <button class="btn" id="stopBtn" hidden>Stop</button>
+      </div>
+      <div class="notice" id="notes" hidden></div>
+      <div class="progress" id="progressBox" hidden>
+        <div class="progress-line"><span>Switches done</span><span id="progressCount" class="mono"></span></div>
+        <div class="bar"><div class="fill" id="progressFill"></div></div>
+      </div>
+      <ol class="log mono" id="log" aria-live="polite"></ol>
+    </section>
+
+    <section class="panel" id="resultsPanel" aria-labelledby="resultsTitle" hidden>
+      <div class="panel-head"><h2 id="resultsTitle">Results</h2><p id="resultsSub"></p></div>
+      <div class="res-bar" id="removeBar" hidden>
+        <button type="button" class="btn danger" id="removeBtn"></button>
+        <span class="hint">Untick a switch to leave the line on it.</span>
+      </div>
+      <ul class="res" id="results"></ul>
+    </section>
+
+    <section class="panel" aria-labelledby="runsTitle">
+      <div class="panel-head"><h2 id="runsTitle">Earlier runs</h2>
+        <p>What was sent, by whom, and what changed. Saved in your data folder (<span class="mono">data\config</span>), with each switch's config from before a change. Passwords and communities are left out.</p></div>
+      <div class="saved-bar" id="savedBar" hidden></div>
+      <ul class="runs" id="runs"></ul>
+      <p class="empty" id="runsEmpty">None yet.</p>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var $ = function (s) { return document.querySelector(s); };
+    var state = { switches: [], types: {}, ticked: {}, tool: "run", logNext: 0, timer: null, running: false, live: false };
+    var KIND = { cisco_ios: "Catalyst", cisco_nxos: "Nexus", dell_powerconnect: "Dell", aruba_mas: "Aruba" };
+    var STATE = { ran: "Done", found: "Has it", notfound: "Doesn't have it", changed: "Changed", nochange: "No change needed",
+                  problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched" };
+    var ORDER = ["problem", "unreachable", "found", "changed", "ran", "nochange", "notfound", "untouched"];
+    function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
+    function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    function each(list, fn) { Array.prototype.forEach.call(list, fn); }
+    function notice(kind, messages) {
+      var box = $("#notes");
+      box.textContent = "";
+      if (!messages || !messages.length) { box.hidden = true; return; }
+      box.className = "notice " + kind;
+      messages.forEach(function (m) { box.appendChild(el("p", {}, m)); });
+      box.hidden = false;
+    }
+    function api(path, body) {
+      var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      return fetch(path, opts).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok && data.ok !== false, data: data }; });
+      }).catch(function () {
+        return { ok: false, data: { problems: ["Can't reach the app. Is the RunAnalyzer window still open?"] } };
+      });
+    }
+
+    // ---- which tool ----
+    function mode() { return $('input[name="mode"]:checked').value; }
+    function sync() {
+      var run = state.tool === "run", config = mode() === "config";
+      $("#toolRun").setAttribute("aria-pressed", String(run));
+      $("#toolFind").setAttribute("aria-pressed", String(!run));
+      $("#runTool").hidden = !run;
+      $("#findTool").hidden = run;
+      $("#changeOptions").hidden = run && !config;
+      $("#commands").placeholder = config ? "ip access-list standard SNMP-Access\npermit 100.110.12.0 0.0.0.255" : "show ip access-lists SNMP-Access";
+      $("#cmdHint").textContent = config
+        ? "Put the section first (like \"ip access-list ...\" or \"interface ...\"), then the lines inside it. A switch that already has every line is left alone."
+        : "Each switch's answer is shown below.";
+      if (!state.running) $("#goBtn").textContent = !run ? "Find it" : config ? "Review and run" : "Run";
+    }
+
+    // ---- the checklist ----
+    function shown() {
+      var q = $("#filter").value.trim().toLowerCase().split(/\s+/);
+      return state.switches.filter(function (s) {
+        var hay = [s.name, s.address, s.building, s.location, KIND[s.type]].join(" ").toLowerCase();
+        return q.every(function (w) { return hay.indexOf(w) !== -1; });
+      });
+    }
+    function picked() { return state.switches.filter(function (s) { return state.ticked[s.address]; }); }
+    function count() { $("#pickedCount").textContent = plural(picked().length, "switch", "switches") + " ticked."; }
+    function renderList() {
+      var box = $("#pickList"), groups = {}, names = [];
+      box.textContent = "";
+      shown().forEach(function (s) {
+        var b = s.building || "No building";
+        if (!groups[b]) { groups[b] = []; names.push(b); }
+        groups[b].push(s);
+      });
+      names.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+      names.forEach(function (b) {
+        var head = el("div", { "class": "pick-group" });
+        head.appendChild(el("span", {}, b));
+        var all = el("button", { type: "button", "class": "link", "aria-label": "Tick every switch shown in " + b }, "Tick these " + groups[b].length);
+        all.addEventListener("click", function () { groups[b].forEach(function (s) { state.ticked[s.address] = true; }); renderList(); });
+        head.appendChild(all);
+        box.appendChild(head);
+        groups[b].forEach(function (s) {
+          var l = el("label", { "class": "check" }), c = el("input", { type: "checkbox" }), t = el("span");
+          c.checked = !!state.ticked[s.address];
+          c.addEventListener("change", function () { state.ticked[s.address] = c.checked; count(); });
+          l.appendChild(c);
+          t.appendChild(el("span", {}, (s.name || s.address) + " "));
+          t.appendChild(el("small", {}, [s.name ? s.address : "", KIND[s.type], s.location].filter(Boolean).join(" · ")));
+          l.appendChild(t);
+          box.appendChild(l);
+        });
+      });
+      if (!names.length) box.appendChild(el("p", { "class": "picker-note" }, state.switches.length ? "No switch matches that."
+        : "No switches yet. Add them on the Port Analyzer page under Switch list."));
+      count();
+    }
+    function tickTyped() {
+      var words = $("#typed").value.split(/[\n,;]+/).map(function (w) { return w.trim(); }).filter(Boolean), missing = [], n = 0;
+      words.forEach(function (w) {
+        var hit = state.switches.filter(function (s) { return s.address === w || (s.name && s.name.toLowerCase() === w.toLowerCase()); });
+        if (!hit.length) { missing.push(w); return; }
+        hit.forEach(function (s) { state.ticked[s.address] = true; n += 1; });
+      });
+      $("#typedResult").textContent = "Ticked " + n + "." + (missing.length ? " Not on your switch list: " + missing.join(", ") + "." : "");
+      renderList();
+    }
+
+    // ---- running ----
+    function body(extra) {
+      remember("user", $("#user").value);
+      remember("sshUser", $("#sshUser").value);
+      var b = { addresses: picked().map(function (s) { return s.address; }), username: $("#user").value, password: $("#pass").value,
+                secret: $("#secret").value, ssh_different: $("#sshDifferent").checked, ssh_username: $("#sshUser").value,
+                ssh_password: $("#sshPass").value, ssh_secret: $("#sshSecret").value, save: $("#save").checked,
+                stop_on_problem: $("#stopOnProblem").checked };
+      Object.keys(extra || {}).forEach(function (k) { b[k] = extra[k]; });
+      return b;
+    }
+    // What will be sent, before it is. Cancel has the focus, so Enter never sends anything by accident.
+    function review(opts) {
+      return new Promise(function (resolve) {
+        var d = el("dialog", { "class": "confirm dlg", "aria-labelledby": "dlgTitle" });
+        d.appendChild(el("h2", { id: "dlgTitle" }, opts.title));
+        d.appendChild(el("p", {}, opts.body));
+        opts.blocks.forEach(function (b) {
+          if (b.label) d.appendChild(el("p", { "class": "hint" }, b.label));
+          d.appendChild(el("pre", {}, b.lines.join("\n")));
+        });
+        if (opts.notes.length) {
+          var n = el("div", { "class": "notice warn" });
+          n.appendChild(el("p", {}, "Check first:"));
+          var ul = el("ul");
+          opts.notes.forEach(function (t) { ul.appendChild(el("li", {}, t)); });
+          n.appendChild(ul);
+          d.appendChild(n);
+        }
+        var row = el("div", { "class": "confirm-actions" });
+        var yes = el("button", { type: "button", "class": "btn danger" }, opts.yes), no = el("button", { type: "button", "class": "btn" }, "Cancel");
+        function done(a) { d.close(); d.remove(); resolve(a); }
+        yes.addEventListener("click", function () { done(true); });
+        no.addEventListener("click", function () { done(false); });
+        d.addEventListener("cancel", function (e) { e.preventDefault(); done(false); });
+        row.appendChild(yes); row.appendChild(no);
+        d.appendChild(row);
+        document.body.appendChild(d);
+        d.showModal();
+        no.focus();
+      });
+    }
+    function names(list) {
+      var n = list.map(function (s) { return s.name || s.address; });
+      return n.length > 8 ? n.slice(0, 8).join(", ") + " and " + (n.length - 8) + " more" : n.join(", ");
+    }
+    function afterwards() {
+      return $("#save").checked ? " It's saved on each switch when it worked." : " It is NOT saved on the switch, so a reboot undoes it.";
+    }
+    function begin(path, b) {
+      api(path, b).then(function (r) {
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't start."]); return; }
+        notice("", []);
+        $("#log").textContent = "";
+        $("#resultsPanel").hidden = true;
+        state.logNext = 0;
+        state.live = true;
+        setRunning(true);
+        poll();
+      });
+    }
+    function go() {
+      if (state.running) return;
+      if (state.tool === "find") { begin("/api/config/find", body({ line: $("#findLine").value, section: $("#findSection").value })); return; }
+      var b = body({ mode: mode(), commands: $("#commands").value });
+      if (b.mode === "show") { begin("/api/config/run", b); return; }
+      api("/api/config/preview", b).then(function (r) {
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't check that."]); return; }
+        notice("", []);
+        var list = picked();
+        review({ title: "Change the config on " + plural(list.length, "switch", "switches") + "?", yes: "Send to " + plural(list.length, "switch", "switches"),
+                 body: "These lines go to " + names(list) + "." + afterwards(), blocks: [{ lines: r.data.lines }], notes: r.data.notes })
+          .then(function (yes) { if (yes) { b.confirm = true; begin("/api/config/run", b); } });
+      });
+    }
+    function setRunning(on) {
+      state.running = on;
+      $("#goBtn").disabled = on;
+      $("#removeBtn").disabled = on;
+      $("#stopBtn").hidden = !on;
+      $("#stopBtn").disabled = false;
+      $("#progressBox").hidden = !on;
+      if (on) $("#goBtn").textContent = "Working…"; else sync();
+    }
+    function poll() {
+      clearTimeout(state.timer);
+      api("/api/config/job?since=" + state.logNext).then(function (r) {
+        var data = r.data;
+        if (!data || !data.state) { state.timer = setTimeout(poll, 2000); return; }
+        var log = $("#log");
+        (data.lines || []).forEach(function (line) {
+          var li = el("li", { "class": line.level });
+          li.appendChild(el("time", {}, line.t));
+          li.appendChild(el("span", {}, line.msg));
+          log.appendChild(li);
+        });
+        if ((data.lines || []).length) log.scrollTop = log.scrollHeight;
+        state.logNext = data.next;
+        var p = data.progress;
+        $("#progressCount").textContent = p.total ? p.done + " of " + p.total : "";
+        $("#progressFill").style.width = p.total ? Math.round(100 * p.done / p.total) + "%" : "0";
+        if (data.state === "running") { setRunning(true); state.timer = setTimeout(poll, 1000); return; }
+        setRunning(false);
+        if (data.state === "idle") return;
+        state.live = true;
+        showResults(data.kind, data.results || [], "");
+        loadRuns();
+      });
+    }
+
+    // ---- results ----
+    function showResults(kind, results, sub) {
+      var list = $("#results"), canRemove = state.live && kind === "find";
+      list.textContent = "";
+      $("#resultsPanel").hidden = !results.length;
+      $("#resultsTitle").textContent = { show: "Answers", find: "Where it is", change: "What changed", remove: "What was removed" }[kind] || "Results";
+      $("#resultsSub").textContent = sub;
+      results.slice().sort(function (a, b) { return ORDER.indexOf(a.state) - ORDER.indexOf(b.state); }).forEach(function (r) {
+        var bad = r.state === "problem" || r.state === "unreachable", good = r.state === "changed" || r.state === "found";
+        var li = el("li", { "class": bad ? "bad" : good ? "good" : "" }), head = el("div", { "class": "res-head" });
+        if (canRemove && r.state === "found") {
+          var c = el("input", { type: "checkbox", "class": "rm", "data-address": r.address, "aria-label": "Remove it from " + (r.name || r.address) });
+          c.checked = true;
+          c._r = r;
+          c.addEventListener("change", syncRemove);
+          head.appendChild(c);
+        }
+        head.appendChild(el("strong", {}, r.name || r.address));
+        head.appendChild(el("span", { "class": "hint" }, [r.name ? r.address : "", KIND[r.type], r.building].filter(Boolean).join(" · ")));
+        head.appendChild(el("span", { "class": "state" }, STATE[r.state] + (r.state === "changed" ? (r.saved ? " and saved" : ", not saved") : "")));
+        li.appendChild(head);
+        if (r.detail) li.appendChild(el("p", {}, r.detail));
+        (r.notes || []).forEach(function (t) { li.appendChild(el("p", { "class": "notice warn" }, t)); });
+        if (r.hits) li.appendChild(places("Found:", r.hits));
+        if (r.send) li.appendChild(fold("What removing it would send", r.send.join("\n")));
+        if (r.close && r.close.length) li.appendChild(places("Not exactly that, but close:", r.close));
+        if (r.removed && (r.removed.length || r.added.length)) li.appendChild(diff(r));
+        if (kind === "show") {
+          (r.sent || []).forEach(function (s) {
+            li.appendChild(el("p", { "class": "lbl mono" }, s.line));
+            li.appendChild(el("pre", {}, s.out || "(no answer)"));
+          });
+        } else if (r.sent && r.sent.length) {
+          var d = fold("What was sent", r.sent.map(function (s) {
+            return (s.ok ? "ok       " : "REFUSED  ") + s.line + (s.out ? "\n" + s.out.replace(/^/gm, "           ") : "");
+          }).join("\n"));
+          if (r.state === "problem") d.open = true;
+          li.appendChild(d);
+        }
+        list.appendChild(li);
+      });
+      $("#removeBar").hidden = !canRemove || !document.querySelector(".rm");
+      syncRemove();
+    }
+    function fold(label, text) {
+      var d = el("details");
+      d.appendChild(el("summary", {}, label));
+      d.appendChild(el("pre", {}, text));
+      return d;
+    }
+    function places(label, hits) {
+      var box = el("div"), last = null, out = [];
+      hits.forEach(function (h) {
+        if (h.section && h.section !== last) out.push(h.section);
+        last = h.section;
+        out.push((h.section ? "  " : "") + h.line);
+      });
+      box.appendChild(el("p", { "class": "lbl" }, label));
+      box.appendChild(el("pre", {}, out.join("\n")));
+      return box;
+    }
+    function diff(r) {
+      var box = el("div"), pre = el("pre"), last = null;
+      function add(rows, sign, cls) {
+        rows.forEach(function (h) {
+          if (h.section && h.section !== last) pre.appendChild(document.createTextNode("  " + h.section + "\n"));
+          last = h.section;
+          pre.appendChild(el("span", { "class": cls }, sign + (h.section ? "   " : " ") + h.line + "\n"));
+        });
+      }
+      add(r.removed, "-", "minus");
+      add(r.added, "+", "plus");
+      box.appendChild(el("p", { "class": "lbl" }, "Changed in the running-config (- gone, + added):"));
+      box.appendChild(pre);
+      return box;
+    }
+    function toRemove() { var out = []; each(document.querySelectorAll(".rm:checked"), function (c) { out.push(c._r); }); return out; }
+    function syncRemove() {
+      var n = toRemove().length;
+      $("#removeBtn").textContent = n ? "Remove it from " + plural(n, "switch", "switches") + "…" : "Tick a switch to remove it";
+      $("#removeBtn").disabled = !n || state.running;
+    }
+    function remove() {
+      var list = toRemove(), blocks = [], notes = [], groups = {};
+      list.forEach(function (r) {                    // switches that get the same lines are shown together
+        var key = r.send.join("\n");
+        if (!groups[key]) { groups[key] = { lines: r.send, who: [] }; blocks.push(groups[key]); }
+        groups[key].who.push(r);
+        r.notes.forEach(function (t) { if (notes.indexOf(t) === -1) notes.push(t); });
+      });
+      review({ title: "Remove it from " + plural(list.length, "switch", "switches") + "?", yes: "Remove it",
+               body: "This is what will be sent." + afterwards(), notes: notes,
+               blocks: blocks.map(function (b) { return { label: names(b.who) + ":", lines: b.lines }; }) })
+        .then(function (yes) {
+          if (yes) begin("/api/config/remove", body({ confirm: true, addresses: list.map(function (r) { return r.address; }) }));
+        });
+    }
+
+    // ---- earlier runs ----
+    function loadRuns() {
+      return api("/api/config/runs").then(function (r) {
+        var got = r.data || {}, runs = got.runs || [];
+        Saved.bar($("#savedBar"), { kind: "config", total: got.total || 0, shown: runs.length, noun: ["run", "runs"], onChange: loadRuns });
+        $("#runsEmpty").hidden = runs.length > 0;
+        $("#runs").textContent = "";
+        runs.forEach(function (run) {
+          var li = el("li"), open = el("button", { type: "button", "class": "link" }, "Open");
+          li.appendChild(el("strong", {}, run.created));
+          li.appendChild(el("span", { "class": "what" }, run.title + (run.who ? " (by " + run.who + ")" : "")));
+          li.appendChild(el("span", { "class": "hint" }, ORDER.filter(function (s) { return run.counts[s]; }).map(function (s) {
+            return run.counts[s] + " " + STATE[s].toLowerCase(); }).join(", ")));
+          open.setAttribute("aria-label", "Open the run from " + run.created);
+          open.addEventListener("click", function () {
+            api("/api/config/runs/" + run.run).then(function (d) {
+              if (!d.ok) { notice("error", ["That run is gone."]); return; }
+              state.live = false;                    // an earlier run is only for reading
+              showResults(run.kind, d.data.results, run.created + ". " + run.title);
+              $("#resultsPanel").scrollIntoView();
+            });
+          });
+          li.appendChild(open);
+          li.appendChild(Saved.deleteButton({ kind: "config", name: run.run, label: "the run from " + run.created, onChange: loadRuns }));
+          $("#runs").appendChild(li);
+        });
+      });
+    }
+
+    function pick(tool) { return function () { state.tool = tool; sync(); }; }
+    $("#toolRun").addEventListener("click", pick("run"));
+    $("#toolFind").addEventListener("click", pick("find"));
+    each(document.querySelectorAll('input[name="mode"]'), function (r) { r.addEventListener("change", sync); });
+    $("#filter").addEventListener("input", renderList);
+    $("#tickShown").addEventListener("click", function () { shown().forEach(function (s) { state.ticked[s.address] = true; }); renderList(); });
+    $("#untick").addEventListener("click", function () { state.ticked = {}; renderList(); });
+    $("#tickTyped").addEventListener("click", tickTyped);
+    $("#goBtn").addEventListener("click", go);
+    $("#removeBtn").addEventListener("click", remove);
+    $("#stopBtn").addEventListener("click", function () { $("#stopBtn").disabled = true; api("/api/config/stop", {}); });
+    $("#sshDifferent").addEventListener("change", function () {
+      $("#sshLogin").hidden = !$("#sshDifferent").checked;
+      remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
+    });
+    $("#user").value = recall("user") || "";
+    $("#sshUser").value = recall("sshUser") || "";
+    $("#sshDifferent").checked = recall("sshDifferent") === "1";
+    $("#sshLogin").hidden = !$("#sshDifferent").checked;
+    sync();
+    api("/api/state").then(function (r) {
+      state.switches = (r.data && r.data.switches) || [];
+      renderList();
+    });
+    loadRuns();
+    poll();                                          // a run started before a reload, or its results
+  })();
+  </script>
+</body>
+</html>

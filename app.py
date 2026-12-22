@@ -22,6 +22,7 @@ from pathlib import Path
 from flask import Flask, Response, abort, jsonify, render_template, request
 
 import analyzer
+import configchange
 import lldp
 import aps
 import network
@@ -45,6 +46,7 @@ DOCS_DIR = DATA_DIR / "docs"
 NETWORK_DIR = DATA_DIR / "network"
 LLDP_DIR = DATA_DIR / "lldp"
 APS_DIR = DATA_DIR / "aps"
+CONFIG_DIR = DATA_DIR / "config"
 TRACKER = tracker.Store(DATA_DIR)
 
 READ_TABS = ("analyzer", "docs", "lldp", "network", "topology",    # the tabs with "Read with: SNMP / Log in (CLI)"
@@ -70,6 +72,8 @@ aps_job = analyzer.Job()           # and Access points
 aps_lock = threading.Lock()
 book_job = analyzer.Job()          # and All topologies (every switch's drawing in one PDF)
 book_lock = threading.Lock()
+config_job = configchange.Job()     # and Config change
+config_lock = threading.Lock()
 tracker_job = analyzer.Job()       # and the Device tracker's scan started from the page
 tracker_lock = threading.Lock()
 
@@ -271,6 +275,7 @@ SAVED = {   # kind: where it's saved and what its names look like. Nothing else 
     "lldp": {"dir": LLDP_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "aps": {"dir": APS_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "network": {"dir": NETWORK_DIR / "pages", "name": r"network-\d{8}-\d{6}\.html"},
+    "config": {"dir": CONFIG_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "tracker": {"dir": TRACKER.scans, "name": r"\d{8}-\d{6}", "folder": True},
 }
 
@@ -974,6 +979,188 @@ def aps_download(run):
         abort(404)
     return Response((folder / "access-points.csv").read_bytes(), mimetype="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="access-points-{run}.csv"'})
+
+
+# ---------------------------------------------------------------------------
+# Config change: run commands, and find a config line and remove it (configchange.py). The only part that changes
+# switches. It always logs in, with the login typed for the run.
+# ---------------------------------------------------------------------------
+@app.get("/config")
+def config_page():
+    return render_template("config.html")
+
+
+def _ticked(payload):
+    """(the ticked switches in the list's order, problems). Only switches on the switch list."""
+    asked = payload.get("addresses")
+    asked = {str(a) for a in asked} if isinstance(asked, list) else set()
+    chosen = [s for s in load_switches() if s["address"] in asked]
+    problems = [] if asked else ["Tick at least one switch."]
+    unknown = sorted(asked - {s["address"] for s in chosen})
+    if unknown:
+        problems.append(f"Not on your switch list: {', '.join(unknown[:5])}. Reload the page.")
+    return chosen, problems
+
+
+def _one_line(value):
+    text = str(value or "").strip()
+    return text if text.isprintable() and len(text) <= 300 else None
+
+
+@app.post("/api/config/preview")
+def config_preview():
+    """What would be sent, and what to be careful about. Contacts no switch."""
+    payload = request.json or {}
+    mode = "config" if payload.get("mode") == "config" else "show"
+    lines, problems = configchange.clean_lines(payload.get("commands"), mode)
+    chosen, more = _ticked(payload)
+    logins = logins_from(payload)
+    problems += more + _cli_problems(payload, chosen, logins)
+    if problems:
+        return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+    notes = configchange.careful(lines) if mode == "config" else []
+    kinds = sorted({sw.TYPES[s["type"]] for s in chosen})
+    if mode == "config" and len(kinds) > 1:
+        notes.append(f"You ticked {len(kinds)} kinds of switch ({'; '.join(kinds)}). They all get the same lines, and "
+                     "each kind has its own way of typing them.")
+    return jsonify({"ok": True, "lines": [configchange.mask_secrets(ln) for ln in lines], "notes": notes})
+
+
+def _start_config(job, chosen, logins, payload, work, changes, info=None):
+    """Start the run in the background. Call it with config_lock held."""
+    global config_job
+    job.state = "running"                      # now, not when the thread gets going: a second click finds it busy
+    config_job = job
+    threading.Thread(target=configchange.run_job,
+                     args=(job, chosen, logins, load_settings(), work, changes,
+                           payload.get("stop_on_problem", True) is not False, CONFIG_DIR),
+                     kwargs={"who": logins["telnet"].username or logins["ssh"].username, "info": info}, daemon=True).start()
+    return jsonify({"ok": True})
+
+
+CONFIG_BUSY = "A config run is already going. Wait for it, or stop it."
+CONFIG_CONFIRM = "Look over what will be sent first, then confirm it."
+
+
+@app.post("/api/config/run")
+def config_run():
+    """{"mode": "show"|"config", "commands", "addresses", login..., "save", "stop_on_problem", "confirm": true}"""
+    payload = request.json or {}
+    changes = payload.get("mode") == "config"
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        lines, problems = configchange.clean_lines(payload.get("commands"), "config" if changes else "show")
+        chosen, more = _ticked(payload)
+        logins = logins_from(payload)
+        problems += more + _cli_problems(payload, chosen, logins)
+        if changes and payload.get("confirm") is not True:
+            problems.append(CONFIG_CONFIRM)
+        if problems:
+            return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+        save = payload.get("save", True) is not False
+        n = f"{len(chosen)} switch{'' if len(chosen) == 1 else 'es'}"
+        shown = [configchange.mask_secrets(ln) for ln in lines]
+        if changes:
+            plan = configchange.plan_send(lines)
+            job = configchange.Job("change", f"Changing the config on {n}: {'; '.join(shown)}")
+
+            def work(switch, login, timeout):
+                return configchange.change_one(switch, login, timeout, save, plan)
+        else:
+            job = configchange.Job("show", f"Running on {n}: {'; '.join(shown)}")
+
+            def work(switch, login, timeout):
+                return configchange.show_one(switch, login, timeout, lines)
+        return _start_config(job, chosen, logins, payload, work, changes, {"lines": shown})
+
+
+@app.post("/api/config/find")
+def config_find():
+    """{"line", "section" (optional), "addresses", login...}: look only."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        line, section = _one_line(payload.get("line")), _one_line(payload.get("section"))
+        problems = []
+        if not line:
+            problems.append("Type the config line to look for, on one line." if line == "" else "That line can't be used.")
+        if section is None:
+            problems.append("That section can't be used.")
+        chosen, more = _ticked(payload)
+        logins = logins_from(payload)
+        problems += more + _cli_problems(payload, chosen, logins)
+        if problems:
+            return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+        shown = configchange.mask_secrets(line) + (f" (inside {configchange.mask_secrets(section)})" if section else "")
+        job = configchange.Job("find", f"Looking for: {shown}")
+        job.search = {"line": line, "section": section}
+
+        def work(switch, login, timeout):
+            return configchange.find_one(switch, login, timeout, line, section)
+        return _start_config(job, chosen, logins, payload, work, False, {"lines": [shown]})
+
+
+@app.post("/api/config/remove")
+def config_remove():
+    """Remove what the last find showed, from the ticked switches: {"addresses", login..., "save", "confirm": true}."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        search = config_job.search if config_job.kind == "find" and config_job.state in ("done", "stopped") else None
+        if not search:
+            return jsonify({"ok": False, "problems": ["Find the line first."]}), 409
+        seen = {r["address"]: r["_hits"] for r in config_job.results if r["state"] == "found"}
+        chosen, problems = _ticked(payload)
+        if any(s["address"] not in seen for s in chosen):
+            problems.append("Only switches where the line was found can be ticked.")
+        logins = logins_from(payload)
+        problems += _cli_problems(payload, chosen, logins)
+        if payload.get("confirm") is not True:
+            problems.append(CONFIG_CONFIRM)
+        if problems:
+            return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+        save = payload.get("save", True) is not False
+        line, section = search["line"], search["section"]
+        shown = configchange.mask_secrets(line) + (f" (inside {configchange.mask_secrets(section)})" if section else "")
+        job = configchange.Job("remove", f"Removing from {len(chosen)} switch{'' if len(chosen) == 1 else 'es'}: {shown}")
+
+        def work(switch, login, timeout):
+            plan = configchange.plan_remove(line, section, seen[switch["address"]], switch["type"])
+            return configchange.change_one(switch, login, timeout, save, plan)
+        return _start_config(job, chosen, logins, payload, work, True, {"lines": [shown]})
+
+
+@app.post("/api/config/stop")
+def config_stop():
+    config_job.stop_requested.set()
+    config_job.log("Stopping. Switches already in progress finish first, so none is left half done...", "warn")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/config/job")
+def config_job_status():
+    job = config_job
+    snap = job.snapshot(int(request.args.get("since", 0)))
+    snap["kind"] = job.kind
+    if job.state != "running":
+        snap["results"] = job.public_results()
+    return jsonify(snap)
+
+
+@app.get("/api/config/runs")
+def config_runs():
+    return jsonify({"runs": configchange.list_runs(CONFIG_DIR), "total": len(saved_items("config"))})
+
+
+@app.get("/api/config/runs/<run>")
+def config_run_details(run):
+    folder = configchange.run_folder(CONFIG_DIR, run)
+    if not folder:
+        abort(404)
+    return jsonify(configchange.load_run(folder))
 
 
 # ---------------------------------------------------------------------------
