@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switch topologies - {{ scope }} - {{ created }}</title>
+<style>{{ style|safe }}</style>
+<style>
+  /* Every switch in one document (topobook.py). The switch sheets use topology.html's own print styles, above.
+     No scripts: Edge prints this page to the PDF. */
+  :root { color-scheme: light; }
+  main.book { width: 10.18in; max-width: 100%; margin: 0 auto; padding: 0; }
+  main.book h1 { display: block !important; margin: 0; font-size: 20px; font-weight: 700; color: #000; }
+  .sheet { break-before: page; page-break-before: always; }
+  .sheet h1.ph-title { font-size: 17px; display: flex !important; gap: 6px; align-items: baseline; }
+  .sheet h1 .bk-n { margin-left: auto; font-size: 11px; font-weight: 400; white-space: nowrap; }
+  .bk-sub { margin: 2px 0 10px; }
+  .bk-of { font-weight: 400; font-size: 11px; }
+  .bk-list { border-collapse: collapse; width: 100%; font-size: 11px; margin: 0 0 14px; }
+  .bk-list th, .bk-list td { border: 1px solid #000; padding: 3px 6px; font-size: 11px; text-align: left; color: #000; background: #fff;
+                             position: static; white-space: nowrap; cursor: default; }
+  .bk-list td.wrap { white-space: normal; }
+  .bk-list td.r, .bk-list th.r { text-align: right; font-variant-numeric: tabular-nums; }
+  .bk-list tr { break-inside: avoid; page-break-inside: avoid; }
+  .bk-list thead { display: table-header-group; }
+  .bk-list a { color: inherit; }
+  .bk-h { font-size: 14px; margin: 0 0 5px; }
+  /* Keeping the PDF small (a campus is 20,000+ ports): no text shadows, which a PDF keeps as pictures (an outline
+     does the same job), and in black and white square corners and text dots instead of drawn ones. */
+  .port { cursor: default !important; text-shadow: none !important; }
+  body:not(.print-color) .port[data-act="unsure"] { -webkit-text-stroke: 2.5px #fff; paint-order: stroke fill; }
+  body:not(.print-color) .port { border-radius: 0 !important; }
+  body:not(.print-color) .led { width: auto; height: auto; background: none !important; box-shadow: none !important;
+                                border-radius: 0; transform: none !important; line-height: 1; font-size: 9px; }
+  body:not(.print-color) .led::before { content: "\25CB"; }
+  body:not(.print-color) .led-up::before { content: "\25CF"; }
+  body:not(.print-color) .led-err::before { content: "\25C6"; }
+  @media screen {
+    main.book { padding: 20px 0 40px; }
+    .sheet { border-top: 2px dashed #9AA6B2; margin-top: 26px; padding-top: 22px; }
+  }
+</style>
+</head>
+<body{% if color %} class="print-color"{% endif %}>
+{% macro label(p) %}<div class="plabel">{% if p %}<span class="led{% if p.absent %} led-none{% elif p.err %} led-err{% elif p.up_now %} led-up{% endif %}"></span>{{ p.num }}{% endif %}</div>{% endmacro %}
+{% macro tile(p, slot) %}{% if not p or p.absent %}<div class="port absent"></div>{% else %}<div class="port{% if p.admin_down %} shut{% endif %}{% if p.err %} err{% endif %}" data-act="{{ p.activity }}" data-slot="{{ slot.get(p.vlan, 'other') }}">{{ {"trunk": "TRK", "routed": "RTD"}.get(p.vlan, p.vlan) }}</div>{% endif %}{% endmacro %}
+<main class="book" id="root" data-color="{{ 'vlan' if color else 'activity' }}">
+  <section>
+    <h1>Switch topologies</h1>
+    <p class="bk-sub">{{ scope[:1]|upper }}{{ scope[1:] }} · {{ sheets|length }} drawn{% if missing %}, {{ missing|length }} not drawn{% endif %} · made {{ created }} ·
+      in use = used in the last {{ '%g'|format(months) }} months · front-panel ports 1–48</p>
+{% if missing %}
+    <h2 class="bk-h">Not drawn</h2>
+    <table class="bk-list">
+      <thead><tr><th>Building</th><th>Switch</th>{% if not color %}<th>Address</th>{% endif %}<th>Location</th>{% if not color %}<th>Why</th>{% endif %}</tr></thead>
+      <tbody>{% for m in missing %}
+        <tr><td>{{ m.building }}</td><td>{{ m.title }}</td>{% if not color %}<td>{{ m.address }}</td>{% endif %}<td class="wrap">{{ m.location }}</td>{% if not color %}<td class="wrap">{{ m.problem }}</td>{% endif %}</tr>{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+    <h2 class="bk-h">Contents</h2>
+    <table class="bk-list">
+      <thead><tr><th class="r">Sheet</th><th>Building</th><th>Switch</th>{% if not color %}<th>Address</th>{% endif %}<th>Location</th><th>Type</th>
+        <th class="r">Members</th><th class="r">In use</th><th class="r">Unused</th><th class="r">Unsure</th></tr></thead>
+      <tbody>{% for s in sheets %}
+        <tr><td class="r">{{ s.n }}</td><td>{{ s.building }}</td><td><a href="#{{ s.id }}">{{ s.title }}</a></td>{% if not color %}<td>{{ s.address }}</td>{% endif %}
+          <td class="wrap">{{ s.location }}</td><td>{{ s.kind }}</td><td class="r">{{ s.members|length }}</td>
+          <td class="r">{{ s.data.summary.active }}</td><td class="r">{{ s.data.summary.inactive }}</td><td class="r">{{ s.data.summary.unsure }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% for s in sheets %}{% set d = s.data %}{% set units = d.units or 'members' %}
+  <section class="sheet" id="{{ s.id }}">
+{% if color %}
+    <div class="print-only print-color-head">
+      <h1 class="ph-title pc-title">{{ s.title }}
+        <span>{% if d.where %}· {{ d.where }} {% endif %}· checked {{ d.generated }}</span><span class="bk-n">Sheet {{ s.n }} of {{ sheets|length }}</span></h1>
+      <div class="pc-line">Each port is colored by its VLAN. Filled = in use · Outline = not in use in the last
+        {{ '%g'|format(d.months) }} months · Striped = unsure · Diagonal line = shut down · Number in each box = VLAN.</div>
+      <div class="pc-key">{% for k in s.key %}<span class="pc-item"><span class="pc-swatch" style="background:{{ k.color }}"></span><span>{{ k.label }}</span><b>{{ k.count }}</b></span>{% endfor %}</div>
+    </div>
+{% else %}
+    <div class="print-only print-head">
+      <h1 class="ph-title">{{ s.title }}
+        <span>{% if d.where %}· {{ d.where }} {% endif %}· {{ s.address }} · checked {{ d.generated }}</span><span class="bk-n">Sheet {{ s.n }} of {{ sheets|length }}</span></h1>
+      <div class="ph-line">{{ d.members|length }} {{ units[:-1] if d.members|length == 1 else units }}:
+        <strong>{{ d.summary.active }}</strong> active, <strong>{{ d.summary.inactive }}</strong> inactive,
+        <strong>{{ d.summary.unsure }}</strong> unsure. Active = used in the last {{ '%g'|format(d.months) }} months.
+        Number in each box = VLAN.</div>
+      <div class="ph-legend">
+        <span><span class="port" data-act="active">20</span> Active (in use)</span>
+        <span><span class="port" data-act="inactive">20</span> Inactive (free)</span>
+        <span><span class="port" data-act="unsure">20</span> Unsure (check it)</span>
+        <span><span class="port shut" data-act="inactive">20</span> Shut down (dashed)</span>
+        <span>Dot by the port number: <span class="led led-up"></span> link up now <span class="led"></span> no link <span class="led led-err"></span> err-disabled</span>
+      </div>
+      {% if d.vlan_names %}<div class="ph-line ph-vlans"><strong>VLANs:</strong>
+        {% for v, name in d.vlan_names.items() %}<span><b>{{ v }}</b> {{ name }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+      {% if d.warnings %}<ul>{% for w in d.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+    </div>
+{% endif %}
+    <div class="members">{% for m in s.members %}
+      <section class="member">
+        <header class="member-head">
+          <h2>{{ d.unit or 'Switch' }} {{ m.number }}{% if s.members|length > 1 %} <span class="bk-of">of {{ s.title }}</span>{% endif %}</h2>
+          {% if m.role %}<span class="role role-{{ m.role|lower }}">{% if m.role == 'Active' %}★ {% endif %}{{ m.role }}</span>{% endif %}
+          <span class="member-meta">{{ [m.model, m.card, 'up ' ~ m.uptime if m.uptime else '', m.state if m.state and m.state != 'Ready' else '',
+            'PoE %.0f of %.0f W used'|format(m.poe.used, m.poe.available) if m.poe and m.poe.available else '']|select|join(' · ') }}</span>
+          <span class="member-counts"><b>{{ m.counts.inactive }}</b> of {{ m.counts.active + m.counts.inactive + m.counts.unsure }} unused{% if m.counts.unsure %} · {{ m.counts.unsure }} unsure{% endif %}</span>
+          {% if m.cables %}<span class="member-stack print-only">Stack cables: {{ m.cables }}</span>{% endif %}
+        </header>
+        <div class="plate">{% for g in m.groups %}
+          <div class="pgroup" style="grid-template-columns:repeat({{ g.cols }}, var(--tile-w))">
+            {% for p in g.top %}{{ label(p) }}{% endfor %}
+            {% for p in g.top %}{{ tile(p, s.slot) }}{% endfor %}
+            {% for p in g.bottom %}{{ tile(p, s.slot) }}{% endfor %}
+            {% for p in g.bottom %}{{ label(p) }}{% endfor %}
+          </div>{% endfor %}
+        </div>
+      </section>{% endfor %}
+    </div>
+  </section>
+{% endfor %}
+</main>
+</body>
+</html>

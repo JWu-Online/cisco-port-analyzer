@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Every switch in one PDF - Port Analyzer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='12' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='13' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='20' y='12' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='6' y='19' width='5' height='4' fill='%234A5662'/%3E%3Crect x='13' y='19' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='20' y='19' width='5' height='4' fill='%234A5662'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/picker.js"></script>
+  <script src="/static/saved.js"></script>
+  <script src="/static/readwith.js"></script>
+  <style>
+    .runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+    .runs > li { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 14px; display: grid; gap: 6px; }
+    .runs > li.fresh { border-color: var(--found); box-shadow: inset 3px 0 0 var(--found); }
+    .run-head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+    .run-head strong { font-size: 1rem; }
+    .run-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .run-failed { font-size: 0.85rem; color: var(--danger); margin: 0; padding-left: 18px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link" href="/topology">&larr; Stack topology</a>
+    <h1>Every switch in one PDF</h1>
+    <p>Draws every switch on your list, like Stack topology does, and puts them all in one PDF to download or print: a contents page, then each switch on its own sheet. Reads over SNMP; it logs in only if you pick that, and then only to the switches SNMP couldn't read.</p>
+  </header>
+
+  <main>
+    <div class="setup">
+      <section class="panel" aria-labelledby="whatTitle">
+        <div class="panel-head"><h2 id="whatTitle">Which switches</h2></div>
+        <label class="field"><span>Switches</span><select id="scope"></select></label>
+        <p class="hint" id="scopeHint"></p>
+        <label class="field"><span>Unused for at least</span>
+          <span class="months"><input id="months" type="number" min="0.5" max="120" step="0.5" aria-label="Months"> months</span>
+        </label>
+        <p class="hint">Uses the switch list from the Port Analyzer page, and the Device tracker's saved SNMP login.
+          Front-panel ports 1&ndash;48 are drawn on Cisco Catalyst, Cisco Nexus, Dell and Aruba switches. See a made-up example:
+          <a class="link" href="/topology/all/demo" target="_blank" rel="noopener">black and white</a> ·
+          <a class="link" href="/topology/all/demo?style=color" target="_blank" rel="noopener">color</a></p>
+      </section>
+
+      <section class="panel" aria-labelledby="runTitle">
+        <div class="panel-head">
+          <h2 id="runTitle">Draw them all</h2>
+        </div>
+        <p class="notice error snmp-missing" id="snmpMissing" hidden>Set up the SNMP login on the <a href="/tracker">Device tracker tab</a> first.</p>
+        <fieldset class="read-with" id="readWith">
+          <legend>Read with:</legend>
+          <label class="check"><input type="radio" name="readWith" value="snmp">
+            <span><strong>SNMP (no login)</strong><small>Reads each switch with the Device tracker's saved SNMP login. Read-only, nothing to type.</small></span></label>
+          <label class="check"><input type="radio" name="readWith" value="cli">
+            <span><strong>SNMP, then log in where SNMP can't</strong><small>SNMP first. Then it logs in (telnet or SSH, show commands only) with the login you type below, but only to the Cisco Catalyst and Dell switches SNMP couldn't draw.</small></span></label>
+        </fieldset>
+        <div class="login-box" id="cliLogin">
+          <p class="hint">Passwords are only kept in memory for this run, never saved.</p>
+          <div class="login-grid">
+            <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+            <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+            <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="sshDifferent"> <span>SSH switches use a different login</span></label>
+          <div class="login-grid" id="sshLogin" hidden>
+            <label class="field"><span>SSH username</span><input id="sshUser" autocomplete="off"></label>
+            <label class="field"><span>SSH password</span><input id="sshPass" type="password" autocomplete="off"></label>
+            <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn primary big" id="runBtn">Draw every switch</button>
+          <button class="btn" id="stopBtn" hidden>Stop</button>
+        </div>
+        <div class="notice" id="notes" hidden></div>
+        <div class="progress" id="progressBox" hidden>
+          <div class="progress-line"><span>Drawing switches</span><span id="progressCount" class="mono"></span></div>
+          <div class="bar"><div class="fill" id="progressFill"></div></div>
+        </div>
+        <ol class="log mono" id="log" aria-live="polite"></ol>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="runsTitle">
+      <div class="panel-head">
+        <h2 id="runsTitle">Saved sets</h2>
+        <p>Saved in your data folder (<span class="mono">data\topology\all</span>). <strong>Black and white</strong> is for paper. <strong>Color</strong> is for sharing: it leaves out the switches' addresses. <strong>Open to print</strong> shows the same pages here; press Ctrl+P.</p>
+      </div>
+      <div class="saved-bar" id="savedBar" hidden></div>
+      <ul class="runs" id="runs"></ul>
+      <p class="empty" id="runsEmpty">None yet.</p>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var $ = function (s) { return document.querySelector(s); };
+    var state = { switches: [], types: {}, logNext: 0, timer: null, fresh: "" };
+    function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
+    function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    function notice(kind, messages) {
+      var box = $("#notes");
+      box.textContent = "";
+      if (!messages || !messages.length) { box.hidden = true; return; }
+      box.className = "notice " + kind;
+      messages.forEach(function (m) { box.appendChild(el("p", {}, m)); });
+      box.hidden = false;
+    }
+    function api(path, body) {
+      var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      return fetch(path, opts).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok && data.ok !== false, data: data }; });
+      }).catch(function () {
+        return { ok: false, data: { problems: ["Can't reach the app. Is the RunAnalyzer window still open?"] } };
+      });
+    }
+
+    // ---- which switches (same choices as the other tabs) ----
+    function inScope() {
+      var scope = $("#scope").value;
+      if (scope.indexOf("b:") === 0) return state.switches.filter(function (s) { return s.building === scope.slice(2); });
+      if (scope.indexOf("s:") === 0) return state.switches.filter(function (s) { return s.address === scope.slice(2); });
+      return state.switches;
+    }
+    function renderScope() {
+      SwitchPicker.fillScope($("#scope"), state.switches, { types: state.types, value: recall("topologiesScope") || "" });
+      hint();
+    }
+    function hint() {
+      var n = inScope().length;
+      $("#scopeHint").textContent = state.switches.length ? plural(n, "switch", "switches") + "."
+        : "No switches yet. Add them on the Port Analyzer page under Switch list.";
+    }
+
+    // ---- earlier runs ----
+    function loadRuns() {
+      return api("/api/topologies/runs").then(function (r) {
+        var got = r.data || {}, runs = got.runs || [];
+        Saved.bar($("#savedBar"), { kind: "topologies", total: got.total || 0, shown: runs.length, noun: ["set", "sets"],
+                                    onChange: loadRuns });
+        var list = $("#runs");
+        list.textContent = "";
+        $("#runsEmpty").hidden = runs.length > 0;
+        runs.forEach(function (run) {
+          var li = el("li", { "class": run.run === state.fresh ? "fresh" : "" });
+          var head = el("div", { "class": "run-head" });
+          head.appendChild(el("strong", {}, run.created));
+          head.appendChild(el("span", { "class": "hint" }, run.scope + " · " + plural(run.switches, "switch", "switches") + " drawn" +
+            (run.logged_in ? " (" + run.logged_in + " by logging in)" : "")));
+          head.appendChild(Saved.deleteButton({ kind: "topologies", name: run.run, label: "the set from " + run.created, onChange: loadRuns }));
+          li.appendChild(head);
+          var links = el("div", { "class": "run-links" });
+          var pdfs = run.pdfs || [];
+          if (pdfs.indexOf("bw") !== -1) links.appendChild(el("a", { "class": "btn primary", href: "/topology/all/download/" + run.run + "/bw" }, "Black and white PDF"));
+          if (pdfs.indexOf("color") !== -1) links.appendChild(el("a", { "class": "btn", href: "/topology/all/download/" + run.run + "/color" }, "Color PDF"));
+          links.appendChild(el("a", { "class": "btn", href: "/topology/all/view/" + run.run + "/bw", target: "_blank", rel: "noopener" }, "Open to print"));
+          links.appendChild(el("a", { "class": "btn", href: "/topology/all/view/" + run.run + "/color", target: "_blank", rel: "noopener" }, "Open to print in color"));
+          li.appendChild(links);
+          if (run.pdf_problem) li.appendChild(el("p", { "class": "hint" }, "No PDF: " + run.pdf_problem +
+            " Use Open to print, then pick Save as PDF as the printer."));
+          if (run.failed && run.failed.length) {
+            var ul = el("ul", { "class": "run-failed" });
+            run.failed.forEach(function (f) {
+              ul.appendChild(el("li", {}, "Not drawn: " + (f.name !== f.address ? f.name + " (" + f.address + ")" : f.address) +
+                ". " + f.problem));
+            });
+            li.appendChild(ul);
+          }
+          list.appendChild(li);
+        });
+      });
+    }
+
+    // ---- running ----
+    function setRunning(running) {
+      $("#runBtn").disabled = running;
+      $("#runBtn").textContent = running ? "Drawing…" : "Draw every switch";
+      $("#stopBtn").hidden = !running;
+      $("#stopBtn").disabled = false;
+      $("#progressBox").hidden = !running;
+    }
+    function poll() {
+      clearTimeout(state.timer);
+      api("/api/topologies/job?since=" + state.logNext).then(function (r) {
+        var data = r.data;
+        if (!data || !data.state) { state.timer = setTimeout(poll, 2000); return; }
+        var log = $("#log");
+        var atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+        data.lines.forEach(function (line) {
+          var li = el("li", { "class": line.level });
+          li.appendChild(el("time", {}, line.t));
+          li.appendChild(el("span", {}, line.msg));
+          log.appendChild(li);
+        });
+        if (atBottom) log.scrollTop = log.scrollHeight;
+        state.logNext = data.next;
+        var p = data.progress;
+        $("#progressCount").textContent = p.total ? p.done + " of " + p.total : "";
+        $("#progressFill").style.width = p.total ? Math.round(100 * p.done / p.total) + "%" : "0";
+        if (data.state === "running") { setRunning(true); state.timer = setTimeout(poll, 1000); return; }
+        setRunning(false);
+        if (data.state === "done" && data.report_file) {
+          state.fresh = data.report_file;
+          loadRuns();
+          api("/api/state").then(function (s) {         // names and locations it filled in on the list
+            if (s.data && s.data.switches) { state.switches = s.data.switches; renderScope(); }
+          });
+        }
+      });
+    }
+    function start() {
+      remember("topologiesScope", $("#scope").value);
+      var body = { scope: $("#scope").value, months: $("#months").value, read: state.readWith ? state.readWith.value() : "snmp" };
+      if (body.read === "cli") {                  // typed for this run only; SNMP uses the Device tracker's login
+        remember("user", $("#user").value);
+        remember("sshUser", $("#sshUser").value);
+        body.username = $("#user").value; body.password = $("#pass").value; body.secret = $("#secret").value;
+        body.ssh_different = $("#sshDifferent").checked;
+        body.ssh_username = $("#sshUser").value; body.ssh_password = $("#sshPass").value; body.ssh_secret = $("#sshSecret").value;
+      }
+      api("/api/topologies/run", body).then(function (r) {
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't start."]); return; }
+        notice("", []);
+        $("#log").textContent = "";
+        state.logNext = 0;
+        setRunning(true);
+        poll();
+      });
+    }
+
+    function init() {
+      api("/api/state").then(function (r) {
+        var data = r.data || {};
+        state.switches = data.switches || [];
+        state.types = data.types || {};
+        $("#snmpMissing").hidden = data.snmp_login !== false;
+        $("#user").value = recall("user") || "";
+        $("#months").value = (data.settings && data.settings.months) || 6;
+        $("#sshUser").value = recall("sshUser") || "";
+        $("#sshDifferent").checked = recall("sshDifferent") === "1";
+        $("#sshLogin").hidden = !$("#sshDifferent").checked;
+        state.readWith = ReadWith.setup($("#readWith"), { tab: "topologies", saved: data.settings && data.settings.read_with,
+          snmpLogin: data.snmp_login, cli: [$("#cliLogin")] });
+        SwitchPicker.attach($("#scope"));
+        renderScope();
+        loadRuns();
+        api("/api/topologies/job?since=0").then(function (j) {
+          if (j.data && j.data.state === "running") { state.logNext = 0; poll(); }    // a run started before a reload
+        });
+      });
+    }
+
+    $("#scope").addEventListener("change", hint);
+    $("#runBtn").addEventListener("click", start);
+    $("#sshDifferent").addEventListener("change", function () {
+      $("#sshLogin").hidden = !$("#sshDifferent").checked;
+      remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
+    });
+    $("#pass").addEventListener("keydown", function (e) { if (e.key === "Enter") start(); });
+    $("#stopBtn").addEventListener("click", function () { $("#stopBtn").disabled = true; api("/api/topologies/stop", {}); });
+    init();
+  })();
+  </script>
+</body>
+</html>
