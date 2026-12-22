@@ -7,7 +7,8 @@ The user guide and the map of the files are in `README.md` (see "For maintainers
 Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology, Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
-"SNMP, then log in where SNMP can't" is picked), Device tracker (daily SNMP scans, what moved, names
+"SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it; the only tab that changes
+switches, always logs in), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work
@@ -30,6 +31,8 @@ from DHCP).
   Credential Manager (`keyring`), never in `data/`. The server's are saved only in the service account's Credential
   Manager (`server/logins.py`) and typed only by the setup script on the VM, never on the web. The DHCP lookup uses the Windows login, so nothing is saved for it.
 - **SNMP is read-only** (GETBULK only).
+- **Only `configchange.py` changes a switch.** Everything else runs `show` commands. A change needs `confirm: true` in
+  the request after a review on the page, and goes only to switches on the switch list.
 - **`data/` belongs to each user** (`PA_DATA_DIR`): the switch list (`switches.csv`), settings and saved runs. It's
   gitignored. Never commit a `.csv` or `.xlsx` other than `examples/`.
 - **Python 3.9 or newer** (that's what `RunAnalyzer.bat` accepts).
@@ -63,7 +66,8 @@ from DHCP).
   (tests only).
 - **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
-  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`.
+  `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
+  `test_configchange.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -107,6 +111,16 @@ from DHCP).
   - Cisco-only MIBs are skipped on other vendors.
   - The PC uses the Device tracker's saved SNMP login. There's no automatic fallback to a login: an SNMP failure
     is that switch's problem, and a login happens only when the run says `"read": "cli"`.
+- **Config change** (`configchange.py`, `/api/config/*`):
+  - `change_one`: read config → `plan(entries)` → `send_line` one at a time (never netmiko's `send_config_set`: it can
+    miss a refusal) → read again and `compare` → save only when clean. Any problem means not saved.
+  - `entries()` turns a config into `(section path, line)`. Dell sections aren't indented; banners are skipped.
+  - On a Catalyst `no access-list 10 permit ...` deletes the whole list, so `removal_lines` goes in through
+    `ip access-list standard 10`, and `clean_lines` refuses the typed form.
+  - Everything shown, logged or saved goes through `mask_secrets`. The found lines stay unmasked in memory only
+    (`_hits`), and Remove refuses a switch whose matches changed since the find.
+  - `run_job`: one switch at a time until one is `changed`, then `GROUP` (5) at a time.
+  - Tests use `ConfigCLI` in `tests/mock_switch.py`, a pretend switch whose config really changes.
 - **Design docs and plans:** `docs/superpowers/`.
 
 ## Planned next: a network monitor (idea only, nothing built)
@@ -184,6 +198,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   made-up SNMP tables. These vendor MIBs need a check on real gear: ENTITY-MIB hardware, CISCO-STACKWISE,
   VTP / vmVlan / vmVoiceVlan, Q-BRIDGE egress / untagged, POWER-ETHERNET, EtherLike duplex, CONFIG-MAN,
   snmpEngineTime.
+- **Config change** is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
+  line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)
   is from memory, not checked against the IEEE registry: check it against real AP MAC addresses. Also unproven:
   what Aruba APs send over LLDP (`ArubaOS (MODEL: 515)` is assumed), and POWER-ETHERNET's power class.

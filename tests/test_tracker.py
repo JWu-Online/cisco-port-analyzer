@@ -465,7 +465,7 @@ def test_app():
         check("test: only switches on the list", r.status_code == 400)
         r = client.post("/api/tracker/run", json={}, **base)
         check("scan starts with the saved login", r.status_code == 200, r.json)
-        for _ in range(100):
+        for _ in range(600):
             snap = client.get("/api/tracker/job", **base).json
             if snap["state"] != "running":
                 break
