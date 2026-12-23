@@ -23,6 +23,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 
 import analyzer
 import configchange
+import configcompare
 import lldp
 import aps
 import network
@@ -1026,7 +1027,7 @@ def config_preview():
     return jsonify({"ok": True, "lines": [configchange.mask_secrets(ln) for ln in lines], "notes": notes})
 
 
-def _start_config(job, chosen, logins, payload, work, changes, info=None):
+def _start_config(job, chosen, logins, payload, work, changes, info=None, first=None):
     """Start the run in the background. Call it with config_lock held."""
     global config_job
     job.state = "running"                      # now, not when the thread gets going: a second click finds it busy
@@ -1034,7 +1035,8 @@ def _start_config(job, chosen, logins, payload, work, changes, info=None):
     threading.Thread(target=configchange.run_job,
                      args=(job, chosen, logins, load_settings(), work, changes,
                            payload.get("stop_on_problem", True) is not False, CONFIG_DIR),
-                     kwargs={"who": logins["telnet"].username or logins["ssh"].username, "info": info}, daemon=True).start()
+                     kwargs={"who": logins["telnet"].username or logins["ssh"].username, "info": info, "first": first},
+                     daemon=True).start()
     return jsonify({"ok": True})
 
 
@@ -1131,6 +1133,42 @@ def config_remove():
             plan = configchange.plan_remove(line, section, seen[switch["address"]], switch["type"])
             return configchange.change_one(switch, login, timeout, save, plan)
         return _start_config(job, chosen, logins, payload, work, True, {"lines": [shown]})
+
+
+@app.post("/api/config/compare")
+def config_compare():
+    """{"reference", "addresses", "section" (optional), login...}: is each switch the same as the reference? Looks only."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        problems = []
+        section = _one_line(payload.get("section"))
+        if section is None:
+            problems.append("That section can't be used.")
+        reference = next((s for s in load_switches() if s["address"] == payload.get("reference")), None)
+        if not reference:
+            problems.append("Pick the reference switch.")
+        ticked, more = _ticked(payload)
+        chosen = [s for s in ticked if s != reference]
+        if ticked and not chosen:
+            more.append("Tick at least one switch besides the reference.")
+        logins = logins_from(payload)
+        problems += more + _cli_problems(payload, chosen + ([reference] if reference else []), logins)
+        if problems:
+            return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+        name = reference["name"] or reference["address"]
+        shown = f"Comparing {len(chosen)} switch{'' if len(chosen) == 1 else 'es'} with {name}" + (
+            f", only {configchange.mask_secrets(section)}" if section else "")
+        job = configchange.Job("compare", shown)
+        ref = {}
+
+        def first(timeout):
+            return configcompare.read_reference(reference, logins[reference["protocol"]], timeout, section, ref)
+
+        def work(switch, login, timeout):
+            return configcompare.compare_one(switch, login, timeout, section, reference, ref)
+        return _start_config(job, chosen, logins, payload, work, False, {"reference": name}, first)
 
 
 @app.post("/api/config/stop")

@@ -540,7 +540,8 @@ class Job(analyzer.Job):
             return [{k: v for k, v in r.items() if not k.startswith("_")} for r in self.results]
 
 
-STATES = {"ran": "done", "found": "found it", "notfound": "doesn't have it", "changed": "changed",
+STATES = {"ran": "done", "same": "the same", "differs": "different",
+          "othertype": "another type of switch", "found": "found it", "notfound": "doesn't have it", "changed": "changed",
           "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
 
 
@@ -555,16 +556,24 @@ def _log_result(job, r):
     job.log(f"{where}: {text}{'. ' + r['detail'] if r['detail'] else '.'}", level)
 
 
-def run_job(job, chosen, logins, settings, work, changes, stop_on_problem, out_dir, who="", info=None):
+def run_job(job, chosen, logins, settings, work, changes, stop_on_problem, out_dir, who="", info=None,
+            first=None):
     """work(switch, login, timeout) -> result, on every chosen switch. When it `changes` them: one at a time until it
-    worked on one, then GROUP at a time; with stop_on_problem, a problem leaves the rest untouched. The record is saved even when the run
-    is stopped, since the switches already done stay changed."""
+    worked on one, then GROUP at a time; with stop_on_problem, a problem leaves the rest untouched. The record is
+    saved even when the run is stopped, since the switches already done stay changed.
+
+    first(timeout): done before any switch; when it returns a problem, the run ends there."""
     job.state = "running"
     started = datetime.now()
     try:
         job.progress = {"done": 0, "total": len(chosen)}
         job.log(job.title)
         timeout = int(settings.get("timeout", 20))
+        problem = first(timeout) if first else ""
+        if problem:
+            job.log(problem, "error")
+            job.state = "failed"
+            return
         halted = threading.Event()
 
         def one(switch):
