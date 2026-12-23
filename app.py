@@ -1,5 +1,5 @@
 """
-Port Analyzer - local web app.
+Switch Multitool - local web app.
 
 Run it with RunAnalyzer.bat (Windows) or start.sh (Mac/Linux), or:  python app.py
 It only listens on this computer (127.0.0.1); nobody else on the network can reach it.
@@ -24,6 +24,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 import analyzer
 import configchange
 import configcompare
+import features
 import lldp
 import aps
 import network
@@ -350,6 +351,11 @@ def parse_months(value):
 # Pages and API
 # ---------------------------------------------------------------------------
 @app.get("/")
+def home():
+    return render_template("home.html", app_name=features.NAME, groups=features.GROUPS)
+
+
+@app.get("/port-analyzer")
 def index():
     return render_template("index.html")
 
@@ -1720,7 +1726,7 @@ def main():
     global PORT
     PORT = free_port(PORT)
     url = f"http://127.0.0.1:{PORT}"
-    print(f"\n  Port Analyzer is running at {url}")
+    print(f"\n  {features.NAME} is running at {url}")
     print("  Keep this window open while you use it. Close it to stop the app.\n")
     if not os.environ.get("PA_NO_BROWSER"):
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

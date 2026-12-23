@@ -709,7 +709,9 @@ async function init() {
   fillSettings();
   renderSwitchRows();
   refreshSwitchSummary();
-  toggleEditor(state.switches.length === 0);
+  const openList = location.hash === "#switches";       // the home page's Switch list card
+  toggleEditor(openList || state.switches.length === 0);
+  if (openList) $("#switchesTitle").scrollIntoView();
   $("#user").value = recall("user") || "";
   $("#sshUser").value = recall("sshUser") || "";
   $("#sshDifferent").checked = recall("sshDifferent") === "1" && !$("#sshDifferentRow").hidden;

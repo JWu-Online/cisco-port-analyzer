@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Port Analyzer launcher (Mac / Linux)
+# Switch Multitool launcher (Mac / Linux)
 set -e
 cd "$(dirname "$0")"
 PY="${PYTHON:-python3}"
