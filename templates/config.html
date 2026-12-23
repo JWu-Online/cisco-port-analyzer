@@ -7,6 +7,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Cpath d='M8 12l5 5-5 5' stroke='%233FBF63' stroke-width='3' fill='none'/%3E%3Crect x='16' y='20' width='9' height='3' fill='%23E3E9EE'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/saved.js"></script>
+  <script src="/static/picker.js"></script>
   <style>
     .tools { display: flex; flex-wrap: wrap; gap: 8px; }
     .tools .btn[aria-pressed="true"] { border-color: var(--action); box-shadow: inset 0 -3px 0 var(--action); }
@@ -43,6 +44,9 @@
     .res summary { cursor: pointer; font-size: 0.88rem; color: var(--action); font-weight: 600; }
     .minus { color: var(--danger); }
     .plus { color: var(--found); }
+    .res > li.diff { border-left-color: var(--check); }
+    .diff .state { color: var(--check); }
+    .port-list { overflow-wrap: anywhere; }
     .res-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .dlg { width: min(680px, 94vw); max-width: none; }
     .dlg .notice { margin: 10px 0; }
@@ -57,7 +61,7 @@
   <header class="topbar">
     <a class="link" href="/">&larr; Port Analyzer</a>
     <h1>Config change</h1>
-    <p>Run commands on the switches you tick, or find a config line and remove it. This is the only tab that can change a switch. You see exactly what will be sent before anything is.</p>
+    <p>Run commands on the switches you tick, find a config line and remove it, or compare switches with a reference. This is the only tab that can change a switch. You see exactly what will be sent before anything is.</p>
   </header>
 
   <main>
@@ -67,6 +71,7 @@
         <div class="tools" role="group" aria-label="Tool">
           <button type="button" class="btn" id="toolRun" aria-pressed="true">Run commands</button>
           <button type="button" class="btn" id="toolFind" aria-pressed="false">Find and remove</button>
+          <button type="button" class="btn" id="toolCompare" aria-pressed="false">Compare</button>
         </div>
 
         <div class="tool" id="runTool">
@@ -89,6 +94,14 @@
           <p class="hint">Type the whole line the way <span class="mono">show running-config</span> prints it, not shortened. An access list's
             line numbers can be left out. For every port, use <span class="mono">interface *</span> as the section.
             Looking changes nothing: you pick what to remove after you see where it is.</p>
+        </div>
+
+        <div class="tool" id="compareTool" hidden>
+          <label class="field"><span>Reference switch (the one that's right)</span><select id="reference"></select></label>
+          <label class="field"><span>Only this section <em>(optional)</em></span>
+            <input id="compareSection" class="cmd" spellcheck="false" autocomplete="off" placeholder="ip access-list standard SNMP-Access"></label>
+          <p class="hint">Tick the switches to check against it. Each one's running-config is compared with the reference, line by line.
+            Changes nothing. Compare switches of the same type: a Dell and a Catalyst never match.</p>
         </div>
 
         <div class="tool" id="changeOptions" hidden>
@@ -167,8 +180,9 @@
     var state = { switches: [], types: {}, ticked: {}, tool: "run", logNext: 0, timer: null, running: false, live: false };
     var KIND = { cisco_ios: "Catalyst", cisco_nxos: "Nexus", dell_powerconnect: "Dell", aruba_mas: "Aruba" };
     var STATE = { ran: "Done", found: "Has it", notfound: "Doesn't have it", changed: "Changed", nochange: "No change needed",
-                  problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched" };
-    var ORDER = ["problem", "unreachable", "found", "changed", "ran", "nochange", "notfound", "untouched"];
+                  problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched",
+                  same: "Same", differs: "Different", othertype: "Another type" };
+    var ORDER = ["problem", "unreachable", "differs", "same", "othertype", "found", "changed", "ran", "nochange", "notfound", "untouched"];
     function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
     function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
     function el(tag, props, text) {
@@ -199,17 +213,19 @@
     // ---- which tool ----
     function mode() { return $('input[name="mode"]:checked').value; }
     function sync() {
-      var run = state.tool === "run", config = mode() === "config";
+      var run = state.tool === "run", find = state.tool === "find", config = mode() === "config";
       $("#toolRun").setAttribute("aria-pressed", String(run));
-      $("#toolFind").setAttribute("aria-pressed", String(!run));
+      $("#toolFind").setAttribute("aria-pressed", String(find));
+      $("#toolCompare").setAttribute("aria-pressed", String(state.tool === "compare"));
       $("#runTool").hidden = !run;
-      $("#findTool").hidden = run;
-      $("#changeOptions").hidden = run && !config;
+      $("#findTool").hidden = !find;
+      $("#compareTool").hidden = state.tool !== "compare";
+      $("#changeOptions").hidden = !(find || (run && config));
       $("#commands").placeholder = config ? "ip access-list standard SNMP-Access\npermit 100.110.12.0 0.0.0.255" : "show ip access-lists SNMP-Access";
       $("#cmdHint").textContent = config
         ? "Put the section first (like \"ip access-list ...\" or \"interface ...\"), then the lines inside it. A switch that already has every line is left alone."
         : "Each switch's answer is shown below.";
-      if (!state.running) $("#goBtn").textContent = !run ? "Find it" : config ? "Review and run" : "Run";
+      if (!state.running) $("#goBtn").textContent = find ? "Find it" : !run ? "Compare" : config ? "Review and run" : "Run";
     }
 
     // ---- the checklist ----
@@ -328,6 +344,10 @@
     function go() {
       if (state.running) return;
       if (state.tool === "find") { begin("/api/config/find", body({ line: $("#findLine").value, section: $("#findSection").value })); return; }
+      if (state.tool === "compare") {
+        begin("/api/config/compare", body({ reference: $("#reference").value, section: $("#compareSection").value }));
+        return;
+      }
       var b = body({ mode: mode(), commands: $("#commands").value });
       if (b.mode === "show") { begin("/api/config/run", b); return; }
       api("/api/config/preview", b).then(function (r) {
@@ -379,11 +399,11 @@
       var list = $("#results"), canRemove = state.live && kind === "find";
       list.textContent = "";
       $("#resultsPanel").hidden = !results.length;
-      $("#resultsTitle").textContent = { show: "Answers", find: "Where it is", change: "What changed", remove: "What was removed" }[kind] || "Results";
+      $("#resultsTitle").textContent = { show: "Answers", find: "Where it is", change: "What changed", remove: "What was removed", compare: "Compared with the reference" }[kind] || "Results";
       $("#resultsSub").textContent = sub;
       results.slice().sort(function (a, b) { return ORDER.indexOf(a.state) - ORDER.indexOf(b.state); }).forEach(function (r) {
-        var bad = r.state === "problem" || r.state === "unreachable", good = r.state === "changed" || r.state === "found";
-        var li = el("li", { "class": bad ? "bad" : good ? "good" : "" }), head = el("div", { "class": "res-head" });
+        var bad = r.state === "problem" || r.state === "unreachable", good = r.state === "changed" || r.state === "found" || r.state === "same";
+        var li = el("li", { "class": bad ? "bad" : r.state === "differs" ? "diff" : good ? "good" : "" }), head = el("div", { "class": "res-head" });
         if (canRemove && r.state === "found") {
           var c = el("input", { type: "checkbox", "class": "rm", "data-address": r.address, "aria-label": "Remove it from " + (r.name || r.address) });
           c.checked = true;
@@ -401,6 +421,7 @@
         if (r.send) li.appendChild(fold("What removing it would send", r.send.join("\n")));
         if (r.close && r.close.length) li.appendChild(places("Not exactly that, but close:", r.close));
         if (r.removed && (r.removed.length || r.added.length)) li.appendChild(diff(r));
+        if (r.diff) differences(li, r.diff);
         if (kind === "show") {
           (r.sent || []).forEach(function (s) {
             li.appendChild(el("p", { "class": "lbl mono" }, s.line));
@@ -435,8 +456,9 @@
       box.appendChild(el("pre", {}, out.join("\n")));
       return box;
     }
-    function diff(r) {
-      var box = el("div"), pre = el("pre"), last = null;
+    // One <pre> of - and + lines, under the section each is in
+    function signed(removed, added) {
+      var pre = el("pre"), last = null;
       function add(rows, sign, cls) {
         rows.forEach(function (h) {
           if (h.section && h.section !== last) pre.appendChild(document.createTextNode("  " + h.section + "\n"));
@@ -444,11 +466,49 @@
           pre.appendChild(el("span", { "class": cls }, sign + (h.section ? "   " : " ") + h.line + "\n"));
         });
       }
-      add(r.removed, "-", "minus");
-      add(r.added, "+", "plus");
+      add(removed, "-", "minus");
+      last = null;
+      add(added, "+", "plus");
+      return pre;
+    }
+    function diff(r) {
+      var box = el("div");
       box.appendChild(el("p", { "class": "lbl" }, "Changed in the running-config (- gone, + added):"));
-      box.appendChild(pre);
+      box.appendChild(signed(r.removed, r.added));
       return box;
+    }
+    // Compare: settings in the open; ports and what always differs folded, with how many
+    function differences(li, d) {
+      var LEGEND = "(- only on the reference, + only on this switch)";
+      function some(g) { return g.missing.length + g.extra.length; }
+      if (some(d.settings)) {
+        li.appendChild(el("p", { "class": "lbl" }, "Settings " + LEGEND + ":"));
+        li.appendChild(signed(d.settings.missing, d.settings.extra));
+      }
+      d.order.forEach(function (name) {
+        li.appendChild(el("p", {}, "\"" + name + "\" has the lines they share in another order. The first line that matches wins, so that can matter."));
+      });
+      if (d.ports.length) {
+        var n = 0, box = el("details");
+        d.ports.forEach(function (p) { n += p.ports.length; });
+        box.appendChild(el("summary", {}, "Ports: " + n + " different"));
+        d.ports.forEach(function (p) {
+          var words = p.kind === "missing" ? "Only on the reference: " : p.kind === "extra" ? "Only on this switch: " : "";
+          box.appendChild(el("p", { "class": "port-list" }, words + p.ports.join(", ")));
+          if (p.kind === "lines") {
+            var line = function (t) { return { section: "", line: t }; };
+            box.appendChild(signed(p.missing.map(line), p.extra.map(line)));
+          }
+        });
+        box.appendChild(el("p", { "class": "hint" }, LEGEND));
+        li.appendChild(box);
+      }
+      if (some(d.expected)) {
+        var e = el("details");
+        e.appendChild(el("summary", {}, "Always different (name, address, stored passwords...): " + plural(some(d.expected), "line", "lines")));
+        e.appendChild(signed(d.expected.missing, d.expected.extra));
+        li.appendChild(e);
+      }
     }
     function toRemove() { var out = []; each(document.querySelectorAll(".rm:checked"), function (c) { out.push(c._r); }); return out; }
     function syncRemove() {
@@ -504,6 +564,7 @@
     function pick(tool) { return function () { state.tool = tool; sync(); }; }
     $("#toolRun").addEventListener("click", pick("run"));
     $("#toolFind").addEventListener("click", pick("find"));
+    $("#toolCompare").addEventListener("click", pick("compare"));
     each(document.querySelectorAll('input[name="mode"]'), function (r) { r.addEventListener("change", sync); });
     $("#filter").addEventListener("input", renderList);
     $("#tickShown").addEventListener("click", function () { shown().forEach(function (s) { state.ticked[s.address] = true; }); renderList(); });
@@ -524,6 +585,10 @@
     api("/api/state").then(function (r) {
       state.switches = (r.data && r.data.switches) || [];
       renderList();
+      var ref = $("#reference");
+      ref.appendChild(el("option", { value: "" }, "Pick a switch"));
+      SwitchPicker.sortSwitches(state.switches).forEach(function (s) { ref.appendChild(SwitchPicker.option(s, s.address, KIND[s.type])); });
+      SwitchPicker.attach(ref);
     });
     loadRuns();
     poll();                                          // a run started before a reload, or its results

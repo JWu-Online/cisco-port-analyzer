@@ -7,8 +7,8 @@ The user guide and the map of the files are in `README.md` (see "For maintainers
 Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology (and every switch in one PDF), Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
-"SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it; the only tab that changes
-switches, always logs in), Device tracker (daily SNMP scans, what moved, names
+"SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it, or compare
+switches with a reference one; the only tab that changes switches, always logs in), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work
@@ -68,7 +68,7 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -125,6 +125,9 @@ from DHCP).
     (`_hits`), and Remove refuses a switch whose matches changed since the find.
   - `run_job`: one switch at a time until one is `changed`, then `GROUP` (5) at a time.
   - Tests use `ConfigCLI` in `tests/mock_switch.py`, a pretend switch whose config really changes.
+  - Compare is `configcompare.py` (looks only): `differences(ref, entries)` splits into `settings`, `ports` and
+    `expected` (name, own address, certificates, scrambled passwords; these don't make a switch "different").
+    Nothing is dropped silently: a new thing to ignore goes in `expected`. `run_job(first=...)` reads the reference.
 - **Design docs and plans:** `docs/superpowers/`.
 
 ## Planned next: a network monitor (idea only, nothing built)
@@ -205,7 +208,7 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
 - **Every switch in one PDF** (`topobook.py`): the PDFs are made with real Edge here, but not yet on a work PC, where
   a policy could block Edge from running without a window. Drawing a real Nexus (FEX names like `Eth101/1/3`) or Aruba
   (ports numbered from 0) is tested only with made-up tables.
-- **Config change** is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
+- **Config change** (and its Compare) is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)
   is from memory, not checked against the IEEE registry: check it against real AP MAC addresses. Also unproven:

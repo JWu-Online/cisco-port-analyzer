@@ -255,7 +255,7 @@ How each switch is read: LLDP-MIB for LLDP, CISCO-CDP-MIB for CDP, Q-BRIDGE-MIB 
 
 ## Config change
 
-Click **Config change** at the top of the page to **run commands on the switches you tick**, or to **find a config line and remove it**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
+Click **Config change** at the top of the page to **run commands on the switches you tick**, to **find a config line and remove it**, or to **compare switches with a reference switch**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
 
 **Which switches:** tick them in the list, use the filter and **Tick all shown**, tick a whole building, or paste names or addresses under **Or type or paste a list**. Only switches on your switch list can be ticked.
 
@@ -272,6 +272,18 @@ Click **Config change** at the top of the page to **run commands on the switches
 1. Type the whole line the way `show running-config` prints it. If it should only count inside one section, type that too (`ip access-list standard SNMP-Access`, or `interface *` for every port).
 2. **Find it** logs in and looks. It changes nothing, and lists which switches have the line.
 3. Untick any switch that should keep it, then click **Remove it from ... switches**. You see what will be sent before it is.
+
+**Compare** answers "are these switches running the same config, and if not, what's different?" It changes nothing.
+1. Pick the **reference switch**: the one you know is right.
+2. Tick the switches to check against it. To check only one part, type its section (`ip access-list standard SNMP-Access`).
+3. Click **Compare**. Each switch says **Same** or **Different**, and what's different on it: `-` lines are only on the reference (this switch is missing them), `+` lines are only on this switch.
+
+How to read the differences:
+- **Settings** (VLANs, access lists, SNMP, logins, VLAN interfaces...) are shown first.
+- **Ports** are folded with a count, because ports nearly always differ. Ports with the same difference are listed together.
+- **Always different** is folded too: name, location, the switch's own address, certificates, and passwords the switch stores scrambled. Two switches scramble the same password differently, so the app can't tell whether those match. These don't count: a switch with only these differences is **Same**.
+- The numbers in front of access list lines don't count, but their **order** does, because the first line that matches wins.
+- Only switches of the same type as the reference are compared. Another type is listed as **Another type** and not read. If the reference can't be read, the run stops there.
 
 **What happens on each switch when it changes something:**
 1. It reads the config first. A switch that already has the lines (or no longer has the line you're removing) is left alone.
@@ -506,6 +518,7 @@ lldp.py             LLDP neighbors: what's plugged into each port (LLDP + CDP), 
 lldp_demo.py        the made-up building (switch outputs) for the sample page and the tests
 topobook.py         Every switch in one PDF: draws each switch, the combined page (templates/topology_all.html), the PDFs through Edge
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
+configcompare.py    Config change's Compare: what's different between a reference switch's config and each other one (looks only)
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
@@ -537,6 +550,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_aps.py
 .venv\Scripts\python tests\test_topobook.py
 .venv\Scripts\python tests\test_configchange.py
+.venv\Scripts\python tests\test_configcompare.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.
