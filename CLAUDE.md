@@ -1,10 +1,17 @@
-# Port Analyzer: notes for Claude Code
+# Switch Multitool: notes for Claude Code
 
 A Flask web app the LaGuardia Community College Network Management team runs on their Windows work PCs to check and
 document the campus switches. Users start it with `RunAnalyzer.bat`. It serves on 127.0.0.1 only, through waitress.
 The user guide and the map of the files are in `README.md` (see "For maintainers"); read it before changing a feature.
 
-Tabs: Port Analyzer (inactive ports to an Excel report), Stack topology (and every switch in one PDF), Port documentation (CSVs), LLDP neighbors,
+The app was called Port Analyzer until December 2026; that's now only the unused-ports tool (`/port-analyzer`). **Never rename
+these, saved logins and scheduled tasks are kept under them:** "Port Analyzer device tracker" (`tracker.py`), "Port Analyzer server"
+(`server/`, IIS, the share). `RunAnalyzer.bat` and the repo keep their names so shortcuts and `update.bat` still work.
+
+The home page (`/`, `templates/home.html`) shows a card per tool and searches the features in `features.py`. **A new feature gets a line
+there**, with the words a person might type for it.
+
+Tools (also called tabs): Port Analyzer (inactive ports to an Excel report), Stack topology (and every switch in one PDF), Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
 "SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it, compare
@@ -68,7 +75,7 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_home.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).

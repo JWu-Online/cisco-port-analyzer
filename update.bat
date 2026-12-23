@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
-title Update Port Analyzer
+title Update Switch Multitool
 
 rem Pulls the newest version from GitHub. Your data folder (switch list,
 rem settings, reports) is never touched by updates.

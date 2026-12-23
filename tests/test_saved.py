@@ -80,8 +80,8 @@ def main():
                 and client.get("/api/docs/runs", **base).json["total"] == 2
                 and client.get("/api/lldp/runs", **base).json["total"] == 2
                 and client.get("/api/network/pages", **base).json["total"] == 2)
-    ok &= check("the main page loads its saved-reports list", b'id="savedReports"' in client.get("/", **base).data
-                and b"/static/saved.js" in client.get("/", **base).data)
+    ok &= check("the Port Analyzer page loads its saved-reports list", b'id="savedReports"' in client.get("/port-analyzer", **base).data
+                and b"/static/saved.js" in client.get("/port-analyzer", **base).data)
 
     print("\nOne at a time")
     for kind in made:

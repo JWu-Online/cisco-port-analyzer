@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
-title Port Analyzer
+title Switch Multitool
 
 rem ---------------------------------------------------------------------
-rem  Port Analyzer launcher (Windows)
+rem  Switch Multitool launcher (Windows)
 rem  First run: makes a private Python environment in .venv and installs
 rem  the libraries the app needs. Later runs: starts the app and opens
 rem  it in your browser.

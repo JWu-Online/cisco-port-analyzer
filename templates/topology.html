@@ -624,7 +624,7 @@
 {% endif %}
     <p>This stack: run {{ data.history_runs }}, history since {{ data.history_since }}.</p>
   </details>
-  <p class="foot">Port Analyzer · Stack topology</p>
+  <p class="foot">Switch Multitool · Stack topology</p>
 </main>
 
 {% if not snmp %}
@@ -1367,7 +1367,7 @@
     box.textContent = "";
     box.appendChild(el("p", "muted", "Checks the copper cable for breaks, shorts and damage, and roughly how long it is."));
     if (!SERVED) {
-      box.appendChild(el("p", "warn-line", "Open this drawing from the Port Analyzer app (Stack topology page) to run a cable test."));
+      box.appendChild(el("p", "warn-line", "Open this drawing from the Switch Multitool app (Stack topology page) to run a cable test."));
       return;
     }
     if (!SAMPLE) box.appendChild(el("p", "muted", "The cable test logs in to the switch (" +
@@ -1448,7 +1448,7 @@
         .then(function (data) {
           cableResults[p.name] = data.ok ? data : { problems: data.problems || ["The cable test didn't run."], raw: data.raw };
         }, function () {
-          cableResults[p.name] = { problems: ["Couldn't reach the Port Analyzer app. Is it still running?"] };
+          cableResults[p.name] = { problems: ["Couldn't reach the Switch Multitool app. Is it still running?"] };
         })
         .then(function () {
           testing[p.name] = false;

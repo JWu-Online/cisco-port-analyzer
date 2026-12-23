@@ -1,6 +1,6 @@
-# Port Analyzer
+# Switch Multitool
 
-Find switch ports that haven't been used in months, on one switch, one building, or every switch at once, and download the results as an Excel report.
+One app to check, document and change the campus switches: find ports that haven't been used in months, see what's plugged in where, draw and print the switches, track devices, and send config changes. (It used to be called Port Analyzer. That's now the name of just the unused-ports tool.)
 
 It works with every type of switch on our network: Cisco Catalyst, Cisco Nexus, Dell PowerConnect 5548P and Aruba S3500. It runs on your own computer in your web browser. Nothing is hosted anywhere, and nobody else on the network can reach it.
 
@@ -30,10 +30,18 @@ Your browser opens to `http://127.0.0.1:5000`. Keep the black window open while 
 
 If you used the old version, you no longer need to set up the `venv` folder yourself. `RunAnalyzer.bat` makes its own, so you can delete the old `venv` folder.
 
-## Use it
+## The home page
+
+The app opens on its home page. Every tool has a card, in four groups: **Look something up**, **Draw and document**, **Change switches** and **Set up**.
+
+**Don't know which tool you need?** Type what you want to do in the search box, like `unused ports`, `copy a port`, `print` or `acl`. It lists the matching features and which tool each one is in. Press **Enter** to open the first one, or use the arrow keys to pick another; **Esc** clears it. It opens the right part of the tool for you, like **Copy ports** inside Config change.
+
+If the switch list is empty or no SNMP login is saved yet, the home page says so and links to where you set it up. Every tool has a **Home** link at the top.
+
+## Port Analyzer: find unused ports
 
 ### 1. Add your switches (first time only)
-Open **Switch list → Edit switches** and click **Import a file**. Pick a CSV with a header row like this (columns in any order):
+Click **Switch list** on the home page (or, on the Port Analyzer page, **Switch list → Edit switches**) and click **Import a file**. Pick a CSV with a header row like this (columns in any order):
 ```
 address,type,protocol,building,location,name
 10.99.0.1,cisco_nxos,ssh,M Building,Main MDF,CORE-1
@@ -98,7 +106,7 @@ Click a switch to see only its ports. The table below starts on **Inactive** por
 
 ## Stack topology
 
-Click **Stack topology** at the top of the page to draw one **Cisco Catalyst** or **Dell PowerConnect 5500** (5524, 5548, 5548P) stack. A chassis such as a Catalyst 4506/4507 is drawn slot by slot, each line card as its own panel. Every member is drawn as its own front panel with ports 1–48, and each port shows its VLAN. Color the ports by **Use** (green in use, empty socket unused, amber can't tell) or by **VLAN**. The stack cables between members are drawn on the left, and you get a warning if the stack ring is broken.
+Click **Stack topology** on the home page to draw one **Cisco Catalyst** or **Dell PowerConnect 5500** (5524, 5548, 5548P) stack. A chassis such as a Catalyst 4506/4507 is drawn slot by slot, each line card as its own panel. Every member is drawn as its own front panel with ports 1–48, and each port shows its VLAN. Color the ports by **Use** (green in use, empty socket unused, amber can't tell) or by **VLAN**. The stack cables between members are drawn on the left, and you get a warning if the stack ring is broken.
 
 1. Pick a Cisco or Dell switch from your switch list (type part of its name or address to find it), or choose **Another address…** and type one (and pick its type). Typing an address that isn't on the list and pressing **Enter** picks **Another address…** with it filled in.
 2. Pick **Read with** (SNMP, or Log in to also get each port's config; see [Read with](#read-with-snmp-no-login-or-log-in-cli)) and click **Draw stack**.
@@ -163,7 +171,7 @@ From the command line:
 
 ## Port documentation
 
-Click **Port documentation** at the top of the page to make CSVs of every port on every switch in your list (or one building, or one switch), for documentation. Pick **Read with** like on the main page (SNMP by default, or Log in) and click **Make CSVs**. Each switch is read once, several at a time, and the log shows how each one went. When it's done you get two downloads:
+Click **Port documentation** on the home page to make CSVs of every port on every switch in your list (or one building, or one switch), for documentation. Pick **Read with** like on the Port Analyzer page (SNMP by default, or Log in) and click **Make CSVs**. Each switch is read once, several at a time, and the log shows how each one went. When it's done you get two downloads:
 - **One CSV, every switch**: every port of every switch in one file.
 - **One CSV per switch (.zip)**: a file per switch, named after it.
 
@@ -177,7 +185,7 @@ The CSVs are saved in `data\docs\<date-time>\`, and earlier runs stay listed on 
 
 ## LLDP neighbors
 
-Click **LLDP neighbors** at the top of the page to see **what's plugged into each port**: every phone, access point, switch, router, computer and other device that tells the switch who it is over LLDP (and CDP, on Cisco). Pick the switches (all of them, one building or one switch), pick **Read with** like on the main page (SNMP by default, or Log in) and click **Read neighbors**. Each switch is read once, several at a time. **See a made-up building** shows the page without logging in anywhere.
+Click **LLDP neighbors** on the home page to see **what's plugged into each port**: every phone, access point, switch, router, computer and other device that tells the switch who it is over LLDP (and CDP, on Cisco). Pick the switches (all of them, one building or one switch), pick **Read with** like on the Port Analyzer page (SNMP by default, or Log in) and click **Read neighbors**. Each switch is read once, several at a time. **See a made-up building** shows the page without logging in anywhere.
 
 Each run is saved in `data\lldp\` and listed on the page. **Open** shows it:
 - **Totals** by type: phones, access points, switches or routers, computers, other devices (printers, cameras...), and ports with a link where nothing said who it is. Click a total to show only that type.
@@ -196,7 +204,7 @@ Good to know: Windows 10 and 11 have a built-in LLDP driver (the "Microsoft LLDP
 
 ## Access points
 
-Click **Access points** at the top of the page to find **where every access point is plugged in** (the switch and the port), with what you need to plan replacing them. Pick the switches (all of them, one building or one switch), pick **Read with**, and click **Find access points**.
+Click **Access points** on the home page to find **where every access point is plugged in** (the switch and the port), with what you need to plan replacing them. Pick the switches (all of them, one building or one switch), pick **Read with**, and click **Find access points**.
 
 **Read with** has two choices. Both read over SNMP first, with the Device tracker's saved SNMP login:
 - **SNMP (no login)**, the default: it never logs in to a switch.
@@ -221,7 +229,7 @@ Each run is saved in `data\aps\` and listed on the page. **Open** shows it:
 
 ## Device tracker
 
-Click **Device tracker** at the top of the page to keep track of **where every device is plugged in, day by day**. It reads every switch on your list over **SNMP** (read-only: it can't change anything) and writes down two things:
+Click **Device tracker** on the home page to keep track of **where every device is plugged in, day by day**. It reads every switch on your list over **SNMP** (read-only: it can't change anything) and writes down two things:
 - **LLDP/CDP neighbors**: phones, access points, switches and PCs that say who they are.
 - **The MAC tables**: every MAC address each switch has learned on each port, so the quiet devices (printers, cameras, most PCs) are counted too.
 
@@ -255,7 +263,7 @@ How each switch is read: LLDP-MIB for LLDP, CISCO-CDP-MIB for CDP, Q-BRIDGE-MIB 
 
 ## Config change
 
-Click **Config change** at the top of the page to **run commands on the switches you tick**, to **find a config line and remove it**, to **compare switches with a reference switch**, or to **copy one port's settings to other ports**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
+Click **Config change** on the home page to **run commands on the switches you tick**, to **find a config line and remove it**, to **compare switches with a reference switch**, or to **copy one port's settings to other ports**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
 
 **Which switches:** tick them in the list, use the filter and **Tick all shown**, tick a whole building, or paste names or addresses under **Or type or paste a list**. Only switches on your switch list can be ticked.
 
@@ -324,9 +332,9 @@ Anything you've typed is never changed. The log says how many it filled in. To h
 
 ## Network map
 
-Click **Network map** at the top of the page to see **which of your switches connect to which**. Each switch on your switch list is logged into once (several at a time) and asked who it's plugged into, using CDP and LLDP. **Only switches are drawn**: the ones on your list, plus any other switch they see whose address is in **Also draw switches found in** (`10.0.0.0/16` to start with; `10.0.x.x` works too, and several ranges can be separated with commas). Those extra switches are drawn with a **dashed outline** and say "not on your list": they aren't logged into, so you only see their links to your switches. Routers, phones, access points, wireless controllers and switches outside the range are left out. Empty the range to draw only your list.
+Click **Network map** on the home page to see **which of your switches connect to which**. Each switch on your switch list is logged into once (several at a time) and asked who it's plugged into, using CDP and LLDP. **Only switches are drawn**: the ones on your list, plus any other switch they see whose address is in **Also draw switches found in** (`10.0.0.0/16` to start with; `10.0.x.x` works too, and several ranges can be separated with commas). Those extra switches are drawn with a **dashed outline** and say "not on your list": they aren't logged into, so you only see their links to your switches. Routers, phones, access points, wireless controllers and switches outside the range are left out. Empty the range to draw only your list.
 
-**Drawing one:** pick which switches (all of them, or one building), pick **Read with** like on the main page (SNMP by default, or Log in), and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
+**Drawing one:** pick which switches (all of them, or one building), pick **Read with** like on the Port Analyzer page (SNMP by default, or Log in), and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
 
 **How it's laid out:** the **Nexus switches are the core** at the top (they do distribution too, so it's labelled **Core / distribution**), and every other switch is **access**, grouped by building underneath. A closet plugged into another closet (a daisy chain) hangs under that one; if it has no uplink of its own, it's drawn with the closet it's plugged into, even when that one is in another building. If a switch is in the wrong layer, click it and pick the right one; that's saved (in `data\network\layers.json`) and every map uses it from then on. **Automatic** puts it back.
 
@@ -469,7 +477,7 @@ Your switch list, settings, saved reports, Stack topology drawings, Port documen
 ### Deleting saved runs
 
 Every list of saved runs has a **Delete** button on each one, and **Delete all** above the list:
-- **Saved reports** at the bottom of the main page (each check you've run; **Open** shows an earlier one in Results)
+- **Saved reports** at the bottom of the Port Analyzer page (each check you've run; **Open** shows an earlier one in Results)
 - **Earlier drawings** on Stack topology
 - **CSVs** on Port documentation
 - **Runs** on LLDP neighbors
@@ -522,6 +530,7 @@ The command line still works, for one switch or the whole list:
 ## For maintainers
 
 ```
+features.py         the app's name, and the home page's tools and searchable features: add new features here
 app.py              web app (Flask, served by waitress on 127.0.0.1 only)
 analyzer.py         reading each switch type's ports, deciding Inactive/Unsure/Active, the command line
 switches.py         logging in over SSH/telnet for each switch type
@@ -566,6 +575,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_configchange.py
 .venv\Scripts\python tests\test_configcompare.py
 .venv\Scripts\python tests\test_portcopy.py
+.venv\Scripts\python tests\test_home.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.

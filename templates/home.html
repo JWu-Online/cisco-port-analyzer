@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ app_name }}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='12' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='13' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='20' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='6' y='19' width='5' height='4' fill='%234A5662'/%3E%3Crect x='13' y='19' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='20' y='19' width='5' height='4' fill='%23D9822B'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    .find { position: relative; }
+    .find label { display: block; font-size: 1.15rem; font-weight: 600; margin-bottom: 8px; }
+    .find input { width: 100%; font-size: 1.1rem; padding: 12px 14px; }
+    .hits { list-style: none; margin: 12px 0 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius);
+      background: var(--surface); overflow: hidden; }
+    .hits a { display: grid; gap: 1px; padding: 10px 14px; text-decoration: none; color: var(--ink);
+      border-left: 3px solid transparent; border-bottom: 1px solid var(--line-soft); }
+    .hits li:last-child a { border-bottom: 0; }
+    .hits a[aria-selected="true"], .hits a:hover { background: var(--sunken); border-left-color: var(--action); }
+    .hits strong { color: var(--action); }
+    .hits .where { color: var(--ink-3); font-weight: 400; }
+    .hits small { color: var(--ink-2); font-size: 0.9rem; }
+    .said { margin-top: 10px; color: var(--ink-2); }
+    .group h2 { font-size: 1.15rem; font-weight: 600; margin-bottom: 10px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
+    .card { display: grid; gap: 4px; align-content: start; padding: 16px 18px; background: var(--surface); color: var(--ink);
+      border: 1px solid var(--line); border-radius: var(--radius); text-decoration: none; }
+    .card:hover { border-color: var(--action); }
+    .card strong { color: var(--action); font-size: 1.05rem; }
+    .card span { color: var(--ink-2); }
+    main { gap: 28px; }
+    .start ol { margin: 6px 0 0; padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>{{ app_name }}</h1>
+    <p>Check, document and change the campus switches.</p>
+  </header>
+
+  <main>
+    <div class="notice start" id="start" hidden></div>
+
+    <section class="find" role="search">
+      <label for="q">What do you want to do?</label>
+      <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Try: unused ports, copy a port, access points, print"
+        role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
+      <p class="said" id="said" aria-live="polite" hidden></p>
+      <ul class="hits" id="hits" role="listbox" aria-label="Features" hidden></ul>
+    </section>
+
+    <div id="groups" style="display:grid; gap:28px">
+      {% for g in groups %}
+      <section class="group" aria-labelledby="g{{ loop.index }}">
+        <h2 id="g{{ loop.index }}">{{ g.title }}</h2>
+        <div class="cards">
+          {% for t in g.tools %}
+          <a class="card" href="{{ t.href }}"><strong>{{ t.title }}</strong><span>{{ t.about }}</span></a>
+          {% endfor %}
+        </div>
+      </section>
+      {% endfor %}
+    </div>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var GROUPS = {{ groups|tojson }};
+    var FILLER = " a all an and are every at by can do does for from get how i in is it me my of on or our see show that the this to want what where which with you your ";
+    var $ = function (s) { return document.querySelector(s); };
+    var all = [], hits = [], at = 0;
+
+    function words(text) { return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean); }
+    GROUPS.forEach(function (g) {
+      g.tools.forEach(function (t) {
+        t.features.forEach(function (f) {
+          all.push({ f: f, tool: t.title, title: words(f.title), name: words(t.title), more: words(f.words), about: words(f.about) });
+        });
+      });
+    });
+
+    // "ports" finds "port", and a half-typed "acc" finds "access"
+    function fits(typed, list) {
+      var best = 0, i, one = typed.length > 3 ? typed.replace(/(ch|sh|ss|x)es$/, "$1").replace(/([^s])s$/, "$1") : typed;
+      for (i = 0; i < list.length; i++) {
+        if (list[i] === typed || list[i] === one || list[i] === one + "s" || list[i] === one + "es") return 2;
+        if (list[i].indexOf(one) === 0) best = 1;
+      }
+      return best;
+    }
+    function find(text) {
+      var typed = words(text), asked = typed.filter(function (w) { return FILLER.indexOf(" " + w + " ") < 0; }), found = [], most = 0;
+      if (!asked.length) asked = typed;
+      all.forEach(function (a, n) {
+        var score = 0, met = 0;
+        asked.forEach(function (w) {
+          var s = Math.max(fits(w, a.title) * 4, fits(w, a.name) * 3, fits(w, a.more) * 2, fits(w, a.about));
+          if (s) met++;
+          score += s;
+        });
+        if (met) { found.push({ a: a, met: met, score: score, n: n }); most = Math.max(most, met); }
+      });
+      found = found.filter(function (x) { return x.met === most; });
+      found.sort(function (x, y) { return y.score - x.score || x.n - y.n; });
+      return { list: found.slice(0, 8).map(function (x) { return x.a; }), close: most < asked.length };
+    }
+
+    function el(tag, attrs, text) {
+      var e = document.createElement(tag), k;
+      for (k in attrs) e.setAttribute(k, attrs[k]);
+      if (text) e.textContent = text;
+      return e;
+    }
+    function mark() {
+      var links = $("#hits").querySelectorAll("a"), i;
+      for (i = 0; i < links.length; i++) links[i].setAttribute("aria-selected", String(i === at));
+      if (links[at]) $("#q").setAttribute("aria-activedescendant", links[at].id);
+      else $("#q").removeAttribute("aria-activedescendant");
+    }
+    function search() {
+      var text = $("#q").value.trim(), box = $("#hits"), said = $("#said"), r = text ? find(text) : { list: [] };
+      hits = r.list;
+      at = 0;
+      box.textContent = "";
+      hits.forEach(function (a, i) {
+        var li = el("li", { role: "presentation" }), link = el("a", { href: a.f.href, id: "hit" + i, role: "option" }), top = el("span", {});
+        top.appendChild(el("strong", {}, a.f.title));
+        top.appendChild(el("span", { "class": "where" }, "  in " + a.tool));
+        link.appendChild(top);
+        link.appendChild(el("small", {}, a.f.about));
+        li.appendChild(link);
+        box.appendChild(li);
+      });
+      box.hidden = !hits.length;
+      $("#q").setAttribute("aria-expanded", String(!!hits.length));
+      $("#groups").hidden = !!hits.length;             // one thing to look at while searching
+      said.hidden = !text || (hits.length > 0 && !r.close);
+      said.textContent = hits.length ? "Nothing matches all of that. The closest:" : "Nothing matches that. Try fewer words, or pick a tool below.";
+      mark();
+    }
+    $("#q").addEventListener("input", search);
+    $("#q").addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { $("#q").value = ""; search(); return; }
+      if (!hits.length) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        at = (at + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
+        mark();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        window.location.href = hits[at].f.href;
+      }
+    });
+    window.addEventListener("pageshow", search);       // the browser puts the typed text back after Back
+    $("#q").focus();
+
+    // First time: what to set up before anything works
+    fetch("/api/state").then(function (r) { return r.json(); }).then(function (d) {
+      var steps = [], box = $("#start"), list = el("ol", {});
+      if (!d.switches.length) steps.push(["/port-analyzer#switches", "Add your switches", " so the tools know what to read."]);
+      if (!d.snmp_login) steps.push(["/tracker#loginTitle", "Set up the SNMP login", " so they can read switches without a password."]);
+      if (!steps.length) return;
+      box.appendChild(el("strong", {}, "Still to set up"));
+      steps.forEach(function (s) {
+        var li = el("li", {});
+        li.appendChild(el("a", { "class": "link", href: s[0] }, s[1]));
+        li.appendChild(document.createTextNode(s[2]));
+        list.appendChild(li);
+      });
+      box.appendChild(list);
+      box.hidden = false;
+    }).catch(function () {});
+  })();
+  </script>
+</body>
+</html>
