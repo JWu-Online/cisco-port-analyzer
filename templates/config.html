@@ -49,6 +49,7 @@
     .port-list { overflow-wrap: anywhere; }
     .res-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .dlg { width: min(680px, 94vw); max-width: none; }
+    .dlg { max-height: 88vh; overflow-y: auto; }
     .dlg .notice { margin: 10px 0; }
     .dlg .confirm-actions { margin-top: 14px; }
     #tickTyped { margin-top: 8px; }
@@ -61,7 +62,7 @@
   <header class="topbar">
     <a class="link" href="/">&larr; Port Analyzer</a>
     <h1>Config change</h1>
-    <p>Run commands on the switches you tick, find a config line and remove it, or compare switches with a reference. This is the only tab that can change a switch. You see exactly what will be sent before anything is.</p>
+    <p>Run commands on the switches you tick, find a config line and remove it, compare switches with a reference, or copy a port's settings to other ports. This is the only tab that can change a switch. You see exactly what will be sent before anything is.</p>
   </header>
 
   <main>
@@ -72,6 +73,7 @@
           <button type="button" class="btn" id="toolRun" aria-pressed="true">Run commands</button>
           <button type="button" class="btn" id="toolFind" aria-pressed="false">Find and remove</button>
           <button type="button" class="btn" id="toolCompare" aria-pressed="false">Compare</button>
+          <button type="button" class="btn" id="toolPorts" aria-pressed="false">Copy ports</button>
         </div>
 
         <div class="tool" id="runTool">
@@ -102,6 +104,17 @@
             <input id="compareSection" class="cmd" spellcheck="false" autocomplete="off" placeholder="ip access-list standard SNMP-Access"></label>
           <p class="hint">Tick the switches to check against it. Each one's running-config is compared with the reference, line by line.
             Changes nothing. Compare switches of the same type: a Dell and a Catalyst never match.</p>
+        </div>
+
+        <div class="tool" id="portsTool" hidden>
+          <label class="field"><span>Copy from this switch</span><select id="source"></select></label>
+          <label class="field"><span>Port to copy</span>
+            <input id="sourcePort" class="cmd" spellcheck="false" autocomplete="off" placeholder="Gi1/0/5"></label>
+          <label class="field"><span>Copy to these ports, on each ticked switch</span>
+            <input id="targetPorts" class="cmd" spellcheck="false" autocomplete="off" placeholder="Gi1/0/6-12, Gi1/0/20"></label>
+          <label class="check"><input type="checkbox" id="copyDescription"> <span>Copy the description too</span></label>
+          <p class="hint">To copy within one switch, tick that same switch. The ports end up like the source: settings it doesn't have are
+            taken off. Uplinks, port-channels and routed ports are left alone. Looking changes nothing.</p>
         </div>
 
         <div class="tool" id="changeOptions" hidden>
@@ -159,7 +172,7 @@
       <div class="panel-head"><h2 id="resultsTitle">Results</h2><p id="resultsSub"></p></div>
       <div class="res-bar" id="removeBar" hidden>
         <button type="button" class="btn danger" id="removeBtn"></button>
-        <span class="hint">Untick a switch to leave the line on it.</span>
+        <span class="hint">Untick a switch to leave it as it is.</span>
       </div>
       <ul class="res" id="results"></ul>
     </section>
@@ -181,8 +194,9 @@
     var KIND = { cisco_ios: "Catalyst", cisco_nxos: "Nexus", dell_powerconnect: "Dell", aruba_mas: "Aruba" };
     var STATE = { ran: "Done", found: "Has it", notfound: "Doesn't have it", changed: "Changed", nochange: "No change needed",
                   problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched",
-                  same: "Same", differs: "Different", othertype: "Another type" };
-    var ORDER = ["problem", "unreachable", "differs", "same", "othertype", "found", "changed", "ran", "nochange", "notfound", "untouched"];
+                  same: "Same", differs: "Different", othertype: "Another type",
+                  ready: "Ready to change", skipped: "Left alone" };
+    var ORDER = ["problem", "unreachable", "differs", "same", "othertype", "found", "ready", "skipped", "changed", "ran", "nochange", "notfound", "untouched"];
     function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
     function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
     function el(tag, props, text) {
@@ -217,15 +231,17 @@
       $("#toolRun").setAttribute("aria-pressed", String(run));
       $("#toolFind").setAttribute("aria-pressed", String(find));
       $("#toolCompare").setAttribute("aria-pressed", String(state.tool === "compare"));
+      $("#toolPorts").setAttribute("aria-pressed", String(state.tool === "ports"));
+      $("#portsTool").hidden = state.tool !== "ports";
       $("#runTool").hidden = !run;
       $("#findTool").hidden = !find;
       $("#compareTool").hidden = state.tool !== "compare";
-      $("#changeOptions").hidden = !(find || (run && config));
+      $("#changeOptions").hidden = !(find || state.tool === "ports" || (run && config));
       $("#commands").placeholder = config ? "ip access-list standard SNMP-Access\npermit 100.110.12.0 0.0.0.255" : "show ip access-lists SNMP-Access";
       $("#cmdHint").textContent = config
         ? "Put the section first (like \"ip access-list ...\" or \"interface ...\"), then the lines inside it. A switch that already has every line is left alone."
         : "Each switch's answer is shown below.";
-      if (!state.running) $("#goBtn").textContent = find ? "Find it" : !run ? "Compare" : config ? "Review and run" : "Run";
+      if (!state.running) $("#goBtn").textContent = find ? "Find it" : state.tool === "ports" ? "Look at the ports" : !run ? "Compare" : config ? "Review and run" : "Run";
     }
 
     // ---- the checklist ----
@@ -297,10 +313,6 @@
         var d = el("dialog", { "class": "confirm dlg", "aria-labelledby": "dlgTitle" });
         d.appendChild(el("h2", { id: "dlgTitle" }, opts.title));
         d.appendChild(el("p", {}, opts.body));
-        opts.blocks.forEach(function (b) {
-          if (b.label) d.appendChild(el("p", { "class": "hint" }, b.label));
-          d.appendChild(el("pre", {}, b.lines.join("\n")));
-        });
         if (opts.notes.length) {
           var n = el("div", { "class": "notice warn" });
           n.appendChild(el("p", {}, "Check first:"));
@@ -309,6 +321,10 @@
           n.appendChild(ul);
           d.appendChild(n);
         }
+        opts.blocks.forEach(function (b) {
+          if (b.label) d.appendChild(el("p", { "class": "hint" }, b.label));
+          d.appendChild(el("pre", {}, b.lines.join("\n")));
+        });
         var row = el("div", { "class": "confirm-actions" });
         var yes = el("button", { type: "button", "class": "btn danger" }, opts.yes), no = el("button", { type: "button", "class": "btn" }, "Cancel");
         function done(a) { d.close(); d.remove(); resolve(a); }
@@ -320,6 +336,7 @@
         document.body.appendChild(d);
         d.showModal();
         no.focus();
+        d.scrollTop = 0;                             // a long one starts at the top, where the warnings are
       });
     }
     function names(list) {
@@ -346,6 +363,11 @@
       if (state.tool === "find") { begin("/api/config/find", body({ line: $("#findLine").value, section: $("#findSection").value })); return; }
       if (state.tool === "compare") {
         begin("/api/config/compare", body({ reference: $("#reference").value, section: $("#compareSection").value }));
+        return;
+      }
+      if (state.tool === "ports") {
+        begin("/api/config/ports-look", body({ source: $("#source").value, port: $("#sourcePort").value,
+          ports: $("#targetPorts").value, description: $("#copyDescription").checked }));
         return;
       }
       var b = body({ mode: mode(), commands: $("#commands").value });
@@ -396,16 +418,18 @@
 
     // ---- results ----
     function showResults(kind, results, sub) {
-      var list = $("#results"), canRemove = state.live && kind === "find";
+      var list = $("#results"), canRemove = state.live && (kind === "find" || kind === "portlook");
+      state.kind = kind;
       list.textContent = "";
       $("#resultsPanel").hidden = !results.length;
-      $("#resultsTitle").textContent = { show: "Answers", find: "Where it is", change: "What changed", remove: "What was removed", compare: "Compared with the reference" }[kind] || "Results";
+      $("#resultsTitle").textContent = { show: "Answers", find: "Where it is", change: "What changed", remove: "What was removed", compare: "Compared with the reference",
+        portlook: "What copying would change", portcopy: "What changed" }[kind] || "Results";
       $("#resultsSub").textContent = sub;
       results.slice().sort(function (a, b) { return ORDER.indexOf(a.state) - ORDER.indexOf(b.state); }).forEach(function (r) {
-        var bad = r.state === "problem" || r.state === "unreachable", good = r.state === "changed" || r.state === "found" || r.state === "same";
+        var bad = r.state === "problem" || r.state === "unreachable", good = r.state === "changed" || r.state === "found" || r.state === "same" || r.state === "ready";
         var li = el("li", { "class": bad ? "bad" : r.state === "differs" ? "diff" : good ? "good" : "" }), head = el("div", { "class": "res-head" });
-        if (canRemove && r.state === "found") {
-          var c = el("input", { type: "checkbox", "class": "rm", "data-address": r.address, "aria-label": "Remove it from " + (r.name || r.address) });
+        if (canRemove && (r.state === "found" || r.state === "ready")) {
+          var c = el("input", { type: "checkbox", "class": "rm", "data-address": r.address, "aria-label": (kind === "find" ? "Remove it from " : "Copy to ") + (r.name || r.address) });
           c.checked = true;
           c._r = r;
           c.addEventListener("change", syncRemove);
@@ -417,6 +441,7 @@
         li.appendChild(head);
         if (r.detail) li.appendChild(el("p", {}, r.detail));
         (r.notes || []).forEach(function (t) { li.appendChild(el("p", { "class": "notice warn" }, t)); });
+        if (r.ports) portPlans(li, r);
         if (r.hits) li.appendChild(places("Found:", r.hits));
         if (r.send) li.appendChild(fold("What removing it would send", r.send.join("\n")));
         if (r.close && r.close.length) li.appendChild(places("Not exactly that, but close:", r.close));
@@ -438,6 +463,28 @@
       });
       $("#removeBar").hidden = !canRemove || !document.querySelector(".rm");
       syncRemove();
+    }
+    // Copy ports: what each port would get, ports with the same change together
+    function portPlans(li, r) {
+      var groups = {}, order = [];
+      r.ports.forEach(function (p) {
+        var key = JSON.stringify([p.have, p.send]);
+        if (!groups[key]) { groups[key] = { p: p, names: [] }; order.push(groups[key]); }
+        groups[key].names.push(p.port);
+      });
+      order.forEach(function (g) {
+        li.appendChild(el("p", { "class": "lbl port-list" }, g.names.join(", ") + " would be sent:"));
+        li.appendChild(el("pre", {}, g.p.send.join("\n")));
+        li.appendChild(fold("Before and after", "Before:\n  " + (g.p.have.join("\n  ") || "(no settings)") + "\n\nAfter:\n  "
+          + (g.p.final.join("\n  ") || "(no settings)")));
+      });
+      if (r.right.length) li.appendChild(el("p", { "class": "port-list" }, "Already like that: " + r.right.join(", ") + "."));
+      if (r.skipped.length) {
+        var why = {};
+        r.skipped.forEach(function (s) { (why[s.why] = why[s.why] || []).push(s.port); });
+        li.appendChild(el("p", { "class": "port-list" }, "Left alone: " + Object.keys(why).map(function (w) {
+          return why[w].join(", ") + " (" + w + ")"; }).join("; ") + "."));
+      }
     }
     function fold(label, text) {
       var d = el("details");
@@ -513,10 +560,38 @@
     function toRemove() { var out = []; each(document.querySelectorAll(".rm:checked"), function (c) { out.push(c._r); }); return out; }
     function syncRemove() {
       var n = toRemove().length;
-      $("#removeBtn").textContent = n ? "Remove it from " + plural(n, "switch", "switches") + "…" : "Tick a switch to remove it";
+      if (state.kind === "portlook") {
+        $("#removeBtn").textContent = n ? "Copy to " + copyWords(toRemove()) + "…" : "Tick a switch to copy to it";
+      } else $("#removeBtn").textContent = n ? "Remove it from " + plural(n, "switch", "switches") + "…" : "Tick a switch to remove it";
       $("#removeBtn").disabled = !n || state.running;
     }
+    function copyWords(list) {
+      var ports = 0;
+      list.forEach(function (r) { ports += r.ports.length; });
+      return plural(ports, "port", "ports") + " on " + plural(list.length, "switch", "switches");
+    }
+    function copyPorts() {
+      var list = toRemove(), blocks = [], notes = [], groups = {};
+      list.forEach(function (r) {                    // ports that get the same lines are shown together
+        var who = r.name || r.address;
+        r.ports.forEach(function (p) {
+          var key = p.send.join("\n"), g = groups[key];
+          if (!g) { g = groups[key] = { lines: p.send, who: {}, order: [] }; blocks.push(g); }
+          if (!g.who[who]) { g.who[who] = []; g.order.push(who); }
+          g.who[who].push(p.port);
+        });
+        r.notes.forEach(function (t) { notes.push((r.name || r.address) + ": " + t); });
+      });
+      review({ title: "Copy to " + copyWords(list) + "?", yes: "Copy", body: "This is what each port will be sent." + afterwards(),
+               notes: notes, blocks: blocks.map(function (g) {
+                 return { lines: g.lines, label: g.order.map(function (w) { return w + ": " + g.who[w].join(", "); }).join("; ") };
+               }) })
+        .then(function (yes) {
+          if (yes) begin("/api/config/ports-copy", body({ confirm: true, addresses: list.map(function (r) { return r.address; }) }));
+        });
+    }
     function remove() {
+      if (state.kind === "portlook") { copyPorts(); return; }
       var list = toRemove(), blocks = [], notes = [], groups = {};
       list.forEach(function (r) {                    // switches that get the same lines are shown together
         var key = r.send.join("\n");
@@ -565,6 +640,7 @@
     $("#toolRun").addEventListener("click", pick("run"));
     $("#toolFind").addEventListener("click", pick("find"));
     $("#toolCompare").addEventListener("click", pick("compare"));
+    $("#toolPorts").addEventListener("click", pick("ports"));
     each(document.querySelectorAll('input[name="mode"]'), function (r) { r.addEventListener("change", sync); });
     $("#filter").addEventListener("input", renderList);
     $("#tickShown").addEventListener("click", function () { shown().forEach(function (s) { state.ticked[s.address] = true; }); renderList(); });
@@ -585,10 +661,12 @@
     api("/api/state").then(function (r) {
       state.switches = (r.data && r.data.switches) || [];
       renderList();
-      var ref = $("#reference");
-      ref.appendChild(el("option", { value: "" }, "Pick a switch"));
-      SwitchPicker.sortSwitches(state.switches).forEach(function (s) { ref.appendChild(SwitchPicker.option(s, s.address, KIND[s.type])); });
-      SwitchPicker.attach(ref);
+      ["#reference", "#source"].forEach(function (id) {
+        var sel = $(id);
+        sel.appendChild(el("option", { value: "" }, "Pick a switch"));
+        SwitchPicker.sortSwitches(state.switches).forEach(function (s) { sel.appendChild(SwitchPicker.option(s, s.address, KIND[s.type])); });
+        SwitchPicker.attach(sel);
+      });
     });
     loadRuns();
     poll();                                          // a run started before a reload, or its results
