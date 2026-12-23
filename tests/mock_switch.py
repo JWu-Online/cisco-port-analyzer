@@ -163,6 +163,8 @@ class ConfigCLI(MockCLI):
                 if numbered:
                     whole = f"access-list {self.section[0].split()[-1]} {text}"
                     self.tree = [t for t in self.tree if t[0] != whole]
+                elif body is not None and text == "switchport trunk allowed vlan":
+                    body[:] = [t for t in body if not t.startswith(text)]
                 elif body is not None and text in body:
                     body.remove(text)
                 else:
@@ -176,6 +178,12 @@ class ConfigCLI(MockCLI):
                     self.tree.append(self.section)
             return ""
         if body is not None:
+            # A setting with one value: the new one replaces the old
+            stem = next((s for s in ("switchport access vlan", "switchport voice vlan", "switchport mode", "description",
+                                     "switchport trunk native vlan", "switchport trunk allowed vlan")
+                         if cmd.startswith(s + " ") and not cmd.startswith(s + " add ")), None)
+            if stem:
+                body[:] = [t for t in body if not t.startswith(stem + " ")]
             if cmd not in body:
                 body.append(cmd)
         elif cmd not in [t[0] for t in self.tree]:

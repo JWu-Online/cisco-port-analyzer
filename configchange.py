@@ -312,8 +312,10 @@ def behind_deny(ents, lines):
 _PROMPT = r"[\r\n]\S[^\r\n]*#\s*$"
 _QUESTION = re.compile(r"(?i)(?:\[confirm\]|\(y(?:es)?/n(?:o)?\)|\[y(?:es)?/n(?:o)?\]|\[yes/press any key for no\]|"
                        r"password:|\?)[\s.:\]\[]*$")
-# '% Invalid input', 'ERROR: ...'. Not a warning, and not a log message like %LINK-3-UPDOWN.
-_REFUSED = re.compile(r"(?im)^\s*(?:%(?!\s*warning|\s*portfast|\w+-\d-)|error\b)")
+# '% Invalid input', 'ERROR: ...', 'Command rejected: ...'. Not a warning, not a log message like %LINK-3-UPDOWN, and
+# not a Catalyst saying it creates the VLAN a port was put in.
+_REFUSED = re.compile(r"(?im)^\s*(?:%(?!\s*warning|\s*portfast|\s*(?:access|voice) vlan does not exist|\w+-\d-)"
+                      r"|error\b|command rejected\b)")
 
 
 class Lost(Exception):
@@ -435,7 +437,8 @@ def find_one(switch, login, timeout, line, section):
 
 def change_one(switch, login, timeout, save, plan):
     """Change one switch. plan(entries) -> {"lines": to send} or {"state", "detail"} to leave it alone; it may add
-    "expected" (the only entries that may go; anything else going is a problem). Never raises."""
+    "expected" (the only entries that may go; anything else going is a problem) or "check"(entries after, entries gone)
+    -> a problem or ''. Never raises."""
     vendor = switch["type"]
     try:
         conn = _connect(switch, login, timeout)
@@ -477,6 +480,8 @@ def change_one(switch, login, timeout, save, plan):
                 problem = "The line is still in the config after removing it."
             elif extra:
                 problem = f"{len(extra)} more line{'' if len(extra) == 1 else 's'} went with it."
+        if "check" in todo and not problem:
+            problem = todo["check"](after, gone)
         if not gone and not new:
             return out("problem" if problem else "nochange",
                        problem or "The switch took it, but its config didn't change.", **more)
@@ -540,7 +545,8 @@ class Job(analyzer.Job):
             return [{k: v for k, v in r.items() if not k.startswith("_")} for r in self.results]
 
 
-STATES = {"ran": "done", "same": "the same", "differs": "different",
+STATES = {"ran": "done", "ready": "ready to change", "skipped": "left alone",
+          "same": "the same", "differs": "different",
           "othertype": "another type of switch", "found": "found it", "notfound": "doesn't have it", "changed": "changed",
           "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
 

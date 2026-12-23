@@ -27,6 +27,7 @@ import configcompare
 import lldp
 import aps
 import network
+import portcopy
 import portdocs
 import report
 import switches as sw
@@ -1169,6 +1170,76 @@ def config_compare():
         def work(switch, login, timeout):
             return configcompare.compare_one(switch, login, timeout, section, reference, ref)
         return _start_config(job, chosen, logins, payload, work, False, {"reference": name}, first)
+
+
+@app.post("/api/config/ports-look")
+def config_ports_look():
+    """{"source", "port", "ports", "description", "addresses", login...}: what copying a port would send. Looks only."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        problems = []
+        src = next((s for s in load_switches() if s["address"] == payload.get("source")), None)
+        if not src:
+            problems.append("Pick the switch to copy from.")
+        one, problem = portcopy.parse_ports(payload.get("port"))
+        if len(one) != 1:
+            problems.append("Type the one port to copy from, like Gi1/0/5.")
+        typed, problem = portcopy.parse_ports(payload.get("ports"))
+        if problem:
+            problems.append(problem)
+        chosen, more = _ticked(payload)
+        logins = logins_from(payload)
+        problems += more + _cli_problems(payload, chosen + ([src] if src else []), logins)
+        if problems:
+            return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+        described = payload.get("description") is True
+        what = f"{one[0]} on {src['name'] or src['address']}"
+        job = configchange.Job("portlook", f"Looking at copying {what} to {', '.join(str(payload['ports']).split())} on "
+                                           f"{len(chosen)} switch{'' if len(chosen) == 1 else 'es'}")
+        source = {}
+        job.search = {"source": source, "typed": typed, "description": described, "what": what}
+
+        def first(timeout):
+            return portcopy.read_source(src, logins[src["protocol"]], timeout, one[0], source)
+
+        def work(switch, login, timeout):
+            return portcopy.look_one(switch, login, timeout, source, src["type"], typed, described)
+        return _start_config(job, chosen, logins, payload, work, False, None, first)
+
+
+@app.post("/api/config/ports-copy")
+def config_ports_copy():
+    """Send what the last look showed, to the ticked switches: {"addresses", login..., "save", "confirm": true}."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        look = config_job.search if config_job.kind == "portlook" and config_job.state in ("done", "stopped") else None
+        if not look:
+            return jsonify({"ok": False, "problems": ["Look at the ports first."]}), 409
+        ready = {r["address"]: r for r in config_job.results if r["state"] == "ready"}
+        chosen, problems = _ticked(payload)
+        if any(s["address"] not in ready for s in chosen):
+            problems.append("Only switches with ports to change can be ticked.")
+        logins = logins_from(payload)
+        problems += _cli_problems(payload, chosen, logins)
+        if payload.get("confirm") is not True:
+            problems.append(CONFIG_CONFIRM)
+        if problems:
+            return jsonify({"ok": False, "problems": list(dict.fromkeys(problems))}), 400
+        save = payload.get("save", True) is not False
+        n = sum(len(ready[s["address"]]["ports"]) for s in chosen)
+        job = configchange.Job("portcopy", f"Copying {look['what']} to {n} port{'' if n == 1 else 's'} on "
+                                           f"{len(chosen)} switch{'' if len(chosen) == 1 else 'es'}")
+
+        def work(switch, login, timeout):
+            seen = ready[switch["address"]]
+            plan = portcopy.plan_copy(switch["address"], look["source"], look["typed"], seen["_info"], look["description"],
+                                      seen["_seen"])
+            return configchange.change_one(switch, login, timeout, save, plan)
+        return _start_config(job, chosen, logins, payload, work, True)
 
 
 @app.post("/api/config/stop")

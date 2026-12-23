@@ -255,7 +255,7 @@ How each switch is read: LLDP-MIB for LLDP, CISCO-CDP-MIB for CDP, Q-BRIDGE-MIB 
 
 ## Config change
 
-Click **Config change** at the top of the page to **run commands on the switches you tick**, to **find a config line and remove it**, or to **compare switches with a reference switch**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
+Click **Config change** at the top of the page to **run commands on the switches you tick**, to **find a config line and remove it**, to **compare switches with a reference switch**, or to **copy one port's settings to other ports**. **This is the only tab that can change a switch.** It always logs in (telnet or SSH) with the login you type for the run, which is never saved.
 
 **Which switches:** tick them in the list, use the filter and **Tick all shown**, tick a whole building, or paste names or addresses under **Or type or paste a list**. Only switches on your switch list can be ticked.
 
@@ -284,6 +284,19 @@ How to read the differences:
 - **Always different** is folded too: name, location, the switch's own address, certificates, and passwords the switch stores scrambled. Two switches scramble the same password differently, so the app can't tell whether those match. These don't count: a switch with only these differences is **Same**.
 - The numbers in front of access list lines don't count, but their **order** does, because the first line that matches wins.
 - Only switches of the same type as the reference are compared. Another type is listed as **Another type** and not read. If the reference can't be read, the run stops there.
+
+**Copy ports** makes ports look like one port you pick, on the same switch or on others.
+1. Pick the switch to copy from and type the port (`Gi1/0/5`).
+2. Type the ports to copy to (`Gi1/0/6-12, Gi1/0/20`), and tick the switches they're on. To copy within one switch, tick that same switch.
+3. **Look at the ports** changes nothing. It shows, for every port, its settings before and after and what would be sent.
+4. Untick any switch you want to leave alone, click **Copy to ...**, and confirm.
+
+- **The ports end up like the source.** Settings the source doesn't have are taken off, not just added to.
+- **Not copied:** IP addresses, MAC addresses that port security learned, and the description (tick **Copy the description too** if you want it).
+- **Left alone:** ports with another switch or router on them, ports in a port-channel, and routed ports. The list says why. The app knows what's on a port from CDP and LLDP; if a switch gives neither, it says so and you have to check for uplinks yourself.
+- **It warns you** about ports in use (they may drop for a moment), ports it would turn on or off, and a VLAN, access list or policy that the other switch doesn't have.
+- **Same type of switch only.** A 2960 to a 9300 counts as the same type: the old QoS lines a 9300 doesn't have (`mls qos`, `srr-queue`...) are left out and listed.
+- If a port's settings changed after you looked, that switch is left alone and you look again.
 
 **What happens on each switch when it changes something:**
 1. It reads the config first. A switch that already has the lines (or no longer has the line you're removing) is left alone.
@@ -519,6 +532,7 @@ lldp_demo.py        the made-up building (switch outputs) for the sample page an
 topobook.py         Every switch in one PDF: draws each switch, the combined page (templates/topology_all.html), the PDFs through Edge
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 configcompare.py    Config change's Compare: what's different between a reference switch's config and each other one (looks only)
+portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
@@ -551,6 +565,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_topobook.py
 .venv\Scripts\python tests\test_configchange.py
 .venv\Scripts\python tests\test_configcompare.py
+.venv\Scripts\python tests\test_portcopy.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.
