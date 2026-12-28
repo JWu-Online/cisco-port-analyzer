@@ -79,6 +79,14 @@ GROUPS = [
             _f("Copy a port's settings to other ports", "/config#ports", "On the same switch or on others.",
                "copy paste clone duplicate port ports interface range settings config configuration vlan 2960 9300"),
         ]},
+        {"title": "Port descriptions", "href": "/descriptions", "about": "Find mislabeled ports and fix the ones you pick.", "features": [
+            _f("Check the descriptions of trunk ports", "/descriptions#trunks", "Does each uplink's description name the switch on the other end?",
+               "label labels mislabeled wrong rename name names description descriptions trunk trunks uplink uplinks connected switch interface"),
+            _f("Check the descriptions on one switch", "/descriptions#ports", "What's on each port now, next to what its description says.",
+               "label labels mislabeled wrong rename name names description descriptions device devices computer phone host dhcp interface port ports"),
+            _f("Rename ports", "/descriptions", "Tick the ports in a report, and their descriptions are updated.",
+               "rename relabel label fix update change set description descriptions bulk interface port ports"),
+        ]},
     ]},
 ]
 

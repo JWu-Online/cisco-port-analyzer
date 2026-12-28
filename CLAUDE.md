@@ -17,7 +17,8 @@ Tools (also called tabs): Port Analyzer (inactive ports to an Excel report), Sta
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
 "SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it, compare
-switches with a reference one, or copy a port's settings to other ports; the only tab that changes switches, always logs in), Device tracker (daily SNMP scans, what moved, names
+switches with a reference one, or copy a port's settings to other ports; always logs in), Port descriptions (what each should say, trunks
+or one switch; the ticked ones are updated through Config change's engine), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work
@@ -87,11 +88,11 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
-- **Pages with made-up data** (no switches needed): `/topology/demo`, `/topology/all/demo` (`?style=color`), `/lldp/demo`, `/network/demo`, `/tracker/demo`.
+- **Pages with made-up data** (no switches needed): `/topology/demo`, `/topology/all/demo` (`?style=color`), `/lldp/demo`, `/network/demo`, `/tracker/demo`, `/descriptions/demo` (`?kind=ports`).
   Check page changes with a browser screenshot, in light and dark mode.
 
 ## The network (facts the code depends on)
@@ -151,6 +152,13 @@ from DHCP).
     again on the config as it is then and sends nothing unless each port's settings and lines match the review.
     Uplinks (a CDP/LLDP neighbor of kind `network`), bundles and routed ports are never changed.
 - **Design docs and plans:** `docs/superpowers/`.
+
+- **Port descriptions** (`portdesc.py`, `/api/descriptions/*`):
+  - Checking is its own job and reads through `aps.read_all` (SNMP first, a login only where SNMP failed and "cli" was picked).
+  - Updating is a config job of kind `describe` (`config_lock`, `/api/config/job`): `change_one` with `plan_update`, which sends nothing
+    to a switch where a description isn't what the report showed. The picks name a saved report, and `old` comes from it, never the page.
+  - Every generated name goes through `tidy` and every typed one through `clean`: `?`, quotes and line breaks never reach a switch.
+  - Order: computers, unknown devices, access points, phones last. On a port with a switch only the switch counts.
 
 ## Planned next: a network monitor (idea only, nothing built)
 
@@ -230,6 +238,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
 - **Every switch in one PDF** (`topobook.py`): the PDFs are made with real Edge here, but not yet on a work PC, where
   a policy could block Edge from running without a window. Drawing a real Nexus (FEX names like `Eth101/1/3`) or Aruba
   (ports numbered from 0) is tested only with made-up tables.
+- **Port descriptions**: the names and ports are only from made-up tables. Unproven: how each vendor sends its LLDP port id, and a
+  Dell's or Aruba's quotes around a description with spaces.
 - **Config change** (with Compare and Copy ports) is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)

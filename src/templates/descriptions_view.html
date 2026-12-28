@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Port descriptions {{ data.created }} - Switch Multitool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='11' width='6' height='5' fill='%233FBF63'/%3E%3Crect x='14' y='12' width='12' height='3' fill='%23E3E9EE'/%3E%3Crect x='6' y='19' width='6' height='5' fill='%23eb6834'/%3E%3Crect x='14' y='20' width='9' height='3' fill='%23E3E9EE'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    /* A result always has its mark and its words, never only a color */
+    .topbar-row .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .demo-note { margin-top: 8px; }
+    ul.plain { margin: 6px 0 0; padding-left: 18px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; }
+    .filters .btn[aria-pressed="true"] { border-color: var(--action); box-shadow: inset 0 -3px 0 var(--action); }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .controls input[type="search"] { flex: 1 1 260px; width: auto; }
+    .tbl-wrap { overflow-x: auto; }
+    table.t { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    table.t th { text-align: left; font-weight: 600; color: var(--ink-2); padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    table.t td { padding: 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+    table.t td.nw { white-space: nowrap; }
+    table.t tr.on td { background: color-mix(in srgb, var(--action) 8%, var(--surface)); }
+    table.t td.pick input { width: 17px; height: 17px; margin: 5px 0 0; accent-color: var(--action); }
+    table.t small { display: block; color: var(--ink-3); }
+    td.now { min-width: 150px; overflow-wrap: anywhere; }
+    td.new { min-width: 290px; width: 34%; }
+    td.new input { font: 0.86rem var(--mono); }
+    td.new .btn { margin-top: 5px; }
+    td.what { min-width: 220px; overflow-wrap: anywhere; }
+    .st { font-weight: 600; white-space: nowrap; }
+    .st-ok, .st-done { color: var(--found); } .st-wrong { color: var(--danger); } .st-empty, .st-close { color: var(--check); } .st-unknown { color: var(--ink-3); }
+    .none { padding: 22px; text-align: center; color: var(--ink-3); }
+    .tickbar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between;
+               background: var(--surface); border: 1px solid var(--action); border-radius: var(--radius); padding: 10px 16px; box-shadow: 0 4px 18px rgba(10, 20, 30, 0.18); }
+    .dlg { width: min(720px, 94vw); max-width: none; max-height: 88vh; overflow-y: auto; }
+    .dlg pre, .res pre { font: 0.84rem/1.5 var(--mono); background: var(--sunken); border: 1px solid var(--line-soft); border-radius: 4px;
+                         padding: 8px 12px; margin: 6px 0 0; overflow: auto; max-height: 340px; }
+    .dlg .confirm-actions { margin-top: 14px; }
+    .res { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .res > li { border: 1px solid var(--line-soft); border-left: 4px solid var(--line); border-radius: 4px; padding: 9px 14px; }
+    .res > li.good { border-left-color: var(--found); } .res > li.bad { border-left-color: var(--danger); }
+    .res details { margin-top: 6px; } .res summary { cursor: pointer; color: var(--action); font-weight: 600; font-size: 0.88rem; }
+    @media print { .no-print, .pick, .topbar-row .actions { display: none !important; } body { background: #fff; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link no-print" href="/descriptions{{ "#ports" if data.kind == "ports" else "" }}">&larr; Port descriptions</a>
+    <div class="topbar-row">
+      <h1>{{ "Port descriptions" if data.kind == "ports" else "Trunk port descriptions" }}</h1>
+      <div class="actions">
+        {% if run %}<a class="btn" href="/descriptions/download/{{ run }}">CSV</a>{% endif %}
+        <button class="btn" id="printBtn">Print / Save PDF</button>
+      </div>
+    </div>
+    <p>{{ data.scope }} · checked {{ data.created }} · {{ data.read }} switch{{ "" if data.read == 1 else "es" }} read</p>
+    {% if data.demo %}<div class="notice warn demo-note"><p>Made-up switches, to show what the page looks like. Nothing was read, and nothing can be updated from here.</p></div>{% endif %}
+    <div class="notice warn demo-note" id="oldNote" hidden><p>This check isn't from today. Devices may have moved since, so check again before you update anything.</p></div>
+  </header>
+
+  <main>
+    {% if data.failed or data.notes %}
+    <section class="panel">
+      {% if data.failed %}
+      <div class="notice error"><p><strong>{{ data.failed|length }} switch{{ "" if data.failed|length == 1 else "es" }} couldn't be read:</strong></p>
+        <ul class="plain">{% for f in data.failed %}<li>{{ f.name if f.name == f.address else f.name ~ " (" ~ f.address ~ ")" }}: {{ f.problem }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      {% if data.notes %}
+      <div class="notice warn"><ul class="plain">{% for n in data.notes %}<li>{{ n }}</li>{% endfor %}</ul></div>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel" aria-labelledby="portsTitle">
+      <div class="panel-head"><h2 id="portsTitle">Ports</h2>
+        <p>Tick the ports to update. The new description is in the box, and you can change it before it's sent.</p></div>
+      <div class="filters no-print" id="filters" role="group" aria-label="Which ports to show"></div>
+      <div class="controls no-print">
+        <input id="q" type="search" placeholder="Find a switch, port, description or device" aria-label="Find" autocomplete="off">
+        <button type="button" class="btn small" id="tickShown">Tick all shown</button>
+        <button type="button" class="btn small" id="untick">Untick all</button>
+      </div>
+      <p class="hint" id="shown" aria-live="polite"></p>
+      <div class="tbl-wrap">
+        <table class="t"><thead><tr><th class="pick"><span class="sr">Update</span></th><th>Port</th><th>Result</th><th>Description now</th><th>Should be</th><th>What's on the port</th></tr></thead>
+          <tbody id="body"></tbody></table>
+        <p class="none" id="none" hidden>No ports match.</p>
+      </div>
+      <div class="tickbar no-print" id="tickbar" hidden><strong id="ticked" aria-live="polite"></strong><a class="btn primary" href="#updateTitle">Update these</a></div>
+    </section>
+
+    {% if run %}
+    <section class="panel no-print" aria-labelledby="updateTitle">
+      <div class="panel-head"><h2 id="updateTitle">Update the ticked ports</h2>
+        <p>This logs in to each switch and changes only the description. You see every line before it's sent. Passwords are only kept in memory for this run, never saved.</p></div>
+      <div class="login-grid">
+        <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+        <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+        <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="sshDifferent"> <span>SSH switches use a different login</span></label>
+      <div class="login-grid" id="sshLogin" hidden>
+        <label class="field"><span>SSH username</span><input id="sshUser" autocomplete="off"></label>
+        <label class="field"><span>SSH password</span><input id="sshPass" type="password" autocomplete="off"></label>
+        <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="save" checked> <span>Save on the switch, so it's still there after a reload</span></label>
+      <label class="check"><input type="checkbox" id="stopOnProblem" checked> <span>Stop at the first problem</span></label>
+      <div class="actions">
+        <button class="btn primary big" id="goBtn">Review the update</button>
+        <button class="btn" id="stopBtn" hidden>Stop</button>
+      </div>
+      <div class="notice" id="notes" hidden></div>
+      <div class="progress" id="progressBox" hidden>
+        <div class="progress-line"><span>Switches done</span><span id="progressCount" class="mono"></span></div>
+        <div class="bar"><div class="fill" id="progressFill"></div></div>
+      </div>
+      <ol class="log mono" id="log" aria-live="polite"></ol>
+      <ul class="res" id="results"></ul>
+      <p class="hint">Every update is also kept on the <a class="link" href="/config#runsTitle">Config change</a> page under Earlier runs, with each switch's config from before.</p>
+    </section>
+    {% endif %}
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var DATA = {{ data|tojson }}, RUN = {{ run|tojson }}, LIMITS = {{ limits|tojson }}, LIMIT = {{ limit|tojson }};
+    // In the order they're shown (Flask's tojson sorts keys, so the order lives here): state, its mark, its words
+    var STATES = [["wrong", "✕", "Doesn't match"], ["empty", "○", "No description"], ["close", "≈", "Close"], ["ok", "✓", "Right"], ["unknown", "?", "Can't tell"]];
+    var DONE = ["done", "✓", "Updated"];
+    var RESULT = { changed: "Updated", nochange: "No change needed", problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched" };
+    var $ = function (s) { return document.querySelector(s); };
+    var view = { state: "", logNext: 0, timer: null, sent: null };
+    var rows = DATA.rows;
+    rows.forEach(function (r) { r.on = false; r.text = r.suggested; });
+    function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
+    function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    function notice(kind, messages) {
+      var box = $("#notes");
+      box.textContent = "";
+      if (!messages || !messages.length) { box.hidden = true; return; }
+      box.className = "notice " + kind;
+      messages.forEach(function (m) { box.appendChild(el("p", {}, m)); });
+      box.hidden = false;
+    }
+    function api(path, body) {
+      var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      return fetch(path, opts).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok && data.ok !== false, data: data }; });
+      }).catch(function () {
+        return { ok: false, data: { problems: ["Can't reach the app. Is the RunAnalyzer window still open?"] } };
+      });
+    }
+
+    function shown() {
+      var words = $("#q").value.trim().toLowerCase().split(/\s+/);
+      return rows.filter(function (r) {
+        if (view.state && r.state !== view.state) return false;
+        var hay = [r.switch, r.address, r.building, r.port, r.current, r.text, r.on_port].join(" ").toLowerCase();
+        return words.every(function (w) { return hay.indexOf(w) !== -1; });
+      });
+    }
+    function picked() { return rows.filter(function (r) { return r.on; }); }
+    function mark(s) {
+      var got = s === "done" ? DONE : STATES.filter(function (x) { return x[0] === s; })[0];
+      return el("span", { "class": "st st-" + got[0] }, got[1] + " " + got[2]);
+    }
+    function count() {
+      var list = picked(), at = {};
+      list.forEach(function (r) { at[r.address] = 1; });
+      $("#tickbar").hidden = !list.length || !RUN;
+      $("#ticked").textContent = plural(list.length, "port", "ports") + " on " + plural(Object.keys(at).length, "switch", "switches") + " ticked";
+    }
+    function renderFilters() {
+      var bar = $("#filters");
+      bar.textContent = "";
+      [["", "", "All"]].concat(STATES).forEach(function (s) {
+        var n = s[0] ? rows.filter(function (r) { return r.state === s[0]; }).length : rows.length;
+        if (!n && s[0]) return;
+        var b = el("button", { type: "button", "class": "btn small", "aria-pressed": String(view.state === s[0]) }, (s[1] ? s[1] + " " : "") + s[2] + " (" + n + ")");
+        b.addEventListener("click", function () { view.state = s[0]; render(); });
+        bar.appendChild(b);
+      });
+    }
+    function render() {
+      var list = shown(), body = $("#body"), last = "";
+      renderFilters();
+      body.textContent = "";
+      list.forEach(function (r) {
+        var tr = el("tr", { "class": r.on ? "on" : "" }), td = el("td", { "class": "pick" });
+        var where = r.switch + " " + r.port;
+        var tick = el("input", { type: "checkbox", "aria-label": "Update " + where });
+        tick.checked = r.on;
+        tick.disabled = r.state === "done";
+        tick.addEventListener("change", function () { set(tick.checked); });
+        td.appendChild(tick);
+        tr.appendChild(td);
+        td = el("td", { "class": "nw" });
+        td.appendChild(el("strong", {}, r.port));
+        if (DATA.kind === "trunks" || last === "") td.appendChild(el("small", {}, r.switch + (r.switch !== r.address ? " · " + r.address : "")));
+        last = r.address;
+        td.appendChild(el("small", {}, [r.status, r.vlan && (r.vlan === "trunk" ? "trunk" : "VLAN " + r.vlan)].filter(Boolean).join(" · ")));
+        tr.appendChild(td);
+        td = el("td");
+        td.appendChild(mark(r.state));
+        if (r.why && r.state !== "done") td.appendChild(el("small", {}, r.why));
+        tr.appendChild(td);
+        td = el("td", { "class": "now" });
+        td.appendChild(r.current ? el("span", { "class": "mono" }, r.current) : el("span", { "class": "hint" }, "(empty)"));
+        tr.appendChild(td);
+        td = el("td", { "class": "new" });
+        var text = el("input", { type: "text", maxlength: LIMITS[r.type] || LIMIT, "aria-label": "New description of " + where, spellcheck: "false",
+                                 placeholder: r.suggested ? "" : "Type one if you know it" });
+        text.value = r.text;
+        text.disabled = r.state === "done";
+        function set(on) { r.on = on; tick.checked = on; tr.className = on ? "on" : ""; count(); }
+        text.addEventListener("input", function () { r.text = text.value; set(!!r.text.trim()); });
+        td.appendChild(text);
+        if (r.current && r.suggested && r.state !== "ok" && r.state !== "done") {
+          var keep = el("button", { type: "button", "class": "btn small no-print", "aria-label": "Keep the old text in front on " + where }, "Keep the old text in front");
+          keep.addEventListener("click", function () {
+            text.value = r.text = (r.current + " " + r.suggested).slice(0, LIMITS[r.type] || LIMIT);
+            set(true);
+            text.focus();
+          });
+          td.appendChild(keep);
+        }
+        tr.appendChild(td);
+        td = el("td", { "class": "what" });
+        if (r.on_port) r.on_port.split("; ").forEach(function (d) { td.appendChild(el("div", {}, d)); });
+        else td.appendChild(el("span", { "class": "hint" }, "Nothing seen"));
+        tr.appendChild(td);
+        body.appendChild(tr);
+      });
+      $("#none").hidden = list.length > 0;
+      $("#shown").textContent = list.length === rows.length ? "Showing all " + plural(rows.length, "port", "ports") + "." : "Showing " + list.length + " of " + plural(rows.length, "port", "ports") + ".";
+      count();
+    }
+
+    $("#q").addEventListener("input", render);
+    $("#printBtn").addEventListener("click", function () { window.print(); });
+    $("#untick").addEventListener("click", function () { rows.forEach(function (r) { r.on = false; }); render(); });
+    $("#tickShown").addEventListener("click", function () {      // not the ones that are right already, or that have nothing to send
+      shown().forEach(function (r) { if (r.state !== "ok" && r.state !== "done" && r.text.trim()) r.on = true; });
+      render();
+    });
+    var now = new Date(), today = now.getFullYear() + "-" + ("0" + (now.getMonth() + 1)).slice(-2) + "-" + ("0" + now.getDate()).slice(-2);
+    $("#oldNote").hidden = !RUN || DATA.created.slice(0, 10) === today;
+    view.state = rows.some(function (r) { return r.state === "wrong"; }) ? "wrong" : "";
+    render();
+    if (!RUN) return;                                   // the made-up report has nothing to update
+
+    // ---- updating ----
+    function payload() {
+      remember("user", $("#user").value);
+      remember("sshUser", $("#sshUser").value);
+      return { run: RUN, picks: picked().map(function (r) { return { address: r.address, port: r.port, description: r.text }; }),
+               username: $("#user").value, password: $("#pass").value, secret: $("#secret").value, ssh_different: $("#sshDifferent").checked,
+               ssh_username: $("#sshUser").value, ssh_password: $("#sshPass").value, ssh_secret: $("#sshSecret").value,
+               save: $("#save").checked, stop_on_problem: $("#stopOnProblem").checked };
+    }
+    // What will be sent, before it is. Cancel has the focus, so Enter never sends anything by accident.
+    function review(list) {
+      return new Promise(function (resolve) {
+        var d = el("dialog", { "class": "confirm dlg", "aria-labelledby": "dlgTitle" }), n = 0;
+        list.forEach(function (s) { n += s.ports.length; });
+        d.appendChild(el("h2", { id: "dlgTitle" }, "Update " + plural(n, "description", "descriptions") + " on " + plural(list.length, "switch", "switches") + "?"));
+        d.appendChild(el("p", {}, "Only the description changes. The old one is replaced. " + ($("#save").checked ? "It's saved on the switch." : "It isn't saved on the switch, so a reload undoes it.")));
+        list.forEach(function (s) {
+          d.appendChild(el("p", { "class": "hint" }, s.name + (s.name !== s.address ? " (" + s.address + ")" : "")));
+          d.appendChild(el("pre", {}, s.ports.map(function (p) {
+            return "interface " + p.port + "\n  " + p.line + "\n  (now: " + (p.old || "empty") + ")";
+          }).join("\n")));
+        });
+        var row = el("div", { "class": "confirm-actions" });
+        var yes = el("button", { type: "button", "class": "btn danger" }, "Update"), no = el("button", { type: "button", "class": "btn" }, "Cancel");
+        function done(a) { d.close(); d.remove(); resolve(a); }
+        yes.addEventListener("click", function () { done(true); });
+        no.addEventListener("click", function () { done(false); });
+        d.addEventListener("cancel", function (e) { e.preventDefault(); done(false); });
+        row.appendChild(yes); row.appendChild(no);
+        d.appendChild(row);
+        document.body.appendChild(d);
+        d.showModal();
+        no.focus();
+        d.scrollTop = 0;
+      });
+    }
+    function go() {
+      var b = payload();
+      api("/api/descriptions/preview", b).then(function (r) {
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't start."]); return; }
+        notice("", []);
+        review(r.data.switches).then(function (yes) {
+          if (!yes) return;
+          b.confirm = true;
+          api("/api/descriptions/send", b).then(function (r2) {
+            if (!r2.ok) { notice("error", r2.data.problems || ["Couldn't start."]); return; }
+            view.sent = {};
+            b.picks.forEach(function (p) { view.sent[p.address + " " + p.port] = p.description; });
+            view.logNext = 0;
+            $("#log").textContent = "";
+            $("#results").textContent = "";
+            setRunning(true);
+            poll();
+          });
+        });
+      });
+    }
+    function setRunning(on) {
+      $("#goBtn").disabled = on;
+      $("#goBtn").textContent = on ? "Working…" : "Review the update";
+      $("#stopBtn").hidden = !on;
+      $("#stopBtn").disabled = false;
+      $("#progressBox").hidden = !on;
+    }
+    function poll() {
+      clearTimeout(view.timer);
+      api("/api/config/job?since=" + view.logNext).then(function (r) {
+        var data = r.data;
+        if (!data || !data.state) { view.timer = setTimeout(poll, 2000); return; }
+        (data.lines || []).forEach(function (line) {
+          var li = el("li", { "class": line.level });
+          li.appendChild(el("time", {}, line.t));
+          li.appendChild(el("span", {}, line.msg));
+          $("#log").appendChild(li);
+        });
+        $("#log").scrollTop = $("#log").scrollHeight;
+        view.logNext = data.next;
+        var p = data.progress;
+        $("#progressCount").textContent = p.total ? p.done + " of " + p.total : "";
+        $("#progressFill").style.width = p.total ? Math.round(100 * p.done / p.total) + "%" : "0";
+        if (data.state === "running") { view.timer = setTimeout(poll, 1000); return; }
+        setRunning(false);
+        if (data.kind === "describe") finished(data.results || []);
+      });
+    }
+    function finished(results) {
+      var list = $("#results"), after = {};
+      list.textContent = "";
+      results.forEach(function (r) {
+        var good = r.state === "changed" || r.state === "nochange", bad = r.state === "problem" || r.state === "unreachable";
+        after[r.address] = good;
+        var li = el("li", { "class": good ? "good" : bad ? "bad" : "" });
+        li.appendChild(el("strong", {}, (r.name || r.address) + ": " + RESULT[r.state] + (r.state === "changed" ? (r.saved ? " and saved" : ", not saved") : "")));
+        if (r.detail) li.appendChild(el("p", {}, r.detail));
+        if (r.sent && r.sent.length) {
+          var d = el("details");
+          d.appendChild(el("summary", {}, "What was sent"));
+          d.appendChild(el("pre", {}, r.sent.map(function (s) { return (s.ok ? "ok       " : "REFUSED  ") + s.line + (s.out ? "\n" + s.out : ""); }).join("\n")));
+          d.open = r.state === "problem";
+          li.appendChild(d);
+        }
+        list.appendChild(li);
+      });
+      rows.forEach(function (r) {
+        var text = view.sent[r.address + " " + r.port];
+        if (text === undefined || !after[r.address]) return;
+        r.current = r.text = text;
+        r.state = "done";
+        r.on = false;
+      });
+      view.state = "";
+      render();
+    }
+    $("#goBtn").addEventListener("click", go);
+    $("#stopBtn").addEventListener("click", function () { $("#stopBtn").disabled = true; api("/api/config/stop", {}); });
+    $("#sshDifferent").addEventListener("change", function () {
+      $("#sshLogin").hidden = !$("#sshDifferent").checked;
+      remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
+    });
+    $("#user").value = recall("user") || "";
+    $("#sshUser").value = recall("sshUser") || "";
+    $("#sshDifferent").checked = recall("sshDifferent") === "1";
+    $("#sshLogin").hidden = !$("#sshDifferent").checked;
+  })();
+  </script>
+</body>
+</html>
