@@ -92,6 +92,19 @@ def local_only():
         abort(415)
 
 
+THEME_TAGS = '<link rel="stylesheet" href="/static/theme.css"><script src="/static/theme.js"></script>'
+
+
+@app.after_request
+def add_theme(response):
+    """The color theme (the Colors page) on every page, drawings saved long ago included. It's added here and not
+    kept in a saved page, so a copy opened from a folder doesn't look for files that aren't there. Not on the
+    every-switch book: that's a sheet of paper."""
+    if response.mimetype == "text/html" and not request.path.startswith("/topology/all/"):
+        response.set_data(response.get_data(as_text=True).replace("</head>", THEME_TAGS + "</head>", 1))
+    return response
+
+
 # ---------------------------------------------------------------------------
 # Saved data (all in the data/ folder, which git ignores)
 # ---------------------------------------------------------------------------
@@ -353,6 +366,11 @@ def parse_months(value):
 @app.get("/")
 def home():
     return render_template("home.html", app_name=features.NAME, groups=features.GROUPS)
+
+
+@app.get("/colors")
+def colors():
+    return render_template("colors.html")
 
 
 @app.get("/port-analyzer")

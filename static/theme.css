@@ -1,0 +1,83 @@
+/* The color themes (the Colors page, /colors). app.py adds this file and theme.js to every page, after the page's own
+   styles. With no theme picked ("Match Windows") nothing here applies and each page's own light and dark colors do.
+
+   data-mode (light / dark): the colors that mean something (in use, can't tell, phone, moved ...). Themes never change
+   them, so a color means the same thing in every theme.
+   data-theme: the page around them. A new theme needs every color below, a line in theme.js, and enough contrast
+   (tests/test_themes.py checks). It's all "screen" only, so printing is always on white. */
+@media screen {
+  [data-mode="light"] {
+    color-scheme: light; --band: initial; --band-ink: initial;       /* only LaGuardia has a band */
+    --danger: #B42318; --danger-ink: #FFFFFF; --danger-bg: #FDECEA; --warn-bg: #FFF4E0; --ok-bg: #E8F5EC;
+    --found: #2E9E4F; --check: #D9822B; --uplink: #E3B505; --off: #8A96A3; --skip: #B4BEC8;
+    --chassis: #2A343E; --chassis-edge: #3A4652; --jack: #0E1419;
+    --link: #7D8B98; --link-hot: #1C2833;
+    --k-phone: #2a78d6; --k-ap: #eb6834; --k-network: #1baf7a; --k-other: #8a8984; --p-idle: #DCE2E8; --p-err: #d03b3b;
+    --c-moved: #eb6834; --c-new: #2a78d6; --c-back: #1baf7a; --c-missing: #4a5662;
+    --how-announced: #2a78d6; --how-mac: #eb6834;
+  }
+  [data-mode="dark"] {
+    color-scheme: dark; --band: initial; --band-ink: initial;
+    --danger: #F2877C; --danger-ink: #0C1218; --danger-bg: #3A1F1C; --warn-bg: #3A2E18; --ok-bg: #19301F;
+    --found: #3FBF63; --check: #F0954A; --uplink: #F2CB2E; --off: #6B7783; --skip: #4C5864;
+    --chassis: #0F1419; --chassis-edge: #26313B; --jack: #000000;
+    --link: #6B7A87; --link-hot: #E3E9EE;
+    --k-phone: #3987e5; --k-ap: #d95926; --k-network: #199e70; --k-other: #8e8d86; --p-idle: #34414D; --p-err: #e66767;
+    --c-moved: #d95926; --c-new: #3987e5; --c-back: #199e70; --c-missing: #97a3ae;
+    --how-announced: #3987e5; --how-mac: #d95926;
+  }
+
+  [data-theme="light"] {
+    --ink: #1C2833; --ink-2: #44525F; --ink-3: #66737F;
+    --bg: #EEF2F5; --surface: #FFFFFF; --sunken: #F5F7F9; --line: #CDD5DD; --line-soft: #E2E7EC;
+    --action: #1E5AA8; --action-hover: #174A8C; --action-ink: #FFFFFF; --focus: #1E5AA8;
+  }
+  [data-theme="dark"] {
+    --ink: #E3E9EE; --ink-2: #B3BEC8; --ink-3: #8E9AA5;
+    --bg: #141A20; --surface: #1C242C; --sunken: #182027; --line: #34414D; --line-soft: #2A3540;
+    --action: #4A8FE0; --action-hover: #6AA4E8; --action-ink: #0C1218; --focus: #7DB2F0;
+  }
+
+  /* LaGuardia: the red, blue, yellow and greys of laguardia.edu. Red is only the band at the top, never a button:
+     in this app a red button deletes something. The blue is a touch darker than the website's #2A7AB0, to read well. */
+  [data-theme="laguardia"] {
+    --ink: #1B1B1B; --ink-2: #45484B; --ink-3: #63666A;
+    --bg: #F2F2F2; --surface: #FFFFFF; --sunken: #F7F7F7; --line: #CCCCCC; --line-soft: #E2E2E2;
+    --action: #23689A; --action-hover: #1B527A; --action-ink: #FFFFFF; --focus: #23689A;
+    --band: #C4262E; --band-ink: #FFFFFF;
+  }
+  [data-theme="laguardia-dark"] {
+    --ink: #F2F2F2; --ink-2: #C9CACC; --ink-3: #A0A3A7;
+    --bg: #1A1A1A; --surface: #272727; --sunken: #212121; --line: #4A4C4F; --line-soft: #38393B;
+    --action: #FED501; --action-hover: #FFE14D; --action-ink: #1B1B1B; --focus: #FED501;
+    --band: #C4262E; --band-ink: #FFFFFF;
+  }
+  /* Console: an old green terminal */
+  [data-theme="console"] {
+    --ink: #C9F5CF; --ink-2: #93CC9D; --ink-3: #74A87E;
+    --bg: #060B07; --surface: #0C140E; --sunken: #09100A; --line: #25452C; --line-soft: #193020;
+    --action: #4BE07A; --action-hover: #86F0A6; --action-ink: #041007; --focus: #4BE07A;
+  }
+  [data-theme="neon"] {
+    --ink: #F1EAFF; --ink-2: #C5B6E6; --ink-3: #A18FC9;
+    --bg: #150C28; --surface: #20143A; --sunken: #1A1030; --line: #4A3578; --line-soft: #35255A;
+    --action: #FF79C6; --action-hover: #FF9FD6; --action-ink: #21082F; --focus: #5DE4F5;
+  }
+
+  /* Text on the colored buttons (topology.html and network.html, and drawings saved before themes, have it white) */
+  html[data-theme] .btn.primary { color: var(--action-ink); }
+
+  html[data-theme="console"] h1 { font-family: var(--mono); }
+  html[data-theme="neon"] h1 { color: var(--focus); }
+
+  /* The band: behind the whole top of a page. The drawings (no .topbar) get a strip. */
+  html[data-theme^="laguardia"] body { border-top: 6px solid var(--band); }
+  html[data-theme^="laguardia"] .topbar {
+    background: var(--band); box-shadow: 0 0 0 100vmax var(--band); clip-path: inset(-2px -100vmax 0); margin-bottom: 24px;
+    color: var(--band-ink); --ink: var(--band-ink); --ink-2: var(--band-ink); --action: var(--band-ink);
+    --focus: var(--band-ink); --surface: transparent; --line: rgba(255, 255, 255, 0.65); --ink-3: var(--band-ink);
+  }
+  html[data-theme^="laguardia"] .topbar .notice {
+    color: #1B1B1B; --ink: #1B1B1B; --ink-2: #1B1B1B; --action: #23689A;
+    --warn-bg: #FFF4E0; --sunken: #F2F2F2; --danger-bg: #FDECEA; --ink-3: #63666A; }
+}

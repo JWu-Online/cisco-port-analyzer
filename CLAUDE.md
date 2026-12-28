@@ -56,6 +56,11 @@ from DHCP).
   - Each template is self-contained, with ES5 JavaScript and no build step.
   - Shared pieces: `static/app.css`; `static/picker.js` (`SwitchPicker`, type-to-find on a switch); `static/saved.js`
     (`Saved`: the Delete / Delete all buttons and the are-you-sure dialog).
+  - **Themes** (`static/theme.css`, `static/theme.js`, the `/colors` page): `app.add_theme` puts both on every HTML page as it's
+    sent, saved drawings included (not in the saved file, and not on `/topology/all/*`, which is paper). No theme picked
+    = no `data-theme`, so a page's own light and dark apply. A color a page changes for dark mode must also be in
+    theme.css's two `data-mode` rules (`tests/test_themes.py` fails if not). Themes never change what a color means. In
+    the LaGuardia themes red is only the top band, because a red button here deletes. The server's website has none.
   - Flask's `tojson` sorts dict keys, so any display order lives in a JS array.
 - **Names and locations read from switches** only fill *empty* fields in the switch list. That goes through
   `analyzer.share_learned` / `app.learn_from_switches`, under `switches_lock`.
@@ -75,7 +80,7 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_home.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
