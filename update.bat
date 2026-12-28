@@ -18,11 +18,13 @@ rem same place in the new one.
 rem Scheduled tasks made before the batch files moved out of this folder still look for them here. The daily scan's
 rem task is pointed at tools\TrackDevices.bat; the server's tasks can't be changed without signing in as the account,
 rem so they get a small hidden file that passes them on.
-if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" tracker.py --fix-schedule 2>nul
+if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" src\tracker.py --fix-schedule 2>nul
 if not exist "data\server\installed.json" goto :moved
 if not exist "ServerTask.bat" (echo @"%%~dp0server\ServerTask.bat" %%*)>ServerTask.bat
 attrib +h ServerTask.bat
 :moved
+rem What Python left behind where the app's files used to be (it makes these by itself)
+if exist "__pycache__" rd /s /q "__pycache__"
 echo.
 echo   Up to date. Start the app with RunAnalyzer.bat.
 echo   New libraries, if any, install the next time it starts.

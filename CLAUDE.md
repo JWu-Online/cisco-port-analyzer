@@ -76,6 +76,9 @@ from DHCP).
 - **Windows:** `RunAnalyzer.bat` sets up `.venv`, installs `requirements.txt` when it changes, and opens the app on
   port 5000. `update.bat` pulls from GitHub. `tools/TrackDevices.bat` is the Device tracker's daily scan (Task Scheduler).
   **Mac/Linux:** `tools/start.sh`. Only `RunAnalyzer.bat` and `update.bat` are in the main folder.
+- **The app's files are in `src/`** (every `.py`, `templates/` and `static/` named here without a folder). `APP_DIR` is the main folder, one
+  up, because `data/` is there. `server/` stays beside it (IIS and the tasks run `python -m server` from the main folder) and adds
+  `src/` to the path in its `__init__.py`.
 - **`update.bat` replaces itself while it runs:** never change anything in it up to the `git pull` lines (a test checks). It also
   keeps scheduled tasks from before the batch files moved working (`tracker.fix_schedule`; a hidden `ServerTask.bat` on the VM).
 - **Environment variables:** `PA_DATA_DIR`, `PA_PORT`, `PA_NO_BROWSER=1` (don't open a browser), `PA_SNMP_PORT`

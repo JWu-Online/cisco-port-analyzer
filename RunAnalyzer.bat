@@ -37,7 +37,7 @@ copy /y requirements.txt ".venv\requirements.installed" >nul
 :have_libraries
 
 rem 4. Start the app. It opens your browser by itself.
-".venv\Scripts\python.exe" app.py
+".venv\Scripts\python.exe" src\app.py
 if errorlevel 1 goto :fail
 exit /b 0
 

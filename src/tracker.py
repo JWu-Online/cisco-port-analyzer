@@ -44,7 +44,7 @@ import network
 import portdocs
 import snmpwalk
 
-APP_DIR = Path(__file__).resolve().parent
+APP_DIR = Path(__file__).resolve().parent.parent       # the main folder: data/ is there, this file is in src/
 KEYRING_SERVICE = "Port Analyzer device tracker"
 SECRETS = ("community", "auth_password", "priv_password")
 DEFAULT_SETTINGS = {

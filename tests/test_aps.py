@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("PA_DATA_DIR", tempfile.mkdtemp(prefix="pa-aps-test-"))
 
@@ -414,8 +415,8 @@ def web():
 
 def py39():
     ok = True
-    for name in ("aps.py", "snmpread.py", "lldp.py", "app.py", "tests/test_aps.py"):
-        src = (ROOT / name).read_text(encoding="utf-8")
+    for name in ("aps.py", "snmpread.py", "lldp.py", "app.py", "../tests/test_aps.py"):
+        src = (ROOT / "src" / name).read_text(encoding="utf-8")
         try:
             ast.parse(src, feature_version=(3, 9))
             good = True

@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -21,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-server-test-")
 
@@ -1769,13 +1771,26 @@ def install_files():
     ok &= check("the main folder has only the run and update batch files",
                 sorted(p.name for p in ROOT.glob("*.bat") if p.name != "ServerTask.bat") == ["RunAnalyzer.bat", "update.bat"]
                 and not list(ROOT.glob("*.sh")))
+    ok &= check("and no Python or page files: those are in src", not list(ROOT.glob("*.py")) and (ROOT / "src/app.py").is_file()
+                and not (ROOT / "templates").exists() and not (ROOT / "static").exists())
+    code = ("import sys; sys.path.insert(0, 'src'); import app, topology, tracker; import server.__main__ as s; "
+            "print(app.DATA_DIR, topology.DEFAULT_DIR.parent, tracker.APP_DIR / 'data', s.APP_DIR / 'data', sep='|')")
+    env = {k: v for k, v in os.environ.items() if k != "PA_DATA_DIR"}
+    out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=env, capture_output=True, text=True)
+    ok &= check("everything still looks for your data in the main folder's data",
+                out.stdout.strip().split("|") == [str(ROOT / "data")] * 4, out.stdout + out.stderr[-300:])
+    ok &= check("the batch files run the app and the scan from src",
+                b'python.exe" src\\app.py' in (ROOT / "RunAnalyzer.bat").read_bytes()
+                and b'python.exe" src\\tracker.py' in (ROOT / "tools/TrackDevices.bat").read_bytes())
+    ok &= check("update.bat clears only Python's leftovers", re.findall(r"(?m)^.*\b(?:rd|rmdir|del|erase)\b.*$", upd.replace("\r", ""))
+                == ['if exist "__pycache__" rd /s /q "__pycache__"'])
     moved = [ROOT / "server/SetupServer.bat", ROOT / "server/ServerTask.bat", ROOT / "tools/TrackDevices.bat"]
     ok &= check("the ones that moved go up to the app folder before anything else",
                 all(b'cd /d "%~dp0.."\r\n' in p.read_bytes() for p in moved))
     # git replaces update.bat while it runs and Windows carries on at the same byte, so the start may never change
     start = upd_raw[:upd_raw.find(b"if errorlevel 1 goto :fail\r\n")]
     ok &= check("update.bat is the same as ever up to the git pull", hashlib.sha256(start).hexdigest() == UPDATE_START)
-    ok &= check("update.bat keeps scheduled tasks from before the move working", "tracker.py --fix-schedule" in upd
+    ok &= check("update.bat keeps scheduled tasks from before the move working", "src\\tracker.py --fix-schedule" in upd
                 and '(echo @"%%~dp0server\\ServerTask.bat" %%*)>ServerTask.bat' in upd and upd.find("git pull") < upd.find("--fix-schedule"))
     ok &= check("update.bat: the PC messages are unchanged",
                 all(s in upd for s in ("Up to date. Start the app with RunAnalyzer.bat.",

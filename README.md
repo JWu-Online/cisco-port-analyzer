@@ -177,10 +177,10 @@ Each drawing remembers what it saw in `data\topology\history`. If you draw the s
 
 From the command line:
 ```
-.venv\Scripts\python topology.py 10.99.4.11 -u admin -p telnet -m 6
-.venv\Scripts\python topology.py 10.99.8.20 -u admin -t dell
-.venv\Scripts\python topology.py --demo
-.venv\Scripts\python topology.py --demo -t dell
+.venv\Scripts\python src\topology.py 10.99.4.11 -u admin -p telnet -m 6
+.venv\Scripts\python src\topology.py 10.99.8.20 -u admin -t dell
+.venv\Scripts\python src\topology.py --demo
+.venv\Scripts\python src\topology.py --demo -t dell
 ```
 
 ## Port documentation
@@ -534,8 +534,8 @@ It needs to reach pypi.org. If your network uses a proxy, open a Command Prompt 
 
 The command line still works, for one switch or the whole list:
 ```
-.venv\Scripts\python analyzer.py 10.99.4.11 -u admin -t cisco_ios -p telnet -m 6
-.venv\Scripts\python analyzer.py --list data\switches.csv -u admin -m 6 -o unused.xlsx
+.venv\Scripts\python src\analyzer.py 10.99.4.11 -u admin -t cisco_ios -p telnet -m 6
+.venv\Scripts\python src\analyzer.py --list data\switches.csv -u admin -m 6 -o unused.xlsx
 ```
 `-q inactive` (default), `-q active` or `-q all` picks which ports go in the spreadsheet. It asks for the password and enable password.
 
@@ -544,6 +544,10 @@ The command line still works, for one switch or the whole list:
 ## For maintainers
 
 ```
+RunAnalyzer.bat     starts the app; update.bat gets the newest version. Only these two are for users
+data/               your switch list, settings and saved runs (not in GitHub)
+
+In src/:
 features.py         the app's name, and the home page's tools and searchable features: add new features here
 app.py              web app (Flask, served by waitress on 127.0.0.1 only)
 analyzer.py         reading each switch type's ports, deciding Inactive/Unsure/Active, the command line
@@ -561,9 +565,6 @@ tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC t
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
 snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
 tracker_demo.py     the made-up network (five daily scans) for the sample page
-server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
-                    server/SetupServer.bat sets it up or removes it on the VM (server/setup.ps1); server/ServerTask.bat is what the scheduled tasks run
-tools/              TrackDevices.bat (the daily scan) and start.sh (Mac/Linux). Only RunAnalyzer.bat and update.bat belong in the main folder
 network.py          Network map: CDP/LLDP from the switches on the list, plus unlisted switches in an address range, Nexus = core
 network_demo.py     the made-up network (switch outputs) for the sample map and the tests
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
@@ -571,6 +572,10 @@ topology_demo.py    made-up Cisco and Dell stacks for the example pages and the 
 templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog;
                     static/readwith.js: the Read with: SNMP / Log in (CLI) choice; static/theme.css and
                     static/theme.js: the color themes, added to every page by app.py)
+Next to src/:
+server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
+                    server/SetupServer.bat sets it up or removes it on the VM (server/setup.ps1); server/ServerTask.bat is what the scheduled tasks run
+tools/              TrackDevices.bat (the daily scan) and start.sh (Mac/Linux).
 examples/           a made-up switch list
 tests/              pretend switches, sample output for each type, end-to-end tests
 ```
@@ -595,4 +600,4 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_themes.py
 ```
 
-**Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.
+**Add a switch type:** (in `src/`) in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.

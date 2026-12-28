@@ -340,7 +340,7 @@ def _clean_switches(payload):
 # ---------------------------------------------------------------------------
 def create_app(store, run_tasks=tasks._schtasks, user_fn=None):
     app = Flask(__name__, template_folder=str(Path(__file__).resolve().parent / "templates"),
-                static_folder=str(APP_DIR / "static"), static_url_path="/static")
+                static_folder=str(APP_DIR / "src" / "static"), static_url_path="/static")
     user_fn = user_fn or iis_user
 
     @app.before_request

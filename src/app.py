@@ -1,7 +1,7 @@
 """
 Switch Multitool - local web app.
 
-Run it with RunAnalyzer.bat (Windows) or tools/start.sh (Mac/Linux), or:  python app.py
+Run it with RunAnalyzer.bat (Windows) or tools/start.sh (Mac/Linux), or:  python src/app.py
 It only listens on this computer (127.0.0.1); nobody else on the network can reach it.
 Passwords are kept in memory for the run and never written to disk.
 """
@@ -38,7 +38,7 @@ import topology
 import tracker
 import tracker_demo
 
-APP_DIR = Path(__file__).resolve().parent
+APP_DIR = Path(__file__).resolve().parent.parent       # the main folder: data/ is there, this file is in src/
 DATA_DIR = Path(os.environ.get("PA_DATA_DIR", APP_DIR / "data"))
 REPORTS_DIR = DATA_DIR / "reports"
 DEBUG_DIR = DATA_DIR / "debug"
