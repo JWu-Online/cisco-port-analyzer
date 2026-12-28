@@ -7,6 +7,7 @@ No real switch is asked anything (the nightly run talks to pretend switches from
 everything is written to temp folders.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -1197,11 +1198,11 @@ def commands():
                 and w[w.index("/ST") + 1] == "14:00")
     tr = defn[defn.index("/TR") + 1]
     ok &= check("/TR runs ServerTask.bat <name>: one quoted path (it has spaces) plus the name",
-                tr == f'"{app}\\ServerTask.bat" status', tr)
+                tr == f'"{app}\\server\\ServerTask.bat" status', tr)
     deep = "C:\\" + "\\".join(["a long folder name"] * 8)[:150]
     ok &= check("/TR stays under Task Scheduler's 261 character limit for a 150-character path",
                 len(deep) == 153 and len(tasks.definition("inactive", cfg, deep, py)[-3]) < 261)
-    bat = (ROOT / "ServerTask.bat").read_bytes()
+    bat = (ROOT / "server" / "ServerTask.bat").read_bytes()
     ok &= check("ServerTask.bat has CRLF line endings and runs the collection",
                 b"\r\n" in bat and b"\n" not in bat.replace(b"\r\n", b"")
                 and b'-m server collect %1' in bat and b"exit /b %errorlevel%" in bat)
@@ -1649,7 +1650,7 @@ def pages():
     before_settings = st.settings()
     r = nocfg_client.post("/api/collections", json={"name": "config", "on": True})
     body = r.get_json() or {}
-    msg = "The config backup task isn't set up on this server yet. Run SetupServer.bat again (as administrator) to add it."
+    msg = "The config backup task isn't set up on this server yet. Run server\\SetupServer.bat again (as administrator) to add it."
     ok &= check("turning on config when its task doesn't exist: clear message, settings put back",
                 r.status_code != 200 and body.get("ok") is False and msg in body.get("error", "")
                 and "Task Scheduler said" not in body.get("error", "") and ".." not in body.get("error", "")
@@ -1726,16 +1727,19 @@ def _function_body(src, name):
     return src[start:end if end > 0 else len(src)]
 
 
+UPDATE_START = "3a6f7a01c7d1605b158b1f25712d0461671a46334445c35e1e8c43b9974a2048"
+
+
 def install_files():
     """SetupServer.bat, server/setup.ps1, server/web.config.template and update.bat: static checks (IIS, Task
     Scheduler and administrator steps can't run in a test)."""
     global ok
     print("install files")
-    missing = [p for p in ("SetupServer.bat", "server/setup.ps1", "server/web.config.template") if not (ROOT / p).exists()]
+    missing = [p for p in ("server/SetupServer.bat", "server/setup.ps1", "server/web.config.template") if not (ROOT / p).exists()]
     if missing:
         ok &= check("setup files exist", False, ", ".join(missing))
         return
-    raw = (ROOT / "SetupServer.bat").read_bytes()
+    raw = (ROOT / "server" / "SetupServer.bat").read_bytes()
     bat = raw.decode("ascii")
     wc = (ROOT / "server" / "web.config.template").read_text(encoding="utf-8")
     upd_raw = (ROOT / "update.bat").read_bytes()
@@ -1762,6 +1766,17 @@ def install_files():
     ok &= check("update.bat: the server part needs administrator, and says so",
                 "net session" in upd and "run as administrator to update the server too" in upd
                 and upd.find("git pull") < upd.find("installed.json"))
+    ok &= check("the main folder has only the run and update batch files",
+                sorted(p.name for p in ROOT.glob("*.bat") if p.name != "ServerTask.bat") == ["RunAnalyzer.bat", "update.bat"]
+                and not list(ROOT.glob("*.sh")))
+    moved = [ROOT / "server/SetupServer.bat", ROOT / "server/ServerTask.bat", ROOT / "tools/TrackDevices.bat"]
+    ok &= check("the ones that moved go up to the app folder before anything else",
+                all(b'cd /d "%~dp0.."\r\n' in p.read_bytes() for p in moved))
+    # git replaces update.bat while it runs and Windows carries on at the same byte, so the start may never change
+    start = upd_raw[:upd_raw.find(b"if errorlevel 1 goto :fail\r\n")]
+    ok &= check("update.bat is the same as ever up to the git pull", hashlib.sha256(start).hexdigest() == UPDATE_START)
+    ok &= check("update.bat keeps scheduled tasks from before the move working", "tracker.py --fix-schedule" in upd
+                and '(echo @"%%~dp0server\\ServerTask.bat" %%*)>ServerTask.bat' in upd and upd.find("git pull") < upd.find("--fix-schedule"))
     ok &= check("update.bat: the PC messages are unchanged",
                 all(s in upd for s in ("Up to date. Start the app with RunAnalyzer.bat.",
                                        "New libraries, if any, install the next time it starts.",

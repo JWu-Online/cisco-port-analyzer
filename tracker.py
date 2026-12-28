@@ -17,17 +17,19 @@ Each scan writes devices.csv (every device and where it is) and changes.csv (wha
   Back          seen again after being Missing
   VLAN changed  same port, different VLAN
 
-Run it on a schedule with TrackDevices.bat (Windows Task Scheduler; the Device tracker page sets that up),
+Run it on a schedule with tools/TrackDevices.bat (Windows Task Scheduler; the Device tracker page sets that up),
 or by hand:  python tracker.py
 """
 
 import argparse
 import csv
+import html
 import io
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -1024,7 +1026,7 @@ def _unless_stopped(job, scan_one, switch, creds, settings):
 
 
 # ---------------------------------------------------------------------------
-# The daily run: a Windows Task Scheduler task that runs TrackDevices.bat as you, while you're logged on
+# The daily run: a Windows Task Scheduler task that runs tools/TrackDevices.bat as you, while you're logged on
 # (the PC can be locked). The saved SNMP login is in your Windows account, so the task has to run as you.
 # ---------------------------------------------------------------------------
 TASK_NAME = "Port Analyzer device tracker"
@@ -1033,7 +1035,6 @@ _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 def _schtasks(args):
-    import subprocess
     flags = {"creationflags": 0x08000000} if os.name == "nt" else {}      # no console window flashing up
     r = subprocess.run(["schtasks", *args], capture_output=True, text=True, timeout=30, **flags)
     return r.returncode, (r.stdout or "") + (r.stderr or "")
@@ -1064,7 +1065,7 @@ def schedule_on(time_text, days, app_dir=APP_DIR):
         return "The daily scan can only be set up on Windows."
     if not _TIME.match(time_text or ""):
         return "Pick a time like 10:00."
-    bat = Path(app_dir) / "TrackDevices.bat"
+    bat = Path(app_dir) / "tools" / "TrackDevices.bat"
     args = ["/Create", "/F", "/TN", TASK_NAME, "/TR", f'"{bat}" --scheduled', "/ST", time_text]
     args += ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI"] if days == "weekdays" else ["/SC", "DAILY"]
     try:
@@ -1072,6 +1073,27 @@ def schedule_on(time_text, days, app_dir=APP_DIR):
     except (OSError, ValueError) as exc:
         return f"Couldn't set up the task: {exc}"
     return "" if code == 0 else f"Task Scheduler said: {text.strip()}"
+
+
+def fix_schedule(settings, app_dir=APP_DIR):
+    """A task made before TrackDevices.bat moved into tools/ runs a file that's gone: make it again, at the same time
+    on the same days. Leaves alone a task that's right, turned off, or another copy's. Returns what it did, in words."""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        code, text = _schtasks(["/Query", "/TN", TASK_NAME, "/XML"])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    text = html.unescape(text).lower()
+    if code != 0 or str(Path(app_dir) / "TrackDevices.bat").lower() not in text:
+        return ""
+    if re.search(r"<settings>.*<enabled>false</enabled>.*</settings>", text, re.S):
+        return ""
+    at = re.search(r"<startboundary>[^<]*t(\d\d:\d\d)", text)
+    problem = schedule_on(at.group(1) if at else settings["time"],
+                          "weekdays" if "<schedulebyweek" in text else "daily", app_dir)
+    return f"The daily scan's task couldn't be updated. Turn it on again on the Device tracker page. {problem}" if problem \
+        else "The daily scan's task now runs tools\\TrackDevices.bat."
 
 
 def schedule_off():
@@ -1085,13 +1107,19 @@ def schedule_off():
 
 
 # ---------------------------------------------------------------------------
-# Scheduled run (TrackDevices.bat runs this)
+# Scheduled run (tools/TrackDevices.bat runs this)
 # ---------------------------------------------------------------------------
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Scan every switch on the list over SNMP and save what moved.")
     parser.add_argument("--scheduled", action="store_true", help="started by Windows Task Scheduler")
+    parser.add_argument("--fix-schedule", action="store_true", help="point an old daily task at tools/TrackDevices.bat")
     args = parser.parse_args(argv)
     store = Store(os.environ.get("PA_DATA_DIR", APP_DIR / "data"))
+    if args.fix_schedule:
+        said = fix_schedule(store.settings())
+        if said:
+            print("  " + said)
+        return 0
     store.dir.mkdir(parents=True, exist_ok=True)
     job = analyzer.Job()
     source = "scheduled" if args.scheduled else "manual"

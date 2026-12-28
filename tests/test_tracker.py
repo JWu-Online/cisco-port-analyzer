@@ -402,10 +402,32 @@ def test_schedule():
               and args[args.index("/D") + 1] == "MON,TUE,WED,THU,FRI", args)
         tr = args[args.index("/TR") + 1]
         check("runs TrackDevices.bat, quoted for the space in the path", tr.startswith('"') and
-              tr.endswith('TrackDevices.bat" --scheduled') and "cisco port analyzer" in tr, tr)
+              tr.endswith('\\tools\\TrackDevices.bat" --scheduled') and (ROOT / "tools/TrackDevices.bat").is_file() and "cisco port analyzer" in tr, tr)
         check("a bad time is refused", T.schedule_on("25:00", "daily") != "")
         T.schedule_on("10:00", "daily")
         check("every day", calls[-1][calls[-1].index("/SC") + 1] == "DAILY")
+
+        # A task from before TrackDevices.bat moved into tools/
+        app = Path(r"C:\Users\jwu\R&D\port analyzer")
+
+        def task(command, days="ScheduleByWeek", enabled="true"):
+            return ("<Task><Triggers><CalendarTrigger><StartBoundary>2026-11-20T08:15:00</StartBoundary><Enabled>true</Enabled>"
+                    f"<{days} /></CalendarTrigger></Triggers><Settings><Enabled>{enabled}</Enabled></Settings>"
+                    f"<Actions><Exec><Command>{command}</Command><Arguments>--scheduled</Arguments></Exec></Actions></Task>")
+
+        def fix(xml, code=0, made=0):
+            calls.clear()
+            T._schtasks = lambda args: (calls.append(args) or ((code, xml) if args[0] == "/Query" else (made, "ACCESS DENIED" if made else "")))
+            return T.fix_schedule(T.DEFAULT_SETTINGS, app), [c for c in calls if c[0] != "/Query"]
+        old, new = r"C:\Users\jwu\R&amp;D\port analyzer\TrackDevices.bat", r"C:\Users\jwu\R&amp;D\port analyzer\tools\TrackDevices.bat"
+        said, made = fix(task(old))
+        check("an old task is made again in tools, same time and days", "now runs" in said and len(made) == 1
+              and made[0][made[0].index("/ST") + 1] == "08:15" and "MON,TUE,WED,THU,FRI" in made[0]
+              and made[0][made[0].index("/TR") + 1] == f'"{app}\\tools\\TrackDevices.bat" --scheduled', made)
+        check("a daily one stays daily", "DAILY" in fix(task(old, "ScheduleByDay"))[1][0])
+        check("one that's right, turned off, another copy's or not there is left alone",
+              all(fix(*a) == ("", []) for a in [(task(new),), (task(old, enabled="false"),), (task(r"D:\other\TrackDevices.bat"),), ("", 1)]))
+        check("if Windows refuses, it says what to do", "Turn it on again" in fix(task(old), made=1)[0])
     finally:
         T._schtasks = real
         T.IS_WINDOWS = os.name == "nt"

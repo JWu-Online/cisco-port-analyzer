@@ -12,6 +12,17 @@ if not exist ".git" goto :not_cloned
 
 git pull --ff-only
 if errorlevel 1 goto :fail
+rem Don't change anything above this line: git replaces this file while it runs, and Windows carries on from the
+rem same place in the new one.
+
+rem Scheduled tasks made before the batch files moved out of this folder still look for them here. The daily scan's
+rem task is pointed at tools\TrackDevices.bat; the server's tasks can't be changed without the account's password,
+rem so they get a small hidden file that passes them on.
+if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" tracker.py --fix-schedule 2>nul
+if not exist "data\server\installed.json" goto :moved
+if not exist "ServerTask.bat" (echo @"%%~dp0server\ServerTask.bat" %%*)>ServerTask.bat
+attrib +h ServerTask.bat
+:moved
 echo.
 echo   Up to date. Start the app with RunAnalyzer.bat.
 echo   New libraries, if any, install the next time it starts.
@@ -20,7 +31,7 @@ if exist "data\server\installed.json" goto :server
 pause
 exit /b 0
 
-rem On the server VM (SetupServer.bat wrote data\server\installed.json):
+rem On the server VM (server\SetupServer.bat wrote data\server\installed.json):
 rem new libraries, restart the website, bring the scheduled tasks in line.
 :server
 net session >nul 2>&1

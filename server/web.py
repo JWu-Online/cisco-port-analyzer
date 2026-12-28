@@ -499,7 +499,7 @@ def create_app(store, run_tasks=tasks._schtasks, user_fn=None):
                 log_setting_change(root(), g.user, f"{name}.{key}", old["collections"][name].get(key), new[key], now)
         note = ""
         if new.get("day") != old["collections"][name].get("day"):
-            note = "The new day applies when the scheduled tasks are set up again (SetupServer.bat)."
+            note = "The new day applies when the scheduled tasks are set up again (server\\SetupServer.bat)."
         row = [r for r in collections_view() if r["name"] == name][0]
         return jsonify({"ok": True, "said": said, "note": note,
                         "collection": {"name": name, **row["settings"], "task": row["task"]}})

@@ -74,8 +74,10 @@ from DHCP).
 ## Running and testing
 
 - **Windows:** `RunAnalyzer.bat` sets up `.venv`, installs `requirements.txt` when it changes, and opens the app on
-  port 5000. `update.bat` pulls from GitHub. `TrackDevices.bat` is the Device tracker's daily scan (Task Scheduler).
-  **Mac/Linux:** `start.sh`.
+  port 5000. `update.bat` pulls from GitHub. `tools/TrackDevices.bat` is the Device tracker's daily scan (Task Scheduler).
+  **Mac/Linux:** `tools/start.sh`. Only `RunAnalyzer.bat` and `update.bat` are in the main folder.
+- **`update.bat` replaces itself while it runs:** never change anything in it up to the `git pull` lines (a test checks). It also
+  keeps scheduled tasks from before the batch files moved working (`tracker.fix_schedule`; a hidden `ServerTask.bat` on the VM).
 - **Environment variables:** `PA_DATA_DIR`, `PA_PORT`, `PA_NO_BROWSER=1` (don't open a browser), `PA_SNMP_PORT`
   (tests only).
 - **Tests** are plain scripts, not pytest. Each one prints `ALL PASSED` at the end. Run every one before pushing:
@@ -163,7 +165,7 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
 
 - **Where:** `server/` (`store.py` settings, switch list, folders, run lock, secret masking, pruning; `collect.py`;
   `changes.py`; `logins.py`; `tasks.py`; `web.py` + `templates/`; `setup.ps1`; `web.config.template`),
-  `SetupServer.bat`, `ServerTask.bat` (what the tasks run), `python -m server <collect|check-access|set-logins|
+  `server/SetupServer.bat`, `server/ServerTask.bat` (what the tasks run), `python -m server <collect|check-access|set-logins|
   import-switches|tasks|web>`. Its own files are in `data/server/`; the logs go to `log_root` (outside the repo).
   `update.bat` also updates the server when `data\server\installed.json` exists (it must be run as administrator).
 - **Rules:**
@@ -191,7 +193,7 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
     check-access says the same. The web page only says so in words (IIS may not read the account's Credential
     Manager), it doesn't block the toggle.
   - **Existing installs:** only `setup.ps1` creates tasks (it needs the account's password); `tasks sync` only
-    /Changes. A missing `config` task gives `tasks.CONFIG_NOT_SET_UP` ("run SetupServer.bat again") and the page puts
+    /Changes. A missing `config` task gives `tasks.CONFIG_NOT_SET_UP` ("run server\SetupServer.bat again") and the page puts
     the old settings back.
   - **Once-a-day rule: each collection runs at most once a day, on weekdays, inside business hours** (settings `hours`,
     default MON-FRI 09:00-17:00). Tasks are weekly triggers on those days at each collection's `at`; the page refuses
@@ -235,7 +237,7 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   the Windows sign-in (`iis_user` reading the IIS token), the share, the scheduled tasks (`Register-ScheduledTask`
   with the account's password, then `schtasks /Change` from `tasks sync`), the `runas` logins window (the account
   needs the right to log on interactively), and a real switch over each protocol. The first real check is
-  `SetupServer.bat` on the VM, then `check-access`.
+  `server/SetupServer.bat` on the VM, then `check-access`.
 
 ## Known small issues (left for later)
 

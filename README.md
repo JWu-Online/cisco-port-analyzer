@@ -26,7 +26,7 @@ You only do this once.
 
 Your browser opens to `http://127.0.0.1:5000`. Keep the black window open while you use the app; closing it stops the app.
 
-**Mac or Linux:** run `./start.sh` instead.
+**Mac or Linux:** run `tools/start.sh` instead.
 
 If you used the old version, you no longer need to set up the `venv` folder yourself. `RunAnalyzer.bat` makes its own, so you can delete the old `venv` folder.
 
@@ -253,9 +253,9 @@ Each scan is compared with what it knew before and saved as a page and two CSVs.
 1. Get a **read-only SNMP login** for the switches that lets your PC's address in. Ask whoever manages them. SNMPv3 is better because it's encrypted (a username, an authentication password and a privacy password). v2c is a community string. LibreNMS and Observium already use one, but the switches' SNMP access list probably only lets their servers in.
 2. Enter it under **SNMP login** and click **Test** on one switch. It says what came back: how many ports, LLDP and CDP neighbors and MAC addresses.
 3. Click **Save login**. It goes in **Windows Credential Manager**, under your Windows account. It's encrypted by Windows and is never saved in the data folder or on GitHub. The daily scan needs it saved because nobody is there to type it. **Forget saved login** removes it.
-4. Under **Daily scan**, pick a time and **Every day** or **Monday to Friday**, then click **Turn on**. That makes a Windows Task Scheduler task called "Port Analyzer device tracker". It runs `TrackDevices.bat` as you, in a minimized window, while you're logged on. The PC can be locked. If the PC is off or you're logged out at that time, that day is skipped. Pick a time when people are in, so their PCs are on.
+4. Under **Daily scan**, pick a time and **Every day** or **Monday to Friday**, then click **Turn on**. That makes a Windows Task Scheduler task called "Port Analyzer device tracker". It runs `tools\TrackDevices.bat` as you, in a minimized window, while you're logged on. The PC can be locked. If the PC is off or you're logged out at that time, that day is skipped. Pick a time when people are in, so their PCs are on.
 
-**Scan now** runs the same scan right away. You can also double-click `TrackDevices.bat`. The app doesn't have to be open for the daily scan.
+**Scan now** runs the same scan right away. You can also double-click `tools\TrackDevices.bat`. The app doesn't have to be open for the daily scan.
 
 **Names from DHCP** (optional): devices found only in a MAC table (printers, cameras, most PCs) have no name. Add your Windows DHCP servers under **Names from DHCP** (separated by commas; it starts empty) and click **Test**. Each scan then looks up every scope's leases on those servers (`Get-DhcpServerv4Scope | Get-DhcpServerv4Lease`) and gives each of those devices its lease's host name, shortened (`pc123.example.edu` becomes `pc123`). Devices that said their own name over LLDP or CDP keep it. Only active leases and reservations count, and a device with no IP from the switches gets the lease's IP. It runs as your Windows account, so the PC needs the DHCP PowerShell tools (RSAT: DHCP Server Tools) and your account needs to be allowed to read DHCP; nothing extra is saved. If the lookup fails, the scan is still saved and says why. Devices with a static IP have no lease, so they stay without a name.
 
@@ -392,7 +392,7 @@ Each type of switch keeps track differently:
 
 This is for a Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app stays as it is**: you still use `RunAnalyzer.bat` for reports and troubleshooting. It reads over SNMP with the Device tracker's saved login, or logs in with a login you type when you pick Log in (CLI). The server is read-only too: it reads the switches over SNMP (GETBULK). Only the optional **config backup** logs in to a switch (telnet/SSH), and it runs `show` commands only.
 
-Both live in this same folder. A work PC just never runs `SetupServer.bat`.
+Both live in this same folder. A work PC just never runs `server\SetupServer.bat`.
 
 **The rule: once a day, weekdays, business hours.** Each collection runs **at most once a day**, only **Monday to Friday**, and only between **09:00 and 17:00**. The scheduled tasks are set up that way, and the website refuses a start time outside those hours or a weekend day. The server itself also refuses any other run, however it was started (by hand, or a second time the same day). It reads nothing and writes the reason in the run log, for example "skipped: outside business hours" or "skipped: already ran today". A run that crashed or was skipped doesn't use up the day.
 
@@ -421,7 +421,7 @@ All five start **off**. Turn them on once the access check passes. A run never o
 ### Set it up (once, on the VM)
 
 1. Install Python 3.9 or newer **for all users** (not just you), and Git. Clone the repo on the VM like on a work PC.
-2. Right-click `SetupServer.bat` and choose **Run as administrator**. It asks:
+2. In the `server` folder, right-click `SetupServer.bat` and choose **Run as administrator**. It asks:
    - the **service account** the collections and the website run as (`DOMAIN\name`),
    - the **domain group** allowed to open the website and the share (`DOMAIN\group`),
    - the **folder for the logs** (`D:\PortAnalyzerLogs` to start with; a relative answer is taken from the app folder and saved as a full path, and setup stops if that drive doesn't exist),
@@ -441,7 +441,7 @@ Where the logins live: **only in the service account's Windows Credential Manage
 **Good to know:**
 - **The account must be allowed to log on interactively** for the `runas` window to open. Group Policy often forbids that for service accounts. If the window won't open, ask whoever manages Group Policy to allow it for that account (the "Allow log on locally" right on the VM) while you type the logins. You can take the right away afterward; the scheduled tasks don't need it.
 - **A server set up before config backup existed has no `config` task.** `update.bat` can switch an existing task on or off but can't create one (creating a task needs the service account's password, which only `SetupServer.bat` asks for). Until then, turning `config` on in the Collections page (or `update.bat`'s task step) says "The config backup task isn't set up on this server yet. Run SetupServer.bat again (as administrator) to add it." and the setting stays off. Run `SetupServer.bat` again as administrator once.
-- **Re-running `SetupServer.bat` is safe.** It keeps the logs, the settings and the switch list, and makes the scheduled tasks again from the settings. That is how a changed **weekly day** for the `inactive` collection reaches Task Scheduler. (Changing an on/off or a start time on the Collections page updates Task Scheduler right away.)
+- **Re-running `server\SetupServer.bat` is safe.** It keeps the logs, the settings and the switch list, and makes the scheduled tasks again from the settings. That is how a changed **weekly day** for the `inactive` collection reaches Task Scheduler. (Changing an on/off or a start time on the Collections page updates Task Scheduler right away.)
 - **If you change the group** on a re-run, the new group gets the rights, but the old group keeps its rights on the share and the folders. Take those away by hand (the share's permissions and the folders' Security tab).
 - **Update the same way as a PC**, but see below: `update.bat` must be run as administrator on the server.
 
@@ -482,7 +482,7 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 ### Updating and removing
 
 - **Update:** right-click `update.bat` and choose **Run as administrator**. On the server it pulls the new version, installs new libraries, restarts the website and brings the scheduled tasks in line. Collections use the new code on their next run. Without administrator rights it tells you so, and the server isn't updated.
-- **Remove:** `SetupServer.bat /remove` (as administrator) deletes the scheduled tasks, the website and the share. It keeps the logs, `data\server` and the saved logins.
+- **Remove:** `server\SetupServer.bat /remove` (as administrator) deletes the scheduled tasks, the website and the share. It keeps the logs, `data\server` and the saved logins.
 
 ## Your data
 
@@ -557,12 +557,13 @@ aps.py              Access points: finding them (announced, or by MAC maker past
 configcompare.py    Config change's Compare: what's different between a reference switch's config and each other one (looks only)
 portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
-tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
+tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by tools/TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
 snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
 tracker_demo.py     the made-up network (five daily scans) for the sample page
 server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
-SetupServer.bat     sets up or removes the server on the VM (server/setup.ps1); ServerTask.bat is what the scheduled tasks run
+                    server/SetupServer.bat sets it up or removes it on the VM (server/setup.ps1); server/ServerTask.bat is what the scheduled tasks run
+tools/              TrackDevices.bat (the daily scan) and start.sh (Mac/Linux). Only RunAnalyzer.bat and update.bat belong in the main folder
 network.py          Network map: CDP/LLDP from the switches on the list, plus unlisted switches in an address range, Nexus = core
 network_demo.py     the made-up network (switch outputs) for the sample map and the tests
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page

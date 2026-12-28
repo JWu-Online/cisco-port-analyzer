@@ -1,7 +1,7 @@
 """
 Switch Multitool - local web app.
 
-Run it with RunAnalyzer.bat (Windows) or start.sh (Mac/Linux), or:  python app.py
+Run it with RunAnalyzer.bat (Windows) or tools/start.sh (Mac/Linux), or:  python app.py
 It only listens on this computer (127.0.0.1); nobody else on the network can reach it.
 Passwords are kept in memory for the run and never written to disk.
 """
@@ -1753,6 +1753,9 @@ def main():
     print("  Keep this window open while you use it. Close it to stop the app.\n")
     if not os.environ.get("PA_NO_BROWSER"):
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    said = tracker.fix_schedule(TRACKER.settings(), APP_DIR)
+    if said:
+        print("  " + said)
     from waitress import serve
     try:
         serve(app, host="127.0.0.1", port=PORT, threads=8)
