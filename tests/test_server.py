@@ -1773,11 +1773,12 @@ def install_files():
                 and not list(ROOT.glob("*.sh")))
     ok &= check("and no Python or page files: those are in src", not list(ROOT.glob("*.py")) and (ROOT / "src/app.py").is_file()
                 and not (ROOT / "templates").exists() and not (ROOT / "static").exists())
-    code = ("import sys; sys.path.insert(0, 'src'); import app, topology, tracker; import server.__main__ as s; "
+    # Started as the batch files do: only src on the path, so nothing is found by luck
+    code = ("import sys; sys.path[0] = sys.argv[1]; import app, topology, tracker; import server.__main__ as s; "
             "print(app.DATA_DIR, topology.DEFAULT_DIR.parent, tracker.APP_DIR / 'data', s.APP_DIR / 'data', sep='|')")
     env = {k: v for k, v in os.environ.items() if k != "PA_DATA_DIR"}
-    out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=env, capture_output=True, text=True)
-    ok &= check("everything still looks for your data in the main folder's data",
+    out = subprocess.run([sys.executable, "-c", code, str(ROOT / "src")], cwd=tempfile.gettempdir(), env=env, capture_output=True, text=True)
+    ok &= check("the app starts from src, and everything looks for your data in the main folder's data",
                 out.stdout.strip().split("|") == [str(ROOT / "data")] * 4, out.stdout + out.stderr[-300:])
     ok &= check("the batch files run the app and the scan from src",
                 b'python.exe" src\\app.py' in (ROOT / "RunAnalyzer.bat").read_bytes()
