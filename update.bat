@@ -16,7 +16,7 @@ rem Don't change anything above this line: git replaces this file while it runs,
 rem same place in the new one.
 
 rem Scheduled tasks made before the batch files moved out of this folder still look for them here. The daily scan's
-rem task is pointed at tools\TrackDevices.bat; the server's tasks can't be changed without the account's password,
+rem task is pointed at tools\TrackDevices.bat; the server's tasks can't be changed without signing in as the account,
 rem so they get a small hidden file that passes them on.
 if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" tracker.py --fix-schedule 2>nul
 if not exist "data\server\installed.json" goto :moved
