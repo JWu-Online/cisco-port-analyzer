@@ -47,10 +47,11 @@
 <body>
   <header class="topbar">
     <a class="link" href="/">&larr; Home</a>
+    {% include "_settings.html" %}
     <h1>Device tracker</h1>
     <p>Reads every switch on your list over SNMP (read-only) and writes down where each device is plugged in. Each scan
       is compared with the ones before, so you can see what moved, what's new and what went missing.
-      <a class="link" href="/tracker/demo" target="_blank" rel="noopener">See a made-up campus</a></p>
+      <a class="link" href="/tracker/demo" target="_blank" rel="noopener">See a made-up network</a></p>
   </header>
 
   <main>
@@ -137,7 +138,7 @@
       </div>
       <div class="test-row">
         <label class="field"><span>DHCP servers <em>(separate with commas)</em></span>
-          <input id="dhcp_servers" autocomplete="off" spellcheck="false" placeholder="lgccdc1, lgccdc2"></label>
+          <input id="dhcp_servers" autocomplete="off" spellcheck="false" placeholder="dhcp1, dhcp2"></label>
         <button class="btn primary" id="saveDhcp" type="button">Save</button>
         <button class="btn" id="testDhcp" type="button">Test</button>
       </div>

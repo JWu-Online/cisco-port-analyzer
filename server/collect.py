@@ -404,7 +404,7 @@ def run(collection, store, now=None, readers=None):
     root = store.log_root()
     if not settings["collections"][collection]["on"]:
         return record_run(root, collection, now, now, [], note="turned off")
-    # The campus rule holds whatever started the run (its task, an old task, or schtasks /Run by hand).
+    # The once-a-day rule holds whatever started the run (its task, an old task, or schtasks /Run by hand).
     why = why_not_now(settings["hours"], now)
     if why:
         return record_run(root, collection, now, now, [], note="skipped: " + why)

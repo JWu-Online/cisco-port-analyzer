@@ -29,7 +29,7 @@ import switches as sw
 import topology
 
 STYLES = {"bw": "Black and white", "color": "Color"}
-PDF_TIMEOUT = 600                    # seconds: a campus is a few hundred pages
+PDF_TIMEOUT = 600                    # seconds: a big network is a few hundred pages
 NO_WINDOW = 0x08000000               # Windows: don't flash a console window
 
 
@@ -368,7 +368,7 @@ def run_job(job, chosen, snmp, settings, months, data_dir, debug_dir, scope_labe
 
 
 # ---------------------------------------------------------------------------
-# A made-up campus (/topology/all/demo), so the document can be seen without reading anything
+# A made-up network (/topology/all/demo), so the document can be seen without reading anything
 # ---------------------------------------------------------------------------
 def demo_results(months=6):
     cisco = topology.run_demo(months, save=False)[0]
@@ -386,4 +386,4 @@ def demo_results(months=6):
 
 
 def run_demo(style="bw"):
-    return render_book(demo_results(), "a made-up campus", 6, style)
+    return render_book(demo_results(), "a made-up network", 6, style)

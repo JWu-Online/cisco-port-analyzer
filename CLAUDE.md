@@ -1,7 +1,8 @@
 # Switch Multitool: notes for Claude Code
 
-A Flask web app the LaGuardia Community College Network Management team runs on their Windows work PCs to check and
-document the campus switches. Users start it with `RunAnalyzer.bat`. It serves on 127.0.0.1 only, through waitress.
+A Flask web app for checking, documenting and changing network switches. The LaGuardia Community College Network Management
+team runs it on their Windows work PCs, but **it's meant for anyone**: nothing a user reads may say campus or college or name
+the organization (only the LaGuardia color theme does; `tests/test_home.py` checks). Users start it with `RunAnalyzer.bat`. It serves on 127.0.0.1 only, through waitress.
 The user guide and the map of the files are in `README.md` (see "For maintainers"); read it before changing a feature.
 
 The app was called Port Analyzer until December 2026; that's now only the unused-ports tool (`/port-analyzer`). **Never rename
@@ -9,7 +10,8 @@ these, saved logins and scheduled tasks are kept under them:** "Port Analyzer de
 (`server/`, IIS, the share). `RunAnalyzer.bat` and the repo keep their names so shortcuts and `update.bat` still work.
 
 The home page (`/`, `templates/home.html`) shows a card per tool and searches the features in `features.py`. **A new feature gets a line
-there**, with the words a person might type for it.
+there**, with the words a person might type for it. The switch list, the SNMP login and the colors aren't cards: they're `features.SETTINGS`,
+behind the gear (`templates/_settings.html`, included in the home page's and every tool page's top bar).
 
 Tools (also called tabs): Port Analyzer (inactive ports to an Excel report), Stack topology (and every switch in one PDF), Port documentation (CSVs), LLDP neighbors,
 Network map (these five read over read-only SNMP by default, or log in when "Log in (CLI)" is picked for a run),
@@ -191,7 +193,7 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   - **Existing installs:** only `setup.ps1` creates tasks (it needs the account's password); `tasks sync` only
     /Changes. A missing `config` task gives `tasks.CONFIG_NOT_SET_UP` ("run SetupServer.bat again") and the page puts
     the old settings back.
-  - **Campus rule: each collection runs at most once a day, on weekdays, inside business hours** (settings `hours`,
+  - **Once-a-day rule: each collection runs at most once a day, on weekdays, inside business hours** (settings `hours`,
     default MON-FRI 09:00-17:00). Tasks are weekly triggers on those days at each collection's `at`; the page refuses
     other times and weekend days; `collect.run` itself skips a run outside the hours or a second real run that day
     (`store.why_not_now`, `store.ran_today`). Never add an interval or a night-time default.

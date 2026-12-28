@@ -1,6 +1,6 @@
 # Switch Multitool
 
-One app to check, document and change the campus switches: find ports that haven't been used in months, see what's plugged in where, draw and print the switches, track devices, and send config changes. (It used to be called Port Analyzer. That's now the name of just the unused-ports tool.)
+One app to check, document and change your network switches: find ports that haven't been used in months, see what's plugged in where, draw and print the switches, track devices, and send config changes. (It used to be called Port Analyzer. That's now the name of just the unused-ports tool.)
 
 It works with every type of switch on our network: Cisco Catalyst, Cisco Nexus, Dell PowerConnect 5548P and Aruba S3500. It runs on your own computer in your web browser. Nothing is hosted anywhere, and nobody else on the network can reach it.
 
@@ -32,19 +32,21 @@ If you used the old version, you no longer need to set up the `venv` folder your
 
 ## The home page
 
-The app opens on its home page. Every tool has a card, in four groups: **Look something up**, **Draw and document**, **Change switches** and **Set up**.
+The app opens on its home page. Every tool has a card, in three groups: **Look something up**, **Draw and document** and **Change switches**.
+
+**Settings** (the gear in the top right corner, on the home page and on every tool) has the **Switch list**, the **SNMP login** and the **Colors**. The search box finds them too.
 
 **Don't know which tool you need?** Type what you want to do in the search box, like `unused ports`, `copy a port`, `print` or `acl`. It lists the matching features and which tool each one is in. Press **Enter** to open the first one, or use the arrow keys to pick another; **Esc** clears it. It opens the right part of the tool for you, like **Copy ports** inside Config change.
 
 If the switch list is empty or no SNMP login is saved yet, the home page says so and links to where you set it up. Every tool has a **Home** link at the top.
 
-**Change the colors:** click **Colors** on the home page and pick one. It changes right away, on every page and on drawings you saved before.
+**Change the colors:** click **Settings** (the gear), then **Colors**, and pick one. It changes right away, on every page and on drawings you saved before.
 
 | Theme | What it looks like |
 |---|---|
 | **Match Windows** | light or dark, whichever this PC is set to (how the app starts) |
 | **Light**, **Dark** | always that one |
-| **LaGuardia**, **LaGuardia dark** | the college's colors, from its website |
+| **LaGuardia**, **LaGuardia dark** | LaGuardia Community College's colors, from its website |
 | **Console** | an old green terminal |
 | **Neon** | pink and purple |
 
@@ -53,7 +55,7 @@ It's kept in your browser on this PC, so it doesn't change anyone else's. Colors
 ## Port Analyzer: find unused ports
 
 ### 1. Add your switches (first time only)
-Click **Switch list** on the home page (or, on the Port Analyzer page, **Switch list → Edit switches**) and click **Import a file**. Pick a CSV with a header row like this (columns in any order):
+Click **Settings** (the gear), then **Switch list** (or, on the Port Analyzer page, **Switch list → Edit switches**) and click **Import a file**. Pick a CSV with a header row like this (columns in any order):
 ```
 address,type,protocol,building,location,name
 10.99.0.1,cisco_nxos,ssh,M Building,Main MDF,CORE-1
@@ -148,11 +150,11 @@ It won't let you copy or print while two rows share a new port or a name isn't a
 
 **Printing for the field:** click **Print / Save PDF**. It makes a black-and-white, landscape sheet that reads the same on any printer: a **solid black box** is a port in use, an **empty box** is free, a box with a **black corner** is unsure, and a **dashed box** is shut down. The VLAN is printed big in every box, with a key of VLAN names at the top. You can add a checklist of the Inactive and Unsure ports (or all ports) with a box to tick and a Notes column to write in. To get a PDF instead of paper, pick **Save as PDF** as the printer. Every drawing is saved in `data\topology\pages`, and **Earlier drawings** opens them again. To see what it looks like first, click **See a made-up example**.
 
-**Color PDF for vendors:** to send a stack's layout to a vendor (a cabling contractor, a support company), click **Print / Save PDF**, set **Style** to **Color for sharing**, click **Print…** and pick **Save as PDF** as the printer. It's a landscape page made to be read on screen: the switch name, location and date at the top, a key of the VLANs by color (number, name and how many ports), then each switch with every port colored by its VLAN. A **filled** box is in use, an **outline** is not used in the timeframe, a **striped** box is unsure, a **diagonal line** means shut down, and the VLAN number is in every box. The 8 most-used VLANs get their own colors; the rest share grey **Other**, and trunk ports are light grey. It leaves out the switch's IP address, the tick boxes, the notes and the problem flags. Port descriptions are left out too, unless you tick **Include port descriptions** (they come as a table on the next page). The PDF leaves the college, so check it before you send it.
+**Color PDF for vendors:** to send a stack's layout to a vendor (a cabling contractor, a support company), click **Print / Save PDF**, set **Style** to **Color for sharing**, click **Print…** and pick **Save as PDF** as the printer. It's a landscape page made to be read on screen: the switch name, location and date at the top, a key of the VLANs by color (number, name and how many ports), then each switch with every port colored by its VLAN. A **filled** box is in use, an **outline** is not used in the timeframe, a **striped** box is unsure, a **diagonal line** means shut down, and the VLAN number is in every box. The 8 most-used VLANs get their own colors; the rest share grey **Other**, and trunk ports are light grey. It leaves out the switch's IP address, the tick boxes, the notes and the problem flags. Port descriptions are left out too, unless you tick **Include port descriptions** (they come as a table on the next page). Check the PDF before you send it.
 
-**Every switch in one PDF:** to download or print the whole campus at once, click **Every switch in one PDF** on the Stack topology page. Pick the switches (all of them, one building or one switch) and click **Draw every switch**. When it's done, the set is listed under **Saved sets** with:
+**Every switch in one PDF:** to download or print the whole network at once, click **Every switch in one PDF** on the Stack topology page. Pick the switches (all of them, one building or one switch) and click **Draw every switch**. When it's done, the set is listed under **Saved sets** with:
 - **Black and white PDF**: for paper. The first page lists every switch (sheet number, building, name, address, ports in use and unused). Then each switch starts on its own landscape sheet, drawn like the single-switch printout. The sheets go by building, then location, then name. Click a switch in the list, or use the PDF's bookmarks, to jump to it.
-- **Color PDF**: the same set colored by VLAN, for sharing. It leaves out the switches' addresses and the reasons a switch wasn't drawn. Check it before it leaves the college.
+- **Color PDF**: the same set colored by VLAN, for sharing. It leaves out the switches' addresses and the reasons a switch wasn't drawn. Check it before you send it.
 - **Open to print**: the same pages in the browser. Press **Ctrl+P**.
 
 Things to know:
@@ -245,7 +247,7 @@ Click **Device tracker** on the home page to keep track of **where every device 
 - **LLDP/CDP neighbors**: phones, access points, switches and PCs that say who they are.
 - **The MAC tables**: every MAC address each switch has learned on each port, so the quiet devices (printers, cameras, most PCs) are counted too.
 
-Each scan is compared with what it knew before and saved as a page and two CSVs. **See a made-up campus** shows the page without asking any switch anything.
+Each scan is compared with what it knew before and saved as a page and two CSVs. **See a made-up network** shows the page without asking any switch anything.
 
 **Set it up once:**
 1. Get a **read-only SNMP login** for the switches that lets your PC's address in. Ask whoever manages them. SNMPv3 is better because it's encrypted (a username, an authentication password and a privacy password). v2c is a community string. LibreNMS and Observium already use one, but the switches' SNMP access list probably only lets their servers in.
@@ -255,7 +257,7 @@ Each scan is compared with what it knew before and saved as a page and two CSVs.
 
 **Scan now** runs the same scan right away. You can also double-click `TrackDevices.bat`. The app doesn't have to be open for the daily scan.
 
-**Names from DHCP** (optional): devices found only in a MAC table (printers, cameras, most PCs) have no name. Add your Windows DHCP servers under **Names from DHCP** (separated by commas; it starts empty) and click **Test**. Each scan then looks up every scope's leases on those servers (`Get-DhcpServerv4Scope | Get-DhcpServerv4Lease`) and gives each of those devices its lease's host name, shortened (`pc123.lgcc.cuny.edu` becomes `pc123`). Devices that said their own name over LLDP or CDP keep it. Only active leases and reservations count, and a device with no IP from the switches gets the lease's IP. It runs as your Windows account, so the PC needs the DHCP PowerShell tools (RSAT: DHCP Server Tools) and your account needs to be allowed to read DHCP; nothing extra is saved. If the lookup fails, the scan is still saved and says why. Devices with a static IP have no lease, so they stay without a name.
+**Names from DHCP** (optional): devices found only in a MAC table (printers, cameras, most PCs) have no name. Add your Windows DHCP servers under **Names from DHCP** (separated by commas; it starts empty) and click **Test**. Each scan then looks up every scope's leases on those servers (`Get-DhcpServerv4Scope | Get-DhcpServerv4Lease`) and gives each of those devices its lease's host name, shortened (`pc123.example.edu` becomes `pc123`). Devices that said their own name over LLDP or CDP keep it. Only active leases and reservations count, and a device with no IP from the switches gets the lease's IP. It runs as your Windows account, so the PC needs the DHCP PowerShell tools (RSAT: DHCP Server Tools) and your account needs to be allowed to read DHCP; nothing extra is saved. If the lookup fails, the scan is still saved and says why. Devices with a static IP have no lease, so they stay without a name.
 
 **Reading a scan** (**Open** in the list):
 - **What changed**: Moved, New, Missing, Back and VLAN changed, with where each device was and where it is now. Click a box to show only that kind.
@@ -346,7 +348,7 @@ Anything you've typed is never changed. The log says how many it filled in. To h
 
 Click **Network map** on the home page to see **which of your switches connect to which**. Each switch on your switch list is logged into once (several at a time) and asked who it's plugged into, using CDP and LLDP. **Only switches are drawn**: the ones on your list, plus any other switch they see whose address is in **Also draw switches found in** (`10.0.0.0/16` to start with; `10.0.x.x` works too, and several ranges can be separated with commas). Those extra switches are drawn with a **dashed outline** and say "not on your list": they aren't logged into, so you only see their links to your switches. Routers, phones, access points, wireless controllers and switches outside the range are left out. Empty the range to draw only your list.
 
-**Drawing one:** pick which switches (all of them, or one building), pick **Read with** like on the Port Analyzer page (SNMP by default, or Log in), and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up campus** shows what a map looks like without logging in anywhere.
+**Drawing one:** pick which switches (all of them, or one building), pick **Read with** like on the Port Analyzer page (SNMP by default, or Log in), and click **Draw the map**. The map opens in a new tab and is saved in `data\network\pages\`, so earlier maps stay listed. Passwords are used for that run only and never saved. **See a made-up network** shows what a map looks like without logging in anywhere.
 
 **How it's laid out:** the **Nexus switches are the core** at the top (they do distribution too, so it's labelled **Core / distribution**), and every other switch is **access**, grouped by building underneath. A closet plugged into another closet (a daisy chain) hangs under that one; if it has no uplink of its own, it's drawn with the closet it's plugged into, even when that one is in another building. If a switch is in the wrong layer, click it and pick the right one; that's saved (in `data\network\layers.json`) and every map uses it from then on. **Automatic** puts it back.
 
@@ -388,11 +390,11 @@ Each type of switch keeps track differently:
 
 ## Server (background documentation)
 
-This is for the department's Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app stays as it is**: you still use `RunAnalyzer.bat` for reports and troubleshooting. It reads over SNMP with the Device tracker's saved login, or logs in with a login you type when you pick Log in (CLI). The server is read-only too: it reads the switches over SNMP (GETBULK). Only the optional **config backup** logs in to a switch (telnet/SSH), and it runs `show` commands only.
+This is for a Windows Server VM, not for your work PC. The **server** reads every switch on a schedule, once a day on weekdays during business hours, and keeps a dated record of what each one looked like and what changed. Later you can look back when something breaks. It collects and keeps; it has no alerts yet. **The PC app stays as it is**: you still use `RunAnalyzer.bat` for reports and troubleshooting. It reads over SNMP with the Device tracker's saved login, or logs in with a login you type when you pick Log in (CLI). The server is read-only too: it reads the switches over SNMP (GETBULK). Only the optional **config backup** logs in to a switch (telnet/SSH), and it runs `show` commands only.
 
 Both live in this same folder. A work PC just never runs `SetupServer.bat`.
 
-**The campus rule: once a day, weekdays, business hours.** Each collection runs **at most once a day**, only **Monday to Friday**, and only between **09:00 and 17:00**. The scheduled tasks are set up that way, and the website refuses a start time outside those hours or a weekend day. The server itself also refuses any other run, however it was started (by hand, or a second time the same day). It reads nothing and writes the reason in the run log, for example "skipped: outside business hours" or "skipped: already ran today". A run that crashed or was skipped doesn't use up the day.
+**The rule: once a day, weekdays, business hours.** Each collection runs **at most once a day**, only **Monday to Friday**, and only between **09:00 and 17:00**. The scheduled tasks are set up that way, and the website refuses a start time outside those hours or a weekend day. The server itself also refuses any other run, however it was started (by hand, or a second time the same day). It reads nothing and writes the reason in the run log, for example "skipped: outside business hours" or "skipped: already ran today". A run that crashed or was skipped doesn't use up the day.
 
 **What it collects** (each one can be turned on or off, and its start time changed, on the website):
 
@@ -558,11 +560,11 @@ configchange.py     Config change: checking what's typed, reading a running-conf
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by TrackDevices.bat
 snmpwalk.py         SNMP v2c/v3 table reads (GETBULK) with pysnmp
 snmpread.py         reading one switch over SNMP into plain facts, and each tab's data from them (Read with: SNMP)
-tracker_demo.py     the made-up campus (five daily scans) for the sample page
+tracker_demo.py     the made-up network (five daily scans) for the sample page
 server/             Server (background documentation): collections, the folders, the changes, the saved logins, the scheduled tasks, the website (server/web.py, server/templates); run with `python -m server`
 SetupServer.bat     sets up or removes the server on the VM (server/setup.ps1); ServerTask.bat is what the scheduled tasks run
 network.py          Network map: CDP/LLDP from the switches on the list, plus unlisted switches in an address range, Nexus = core
-network_demo.py     the made-up campus (switch outputs) for the sample map and the tests
+network_demo.py     the made-up network (switch outputs) for the sample map and the tests
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
 topology_demo.py    made-up Cisco and Dell stacks for the example pages and the tests
 templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog;

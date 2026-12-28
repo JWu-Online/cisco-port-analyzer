@@ -712,6 +712,11 @@ async function init() {
   const openList = location.hash === "#switches";       // the home page's Switch list card
   toggleEditor(openList || state.switches.length === 0);
   if (openList) $("#switchesTitle").scrollIntoView();
+  document.addEventListener("click", (e) => {              // Settings > Switch list, when already on this page
+    if (!e.target.closest('.gear-menu a[href="/port-analyzer#switches"]')) return;
+    toggleEditor(true);
+    $("#switchesTitle").scrollIntoView();
+  });
   $("#user").value = recall("user") || "";
   $("#sshUser").value = recall("sshUser") || "";
   $("#sshDifferent").checked = recall("sshDifferent") === "1" && !$("#sshDifferentRow").hidden;

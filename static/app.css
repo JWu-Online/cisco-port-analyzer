@@ -82,7 +82,22 @@ p { margin: 0; }
 
 /* ---------- page frame ---------- */
 .topbar, main { max-width: 1280px; margin: 0 auto; padding-left: 32px; padding-right: 32px; }
-.topbar { padding-top: 22px; padding-bottom: 18px; }
+.topbar { padding-top: 22px; padding-bottom: 18px; position: relative; }
+
+/* The settings gear (templates/_settings.html) */
+.gear { position: absolute; top: 18px; right: 32px; z-index: 40; }
+.gear > summary { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; cursor: pointer; list-style: none;
+  font-weight: 600; font-size: 0.92rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+.gear > summary::-webkit-details-marker { display: none; }
+.gear > summary:hover, .gear[open] > summary { border-color: var(--ink-3); }
+.gear-menu { position: absolute; right: 0; top: calc(100% + 6px); width: 300px; max-width: calc(100vw - 32px); padding: 6px;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 10px 28px rgba(10, 20, 30, 0.22); }
+.gear-menu a { display: grid; gap: 1px; padding: 9px 12px; border-radius: 4px; color: var(--ink); text-decoration: none; }
+.gear-menu a:hover, .gear-menu a:focus-visible { background: color-mix(in srgb, var(--action) 11%, var(--surface)); }
+.gear-menu strong { color: var(--action); }
+.gear-menu span { color: var(--ink-2); font-size: 0.86rem; }
+@media print { .gear { display: none; } }
 .topbar h1 { font-size: 1.6rem; font-weight: 600; letter-spacing: -0.01em; }
 .topbar p { color: var(--ink-2); margin-top: 2px; }
 main { padding-bottom: 64px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
@@ -348,6 +363,7 @@ tbody tr:last-child td { border-bottom: none; }
 }
 @media (max-width: 760px) {
   .topbar, main { padding-left: 16px; padding-right: 16px; }
+  .gear { right: 16px; top: 16px; }
   .panel { padding: 18px; }
   .grid-4, .login-grid, .filter-row { grid-template-columns: minmax(0, 1fr); }
   .unit { flex-direction: column; align-items: flex-start; }

@@ -805,7 +805,7 @@ DHCP_TIMEOUT = 120
 
 
 def parse_servers(text):
-    """'lgccdc1, lgccdc2' -> (['lgccdc1', 'lgccdc2'], problems). Only plain server names get through."""
+    """'dhcp1, dhcp2' -> (['dhcp1', 'dhcp2'], problems). Only plain server names get through."""
     servers, problems = [], []
     for name in re.split(r"[,\s]+", str(text or "").strip()):
         if not name:
