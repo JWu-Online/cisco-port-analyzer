@@ -45,8 +45,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 import analyzer
 import switches as sw
 
-APP_DIR = Path(__file__).resolve().parent
-TEMPLATE_DIR = APP_DIR / "templates"
+APP_DIR = Path(__file__).resolve().parent.parent       # the main folder: data/ is there, this file is in src/
+TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_DIR = Path(os.environ.get("PA_DATA_DIR", APP_DIR / "data")) / "topology"
 
 DAYS_PER_MONTH = analyzer.DAYS_PER_MONTH

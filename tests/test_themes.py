@@ -13,13 +13,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-themes-test-")
 
 import app as webapp  # noqa: E402
 
 BASE = {"base_url": f"http://127.0.0.1:{webapp.PORT}"}
-CSS = (ROOT / "static/theme.css").read_text(encoding="utf-8")
-JS = (ROOT / "static/theme.js").read_text(encoding="utf-8")
+CSS = (ROOT / "src/static/theme.css").read_text(encoding="utf-8")
+JS = (ROOT / "src/static/theme.js").read_text(encoding="utf-8")
 
 
 def check(label, condition, detail=""):
@@ -58,7 +59,7 @@ def main():
     client = webapp.app.test_client()
     listed = re.findall(r'id: "([\w-]+)".*?mode: "(\w+)"', JS)
     themes = {t: dict(rule(CSS, f'[data-mode="{mode}"]'), **rule(CSS, f'[data-theme="{t}"]')) for t, mode in listed}
-    sources = {p.name: p.read_text(encoding="utf-8") for p in list((ROOT / "templates").glob("*.html")) + [ROOT / "static/app.css"]}
+    sources = {p.name: p.read_text(encoding="utf-8") for p in list((ROOT / "src/templates").glob("*.html")) + [ROOT / "src/static/app.css"]}
 
     print("Themes")
     ok &= check("light, dark and LaGuardia are there, and Match Windows is first", {"light", "dark", "laguardia"} <= set(themes)

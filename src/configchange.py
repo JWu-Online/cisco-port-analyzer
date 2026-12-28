@@ -14,6 +14,7 @@ was. Every line goes through mask_secrets first, so passwords and communities ne
 
 import json
 import re
+import sys
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -24,7 +25,8 @@ from pathlib import Path
 import analyzer
 import portdocs
 import switches as sw
-from server.store import mask_secrets
+sys.path.append(str(Path(__file__).resolve().parent.parent))       # server/ is beside src/, in the main folder
+from server.store import mask_secrets  # noqa: E402
 
 MAX_LINES = 100
 GROUP = 5                                    # switches changed at once, after it worked on one

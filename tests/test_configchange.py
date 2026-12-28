@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("PA_DATA_DIR", tempfile.mkdtemp(prefix="pa-config-test-"))
 
@@ -441,7 +442,7 @@ def pilot():
 def syntax():
     print("\nPython 3.9")
     for name in ("configchange.py", "app.py"):
-        ast.parse((ROOT / name).read_text(encoding="utf-8"), feature_version=(3, 9))
+        ast.parse((ROOT / "src" / name).read_text(encoding="utf-8"), feature_version=(3, 9))
     return check("the code is Python 3.9", True)
 
 

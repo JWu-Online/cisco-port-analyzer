@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 os.environ["PA_DATA_DIR"] = tempfile.mkdtemp(prefix="pa-home-test-")
 
 import app as webapp  # noqa: E402
@@ -58,7 +59,7 @@ def main():
     ok &= check("every link leads to a page, and to a part that's on it", not bad, bad)
     ok &= check("Config change's links are tools it opens", all(f'"{t}"' in page("/config").split("function fromLink")[1][:300]
                                                                for t in OPENS["/config"]))
-    ok &= check("the switch list's link opens it", 'location.hash === "#switches"' in (ROOT / "static/app.js").read_text(encoding="utf-8"))
+    ok &= check("the switch list's link opens it", 'location.hash === "#switches"' in (ROOT / "src/static/app.js").read_text(encoding="utf-8"))
     ok &= check("every feature has a title, a line about it and words to find it by",
                 all(f["title"] and f["about"] and f["words"] for f in found))
     ok &= check("no feature is listed twice", len({f["title"] for f in found}) == len(found))
@@ -79,12 +80,12 @@ def main():
     ok &= check("the Device tracker's", tracker.KEYRING_SERVICE == tracker.TASK_NAME == "Port Analyzer device tracker")
     ok &= check("the server's", logins.SERVICE == "Port Analyzer server" and tasks.TASK_PREFIX == "Port Analyzer server - ")
 
-    ast.parse((ROOT / "features.py").read_text(encoding="utf-8"), feature_version=(3, 9))
-    old = [p.name for p in (ROOT / "templates").glob("*.html") if re.search(r"Port Analyzer app|- Port Analyzer</title>", p.read_text(encoding="utf-8"))]
+    ast.parse((ROOT / "src/features.py").read_text(encoding="utf-8"), feature_version=(3, 9))
+    old = [p.name for p in (ROOT / "src/templates").glob("*.html") if re.search(r"Port Analyzer app|- Port Analyzer</title>", p.read_text(encoding="utf-8"))]
     ok &= check("no page still has the old app name", not old, old)
     # Anyone can use the app: nothing a user reads says campus or college, or names one, except the LaGuardia theme
     words, bad = re.compile(r"campus|college|lgcc|cuny", re.I), []
-    files = [p for d in ("templates", "static", "server/templates") for p in (ROOT / d).iterdir()] + list(ROOT.glob("*.py")) + [ROOT / "README.md"]
+    files = [p for d in ("src/templates", "src/static", "server/templates") for p in (ROOT / d).iterdir()] + list((ROOT / "src").glob("*.py")) + [ROOT / "README.md"]
     for p in files:
         for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             if words.search(line.replace("LaGuardia Community College", "")):

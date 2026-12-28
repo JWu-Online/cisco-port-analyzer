@@ -19,3 +19,6 @@ __pycache__/
 # Editors
 .vscode/
 .idea/
+
+# On the server VM: update.bat makes this for scheduled tasks from before the batch files moved
+/ServerTask.bat

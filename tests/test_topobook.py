@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("PA_DATA_DIR", tempfile.mkdtemp(prefix="pa-book-test-"))
 
@@ -219,9 +220,9 @@ def web():
 
 def py39():
     ok = True
-    for name in ("topobook.py", "topology.py", "app.py", "tests/test_topobook.py"):
+    for name in ("topobook.py", "topology.py", "app.py", "../tests/test_topobook.py"):
         try:
-            ast.parse((ROOT / name).read_text(encoding="utf-8"), feature_version=(3, 9))
+            ast.parse((ROOT / "src" / name).read_text(encoding="utf-8"), feature_version=(3, 9))
             good = True
         except SyntaxError as exc:
             good, name = False, f"{name}: {exc}"

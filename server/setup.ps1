@@ -1,4 +1,4 @@
-# Port Analyzer server: set up, or take away. Run it through SetupServer.bat, as administrator, on the server VM.
+# Port Analyzer server: set up, or take away. Run it through SetupServer.bat (in this folder), as administrator, on the server VM.
 #
 #   SetupServer.bat           Set up. Safe to re-run: it keeps the logs, the settings and the switch list, and re-creates
 #                             the scheduled tasks (that is how a changed weekly day reaches Task Scheduler).
@@ -266,7 +266,7 @@ function Remove-Server {
     Write-Host ''
     Write-Note "Kept: the logs in $logs, and the settings, switch list and website folder in $DataServer."
     Write-Note "The switch logins stay in the service account's Credential Manager."
-    Write-Note 'To set the server up again, run SetupServer.bat.'
+    Write-Note 'To set the server up again, run server\SetupServer.bat.'
 }
 
 
@@ -542,5 +542,5 @@ Write-Host 'Setup finished.' -ForegroundColor Green
 if ($siteOk) { Write-Note "Website: http://$env:COMPUTERNAME/ (for $Group)" }
 Write-Note "Logs: $LogRoot, shared as \\$env:COMPUTERNAME\$ShareName"
 Write-Note 'The collections start off. Turn them on from the website (Collections page).'
-Write-Note 'Re-run SetupServer.bat any time; SetupServer.bat /remove takes the server away and keeps the logs.'
+Write-Note 'Re-run server\SetupServer.bat any time; server\SetupServer.bat /remove takes the server away and keeps the logs.'
 exit 0

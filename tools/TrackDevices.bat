@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-cd /d "%~dp0"
+cd /d "%~dp0.."
 title Device tracker scan
 
 rem ---------------------------------------------------------------------
@@ -29,7 +29,7 @@ if errorlevel 1 goto :fail
 copy /y requirements.txt ".venv\requirements.installed" >nul
 :have_libraries
 
-".venv\Scripts\python.exe" tracker.py %FLAGS%
+".venv\Scripts\python.exe" src\tracker.py %FLAGS%
 if errorlevel 1 goto :fail
 if not defined FLAGS pause
 exit /b 0

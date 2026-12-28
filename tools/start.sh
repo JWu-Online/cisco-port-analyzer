@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Switch Multitool launcher (Mac / Linux)
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 PY="${PYTHON:-python3}"
 
 if [ ! -x .venv/bin/python ]; then
@@ -15,4 +15,4 @@ if ! cmp -s requirements.txt .venv/requirements.installed; then
   cp requirements.txt .venv/requirements.installed
 fi
 
-exec .venv/bin/python app.py
+exec .venv/bin/python src/app.py

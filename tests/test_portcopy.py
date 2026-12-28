@@ -279,7 +279,7 @@ def main():
                                  stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                  env=dict(os.environ, PA_DATA_DIR=tempfile.mkdtemp(prefix=f"pa-portcopy-{part}-")))
                 for part in ("copy", "changed", "refused")]       # each with its own data folder
-    ast.parse((T.ROOT / "portcopy.py").read_text(encoding="utf-8"), feature_version=(3, 9))
+    ast.parse((T.ROOT / "src/portcopy.py").read_text(encoding="utf-8"), feature_version=(3, 9))
     results = [names(), rules()]
     for child in children:
         print(child.communicate()[0], end="")

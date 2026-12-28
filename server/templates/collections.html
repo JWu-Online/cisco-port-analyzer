@@ -55,7 +55,7 @@
             <dt>Time limit per switch</dt>
             <dd class="num">{{ r.settings.limit }} s <span class="muted">(set in settings.json)</span></dd>
             <dt>Scheduled task</dt>
-            <dd data-task>{% if not r.task.exists %}<span class="tag"><span class="mark bad"></span>not set up (run SetupServer.bat)</span>{% elif r.task.enabled %}enabled{% else %}disabled{% endif %}</dd>
+            <dd data-task>{% if not r.task.exists %}<span class="tag"><span class="mark bad"></span>not set up (run server\SetupServer.bat)</span>{% elif r.task.enabled %}enabled{% else %}disabled{% endif %}</dd>
             <dt>Task Scheduler's last run</dt>
             <dd>{% if r.task.last_run %}{{ r.task.last_run }}{% if r.task.last_result %} (result {{ r.task.last_result }}){% endif %}{% else %}-{% endif %}</dd>
             <dt>Last run recorded</dt>
@@ -113,7 +113,7 @@
           var state = card.querySelector("[data-state]");
           state.innerHTML = c.on ? '<span class="mark ok"></span>On' : '<span class="mark none"></span>Off';
           var task = card.querySelector("[data-task]");
-          task.textContent = !c.task.exists ? "not set up (run SetupServer.bat)" : (c.task.enabled ? "enabled" : "disabled");
+          task.textContent = !c.task.exists ? "not set up (run server\\SetupServer.bat)" : (c.task.enabled ? "enabled" : "disabled");
           said.textContent = "Saved. " + (data.said.length ? data.said.join("; ") + "." : "Nothing to change.") +
             (data.note ? " " + data.note : "");
         });

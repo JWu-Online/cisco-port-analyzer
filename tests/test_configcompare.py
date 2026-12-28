@@ -154,7 +154,7 @@ def runs():
 
 
 if __name__ == "__main__":
-    ast.parse((T.ROOT / "configcompare.py").read_text(encoding="utf-8"), feature_version=(3, 9))
+    ast.parse((T.ROOT / "src/configcompare.py").read_text(encoding="utf-8"), feature_version=(3, 9))
     results = [logic(), runs()]
     print("\nALL PASSED" if all(results) else "\nSOME CHECKS FAILED")
     sys.exit(0 if all(results) else 1)

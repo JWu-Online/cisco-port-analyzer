@@ -14,10 +14,10 @@ from pathlib import Path
 from .store import COLLECTIONS
 
 TASK_PREFIX = "Port Analyzer server - "
-NOT_SET_UP = "not set up: run SetupServer.bat"
+NOT_SET_UP = "not set up: run server\\SetupServer.bat"
 # The config task was added after servers were already set up; only SetupServer.bat (it has the account's password)
 # can create a task, so an older server needs it run again.
-CONFIG_NOT_SET_UP = ("The config backup task isn't set up on this server yet. Run SetupServer.bat again "
+CONFIG_NOT_SET_UP = ("The config backup task isn't set up on this server yet. Run server\\SetupServer.bat again "
                      "(as administrator) to add it.")
 
 
@@ -37,9 +37,9 @@ def task_name(collection):
 
 
 def command_line(collection, app_dir):
-    """What the task runs: ServerTask.bat in the app folder (it sets the folder and finds the app's Python), so the
+    """What the task runs: ServerTask.bat in the server folder (it goes to the app folder and finds the app's Python), so the
     only path in it is the one quoted bat path, short enough for Task Scheduler's 261 character limit."""
-    return f'"{Path(app_dir) / "ServerTask.bat"}" {collection}'
+    return f'"{Path(app_dir) / "server" / "ServerTask.bat"}" {collection}'
 
 
 def definition(collection, settings, app_dir, python=None):
