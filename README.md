@@ -38,6 +38,18 @@ The app opens on its home page. Every tool has a card, in four groups: **Look so
 
 If the switch list is empty or no SNMP login is saved yet, the home page says so and links to where you set it up. Every tool has a **Home** link at the top.
 
+**Change the colors:** click **Colors** on the home page and pick one. It changes right away, on every page and on drawings you saved before.
+
+| Theme | What it looks like |
+|---|---|
+| **Match Windows** | light or dark, whichever this PC is set to (how the app starts) |
+| **Light**, **Dark** | always that one |
+| **LaGuardia**, **LaGuardia dark** | the college's colors, from its website |
+| **Console** | an old green terminal |
+| **Neon** | pink and purple |
+
+It's kept in your browser on this PC, so it doesn't change anyone else's. Colors that mean something, like green for a port in use, mean the same in every theme. Printed pages and PDFs stay on white. The server's website doesn't have themes.
+
 ## Port Analyzer: find unused ports
 
 ### 1. Add your switches (first time only)
@@ -554,7 +566,8 @@ network_demo.py     the made-up campus (switch outputs) for the sample map and t
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
 topology_demo.py    made-up Cisco and Dell stacks for the example pages and the tests
 templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog;
-                    static/readwith.js: the Read with: SNMP / Log in (CLI) choice)
+                    static/readwith.js: the Read with: SNMP / Log in (CLI) choice; static/theme.css and
+                    static/theme.js: the color themes, added to every page by app.py)
 examples/           a made-up switch list
 tests/              pretend switches, sample output for each type, end-to-end tests
 ```
@@ -576,6 +589,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_configcompare.py
 .venv\Scripts\python tests\test_portcopy.py
 .venv\Scripts\python tests\test_home.py
+.venv\Scripts\python tests\test_themes.py
 ```
 
 **Add a switch type:** in `switches.py`, add it to `TYPES`, `MODELS` and `DRIVERS`. In `analyzer.py`, write a reader that returns each port's status, VLAN, description and when it was last used (or that it was never used, and how far back the switch can see), and add it to `READERS`. Put sample output in `tests/samples.py` and the expected answers next to it.

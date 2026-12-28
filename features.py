@@ -91,5 +91,9 @@ GROUPS = [
             _f("Set up the SNMP login", "/tracker#loginTitle", "Saved once in Windows Credential Manager, used by every tool that reads over SNMP.",
                "snmp community v2c v3 credentials password username login save setup"),
         ]},
+        {"title": "Colors", "href": "/colors", "about": "Light, dark, LaGuardia and a few more.", "features": [
+            _f("Change the app's colors", "/colors", "Light, dark, LaGuardia colors and a few more, just for you.",
+               "theme themes dark light mode night color colors colour colours scheme palette look appearance skin lagcc laguardia red green pink"),
+        ]},
     ]},
 ]

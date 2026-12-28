@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Colors - Switch Multitool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='12' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='13' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='20' y='12' width='5' height='4' fill='%234A5662'/%3E%3Crect x='6' y='19' width='5' height='4' fill='%234A5662'/%3E%3Crect x='13' y='19' width='5' height='4' fill='%232E9E4F'/%3E%3Crect x='20' y='19' width='5' height='4' fill='%23D9822B'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+    .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+    .theme { display: grid; gap: 10px; align-content: start; padding: 10px 10px 14px; cursor: pointer; background: var(--surface);
+      border: 1px solid var(--line); border-radius: var(--radius); }
+    .theme:hover { border-color: var(--action); }
+    .theme.on { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
+    .theme:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .theme .name { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 0 4px; }
+    .theme .name input { width: 17px; height: 17px; margin: 0; flex: none; accent-color: var(--action); outline: none; }
+    .theme small { color: var(--ink-2); font-size: 0.88rem; padding: 0 4px; }
+    /* A small page in the theme's own colors */
+    .mini { position: relative; display: block; height: 104px; overflow: hidden; border-radius: 4px; border: 1px solid var(--line);
+      background: var(--bg); }
+    .mini i { position: absolute; display: block; border-radius: 2px; }
+    .mini .m-band { left: 0; right: 0; top: 0; height: 28px; border-radius: 0; background: var(--band, transparent); }
+    .mini .m-title { left: 12px; top: 10px; width: 42%; height: 9px; background: var(--band-ink, var(--ink)); }
+    .mini .m-card { left: 12px; right: 12px; top: 36px; bottom: 10px; background: var(--surface); border: 1px solid var(--line); }
+    .mini .m-line { left: 22px; top: 46px; width: 55%; height: 6px; background: var(--ink-2); }
+    .mini .m-btn { left: 22px; top: 66px; width: 48px; height: 16px; border-radius: 3px; background: var(--action); }
+    .mini .m-dot { top: 70px; width: 9px; height: 9px; border-radius: 50%; }
+    .mini.half { position: absolute; inset: 0; height: auto; border: 0; border-radius: 0; clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link" href="/">&larr; Home</a>
+    <h1>Colors</h1>
+    <p>Pick how the app looks. It changes right away, on every page.</p>
+  </header>
+
+  <main>
+    <fieldset>
+      <legend class="sr">Colors</legend>
+      <div class="themes" id="themes"></div>
+    </fieldset>
+    <p class="notice error" id="notKept" role="alert" hidden>Your browser isn't letting the app remember this, so other pages won't use it.</p>
+    <p class="hint">Kept in this browser on this PC, so it doesn't change anyone else's. The colors that mean something, like green for a port in use, mean the same in every theme. Printed pages and PDFs stay on white.</p>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var box = document.getElementById("themes"), rows = [];
+
+    function el(tag, name, text) {
+      var e = document.createElement(tag);
+      if (name) e.className = name;
+      if (text) e.textContent = text;
+      return e;
+    }
+    function mini(id, half) {
+      var m = el("span", "mini" + (half ? " half" : ""));
+      m.setAttribute("aria-hidden", "true");
+      Themes.paint(m, id);
+      ["m-band", "m-title", "m-card", "m-line", "m-btn"].forEach(function (c) { m.appendChild(el("i", c)); });
+      ["--found", "--check", "--off"].forEach(function (c, i) {
+        var d = el("i", "m-dot");
+        d.style.background = "var(" + c + ")";
+        d.style.left = 84 + i * 15 + "px";
+        m.appendChild(d);
+      });
+      return m;
+    }
+    function show() {
+      var now = Themes.current();
+      rows.forEach(function (r) { r.input.checked = r.id === now; r.card.classList.toggle("on", r.id === now); });
+    }
+    Themes.list.forEach(function (t) {
+      var card = el("label", "theme"), name = el("span", "name"), input = el("input"), pic = mini(t.id || "light");
+      if (!t.id) pic.appendChild(mini("dark", true));       // Match Windows: half light, half dark
+      input.type = "radio";
+      input.name = "theme";
+      input.value = t.id;
+      input.addEventListener("change", function () {
+        document.getElementById("notKept").hidden = Themes.pick(t.id);
+        rows.forEach(function (r) { r.card.classList.toggle("on", r.id === t.id); });
+      });
+      name.appendChild(input);
+      name.appendChild(document.createTextNode(t.name));
+      card.appendChild(pic);
+      card.appendChild(name);
+      card.appendChild(el("small", "", t.about));
+      box.appendChild(card);
+      rows.push({ id: t.id, input: input, card: card });
+    });
+    show();
+    window.addEventListener("storage", show);
+    window.addEventListener("pageshow", show);
+  })();
+  </script>
+</body>
+</html>

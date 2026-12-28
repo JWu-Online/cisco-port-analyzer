@@ -15,6 +15,7 @@
   --action-ink: #FFFFFF;
   --focus: #1E5AA8;
   --danger: #B42318;
+  --danger-ink: #FFFFFF;
   --danger-bg: #FDECEA;
   --warn-bg: #FFF4E0;
   --ok-bg: #E8F5EC;
@@ -49,6 +50,7 @@
     --action-ink: #0C1218;
     --focus: #7DB2F0;
     --danger: #F2877C;
+    --danger-ink: #0C1218;
     --danger-bg: #3A1F1C;
     --warn-bg: #3A2E18;
     --ok-bg: #19301F;
@@ -160,7 +162,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 .btn.small { padding: 3px 10px; font-size: 0.83rem; font-weight: 500; }
 .btn.quiet { border-color: transparent; background: transparent; color: var(--ink-2); }
 .btn.quiet:hover { color: var(--danger); }
-.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: var(--danger-ink); }
 .btn.danger:hover { filter: brightness(0.92); }
 .btn.danger-outline { color: var(--danger); border-color: var(--line); background: transparent; }
 .btn.danger-outline:hover { border-color: var(--danger); }
