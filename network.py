@@ -81,7 +81,7 @@ _IP = r"(\d{1,3}(?:\.\d{1,3}){3})"
 
 
 def short_name(device_id):
-    """'C4-DIST-1.lgcc.cuny.edu(FOX1234ABCD)' -> 'C4-DIST-1'. An IP address stays as it is."""
+    """'C4-DIST-1.example.edu(FOX1234ABCD)' -> 'C4-DIST-1'. An IP address stays as it is."""
     name = re.sub(r"\(.*?\)\s*$", "", (device_id or "").strip()).strip()
     if re.fullmatch(_IP, name):
         return name
@@ -745,9 +745,9 @@ def _read_one(job, switch, login, timeout, snmp=None, debug_dir=None):
 
 
 def run_demo(data_dir=None, save=False, overrides=None):
-    """A made-up campus, so you can see the page without any switches."""
+    """A made-up network, so you can see the page without any switches."""
     from network_demo import demo_results
-    data = build_map(demo_results(), overrides or {}, "made-up sample campus", also_draw=parse_ranges(DEFAULT_RANGE))
+    data = build_map(demo_results(), overrides or {}, "made-up sample network", also_draw=parse_ranges(DEFAULT_RANGE))
     data["demo"] = True
     html = render_html(data)
     return data, html, save_page(data_dir, html) if save and data_dir else None

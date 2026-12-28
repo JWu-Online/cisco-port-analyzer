@@ -684,7 +684,7 @@ def collections():
     ok &= check("overlap: second run skips", got and rec.get("skipped_overlap") is True
                 and rec["note"] == "skipped: previous run still going" and rec["switches"] == [])
 
-    # the campus rule: once a day, weekdays, business hours, whatever started the run
+    # the once-a-day rule: once a day, weekdays, business hours, whatever started the run
     new_day()
     first = collect.run("status", st, now=NOW, readers={"status": lambda sw, c, s: {"ports": {}}})
     again = collect.run("status", st, now=NOW + timedelta(hours=2), readers={"status": boom})

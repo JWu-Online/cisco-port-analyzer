@@ -59,7 +59,7 @@ GROUPS = [
         ]},
         {"title": "Network map", "href": "/network", "about": "See which switches connect to which.", "features": [
             _f("Map how the switches connect", "/network", "Core, distribution and access, drawn from what the switches announce.",
-               "network map diagram uplink uplinks links core distribution access campus connections topology between"),
+               "network map diagram uplink uplinks links core distribution access connections topology between"),
             _f("Find switches missing from your list", "/network", "Draw the map, and it suggests switches to add, fix or remove.",
                "unlisted discover unknown new gone update switch list suggestions"),
         ]},
@@ -80,20 +80,22 @@ GROUPS = [
                "copy paste clone duplicate port ports interface range settings config configuration vlan 2960 9300"),
         ]},
     ]},
-    {"title": "Set up", "tools": [
-        {"title": "Switch list", "href": "/port-analyzer#switches", "about": "Add, import or edit the switches every tool uses.", "features": [
-            _f("Add or edit switches", "/port-analyzer#switches", "The list of switches every tool uses.",
-               "switch list import paste csv add edit remove delete rename name building location address type"),
-            _f("Test that a switch can be read", "/port-analyzer#switches", "The Test button on each row of the switch list.",
-               "check test connection reach reachable telnet ssh snmp type"),
-        ]},
-        {"title": "SNMP login", "href": "/tracker#loginTitle", "about": "The read-only login that lets the tools read switches without a password.", "features": [
-            _f("Set up the SNMP login", "/tracker#loginTitle", "Saved once in Windows Credential Manager, used by every tool that reads over SNMP.",
-               "snmp community v2c v3 credentials password username login save setup"),
-        ]},
-        {"title": "Colors", "href": "/colors", "about": "Light, dark, LaGuardia and a few more.", "features": [
-            _f("Change the app's colors", "/colors", "Light, dark, LaGuardia colors and a few more, just for you.",
-               "theme themes dark light mode night color colors colour colours scheme palette look appearance skin lagcc laguardia red green pink"),
-        ]},
-    ]},
 ]
+
+# Behind the gear in the top right corner of every tool's page. The home page's search finds these too.
+SETTINGS = {"title": "Settings", "tools": [
+    {"title": "Switch list", "href": "/port-analyzer#switches", "about": "Add, import or edit the switches every tool uses.", "features": [
+        _f("Edit the switch list", "/port-analyzer#switches", "The list of switches every tool uses.",
+           "settings import paste csv add switches remove delete rename name building location address type"),
+        _f("Test that a switch can be read", "/port-analyzer#switches", "The Test button on each row of the switch list.",
+           "check test connection reach reachable telnet ssh snmp type"),
+    ]},
+    {"title": "SNMP login", "href": "/tracker#loginTitle", "about": "The read-only login that lets the tools read switches without a password.", "features": [
+        _f("Set up the SNMP login", "/tracker#loginTitle", "Saved once in Windows Credential Manager, used by every tool that reads over SNMP.",
+           "settings snmp community v2c v3 credentials password username login save setup"),
+    ]},
+    {"title": "Colors", "href": "/colors", "about": "Light, dark, LaGuardia and a few more.", "features": [
+        _f("Change the app's colors", "/colors", "Light, dark, LaGuardia colors and a few more, just for you.",
+           "settings theme themes dark light mode night color colors colour colours scheme palette look appearance skin lagcc laguardia red green pink"),
+    ]},
+]}

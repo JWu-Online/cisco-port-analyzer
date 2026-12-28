@@ -6,6 +6,7 @@ everywhere it should be, while the names Windows knows the app by stay the same.
 """
 
 import ast
+import json
 import os
 import re
 import sys
@@ -38,11 +39,16 @@ def main():
         r = client.get(path, **BASE)
         return r.get_data(as_text=True) if r.status_code == 200 else ""
     home = page("/")
-    tools = [t for g in features.GROUPS for t in g["tools"]]
+    cards = [t for g in features.GROUPS for t in g["tools"]]
+    tools = cards + features.SETTINGS["tools"]
     found = [f for t in tools for f in t["features"]]
     print("Home page")
     ok &= check("it loads, with its name and the search box", "<h1>Switch Multitool</h1>" in home and 'id="q"' in home)
-    ok &= check("every tool has a card", all(f'class="card" href="{t["href"]}"><strong>{t["title"]}<' in home for t in tools))
+    ok &= check("every tool has a card", all(f'class="card" href="{t["href"]}"><strong>{t["title"]}<' in home for t in cards))
+    ok &= check("the settings are behind the gear, not cards", [t["title"] for t in features.SETTINGS["tools"]] == ["Switch list", "SNMP login", "Colors"]
+                and "Set up</h2>" not in home and not any(f'class="card" href="{t["href"]}"' in home for t in features.SETTINGS["tools"]))
+    listed = [f["title"] for g in json.loads(re.search(r"var GROUPS = (.*?);      //", home).group(1)) for t in g["tools"] for f in t["features"]]
+    ok &= check("the search finds the settings too", all(f["title"] in listed for t in features.SETTINGS["tools"] for f in t["features"]))
     bad = []
     for link in {x["href"] for x in tools + found}:
         path, _, part = link.partition("#")
@@ -64,6 +70,9 @@ def main():
     ok &= check("every tool's page has the name, and a way home",
                 all("Switch Multitool</title>" in page(p) and '<a class="link" href="/">&larr; Home</a>' in page(p) for p in pages),
                 [p for p in pages if "Switch Multitool</title>" not in page(p) or "&larr; Home" not in page(p)])
+    gear = [f'<a href="{t["href"]}"><strong>{t["title"]}<' for t in features.SETTINGS["tools"]]
+    bad = [p for p in sorted(pages) + ["/"] if page(p).count('id="gear"') != 1 or not all(g in page(p) for g in gear)]
+    ok &= check("the gear is on the home page and every tool, with every setting", not bad, bad)
     ok &= check("another site can't read it", client.get("/", headers={"Host": "evil.example"}).status_code == 403)
 
     print("\nNames that must not change: saved logins and scheduled tasks are kept under them")
@@ -73,6 +82,14 @@ def main():
     ast.parse((ROOT / "features.py").read_text(encoding="utf-8"), feature_version=(3, 9))
     old = [p.name for p in (ROOT / "templates").glob("*.html") if re.search(r"Port Analyzer app|- Port Analyzer</title>", p.read_text(encoding="utf-8"))]
     ok &= check("no page still has the old app name", not old, old)
+    # Anyone can use the app: nothing a user reads says campus or college, or names one, except the LaGuardia theme
+    words, bad = re.compile(r"campus|college|lgcc|cuny", re.I), []
+    files = [p for d in ("templates", "static", "server/templates") for p in (ROOT / d).iterdir()] + list(ROOT.glob("*.py")) + [ROOT / "README.md"]
+    for p in files:
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if words.search(line.replace("LaGuardia Community College", "")):
+                bad.append(f"{p.name}:{n}")
+    ok &= check("nothing says campus or college", len(files) > 40 and not bad, bad)
     print("\nALL PASSED" if ok else "\nSOME CHECKS FAILED")
     return ok
 

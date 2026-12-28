@@ -7,8 +7,8 @@ var Themes = (function () {
     { id: "", name: "Match Windows", about: "Light or dark, whichever this PC is set to." },
     { id: "light", name: "Light", mode: "light", about: "Always light." },
     { id: "dark", name: "Dark", mode: "dark", about: "Always dark." },
-    { id: "laguardia", name: "LaGuardia", mode: "light", about: "The college's red, blue and grey." },
-    { id: "laguardia-dark", name: "LaGuardia dark", mode: "dark", about: "The college's red and yellow on black." },
+    { id: "laguardia", name: "LaGuardia", mode: "light", about: "LaGuardia Community College's red, blue and grey." },
+    { id: "laguardia-dark", name: "LaGuardia dark", mode: "dark", about: "LaGuardia Community College's red and yellow on black." },
     { id: "console", name: "Console", mode: "dark", about: "An old green terminal." },
     { id: "neon", name: "Neon", mode: "dark", about: "Pink and purple, for the night shift." }
   ];

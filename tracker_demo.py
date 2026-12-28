@@ -1,5 +1,5 @@
 """
-A made-up campus for the Device tracker's demo page: five daily scans, so the last one shows every kind of
+A made-up network for the Device tracker's demo page: five daily scans, so the last one shows every kind of
 change (moved, new, missing, back, VLAN changed). Addresses and names are invented.
 """
 
@@ -24,7 +24,7 @@ def _mac(rng, prefix):
 
 def _base(rng):
     """Where everything is on day 1: {switch address: {port: [devices]}}"""
-    campus = {s["address"]: {} for s in SWITCHES}
+    net = {s["address"]: {} for s in SWITCHES}
     special = {
         "phone-b2": {"kind": "phone", "mac": "0004.f2a1.0005", "name": "", "model": "Polycom VVX-411", "ip": "10.0.40.55",
                      "lldp": True},
@@ -41,31 +41,31 @@ def _base(rng):
               "plotter": ("10.0.5.13", "Gi1/0/31"), "kiosk": ("10.0.1.12", "Gi1/0/12"),
               "lab-pc": ("10.0.5.13", "Gi1/0/14")}
     for key, (sw, port) in places.items():
-        campus[sw].setdefault(port, []).append(dict(special[key], id=key))
+        net[sw].setdefault(port, []).append(dict(special[key], id=key))
     for s in SWITCHES:
-        used = set(campus[s["address"]])
+        used = set(net[s["address"]])
         for i in range(1, 47):
             port = f"Gi1/0/{i}"
             if port in used or rng.random() < 0.3:
                 continue
             if rng.random() < 0.55:          # a phone with a PC behind it
-                campus[s["address"]][port] = [
+                net[s["address"]][port] = [
                     {"kind": "phone", "mac": _mac(rng, "0011"), "name": f"SEP0011{rng.randrange(16**8):08X}",
                      "model": "Cisco IP Phone 8845", "cdp": True},
                     {"kind": "unknown", "mac": _mac(rng, "a4bb")}]
             else:
-                campus[s["address"]][port] = [{"kind": "unknown", "mac": _mac(rng, rng.choice(["a4bb", "0017", "accc"]))}]
-    return campus
+                net[s["address"]][port] = [{"kind": "unknown", "mac": _mac(rng, rng.choice(["a4bb", "0017", "accc"]))}]
+    return net
 
 
-def _results(campus):
+def _results(net):
     results = []
     for s in SWITCHES:
         r = {"address": s["address"], "name": s["name"], "type": s["type"], "building": s["building"],
              "location": s["location"], "neighbors": [], "macs": [], "arp": {}, "port_vlan": {}, "aliases": {},
              "problem": "", "notes": ["MAC table: one per VLAN (Cisco, 4 VLANs)"], "lldp_ok": True, "macs_ok": True,
              "mac_problem": "", "ports": 52}
-        for port, devs in campus[s["address"]].items():
+        for port, devs in net[s["address"]].items():
             r["port_vlan"][port] = DATA
             for d in devs:
                 vlan = VOICE if d["kind"] == "phone" else d.get("vlan", DATA)
@@ -91,20 +91,20 @@ def _results(campus):
     return results
 
 
-def _move(campus, key, to_switch, to_port):
-    for ports in campus.values():
+def _move(net, key, to_switch, to_port):
+    for ports in net.values():
         for port, devs in list(ports.items()):
             for d in list(devs):
                 if d.get("id") == key:
                     devs.remove(d)
                     if not devs:
                         del ports[port]
-                    campus[to_switch].setdefault(to_port, []).append(d)
+                    net[to_switch].setdefault(to_port, []).append(d)
                     return d
 
 
-def _take(campus, key):
-    for ports in campus.values():
+def _take(net, key):
+    for ports in net.values():
         for port, devs in ports.items():
             for d in devs:
                 if d.get("id") == key:
@@ -120,7 +120,7 @@ def _dhcp(devices):
     """Pretend DHCP leases (the made-up server 'dhcp-demo'): most quiet devices get a name."""
     leases = {}
     for n, mac in enumerate(sorted(m for m, d in devices.items() if d["found_by"] == "MAC table")):
-        name = NAMES.get(mac) or (f"LGCC-PC-{n:03d}" if mac.startswith("a4bb") and n % 5 else "")
+        name = NAMES.get(mac) or (f"PC-{n:03d}" if mac.startswith("a4bb") and n % 5 else "")
         leases[mac] = {"name": name, "ip": f"10.0.10.{n % 250 + 2}"}
     named = tracker.apply_dhcp(devices, leases)
     return {"servers": ["dhcp-demo"], "leases": len(leases), "named": named, "problem": ""}
@@ -128,7 +128,7 @@ def _dhcp(devices):
 
 def run_demo():
     rng = random.Random(7)
-    campus = _base(rng)
+    net = _base(rng)
     history = {"version": 1, "scans": [], "devices": {}}
     settings = dict(tracker.DEFAULT_SETTINGS)
     start = datetime(2026, 11, 20, 10, 0)
@@ -136,23 +136,23 @@ def run_demo():
     for day in range(5):
         now = start + timedelta(days=day)
         if day == 1:                                     # the plotter is unplugged for three scans
-            away["plotter"] = _take(campus, "plotter")
+            away["plotter"] = _take(net, "plotter")
         if day == 2:
-            away["kiosk"] = _take(campus, "kiosk")       # the kiosk is gone from here on
+            away["kiosk"] = _take(net, "kiosk")       # the kiosk is gone from here on
         if day == 4:
             port, d = away.pop("plotter")
-            campus["10.0.5.13"].setdefault(port, []).append(d)
-            _move(campus, "printer", "10.0.1.12", "Gi1/0/17")
-            _move(campus, "phone-b2", "10.0.5.13", "Gi1/0/9")
-            _move(campus, "pc-adm", "10.0.1.12", "Gi1/0/30")
-            campus["10.0.5.13"]["Gi1/0/47"] = [{"kind": "unknown", "mac": "accc.8e55.0047"}]
-            campus["10.0.1.11"]["Gi1/0/47"] = [{"kind": "ap", "mac": "7069.5a10.0447", "name": "AP-C449-3",
+            net["10.0.5.13"].setdefault(port, []).append(d)
+            _move(net, "printer", "10.0.1.12", "Gi1/0/17")
+            _move(net, "phone-b2", "10.0.5.13", "Gi1/0/9")
+            _move(net, "pc-adm", "10.0.1.12", "Gi1/0/30")
+            net["10.0.5.13"]["Gi1/0/47"] = [{"kind": "unknown", "mac": "accc.8e55.0047"}]
+            net["10.0.1.11"]["Gi1/0/47"] = [{"kind": "ap", "mac": "7069.5a10.0447", "name": "AP-C449-3",
                                                 "model": "C9120AXI-B", "ip": "10.0.50.31", "lldp": True}]
-            for devs in campus["10.0.5.13"].values():
+            for devs in net["10.0.5.13"].values():
                 for d in devs:
                     if d.get("id") == "lab-pc":
                         d["vlan"] = 30                    # the lab PC's port was moved to the lab VLAN
-        results = _results(campus)
+        results = _results(net)
         devices = tracker.devices_from(results, SWITCHES + [CORE], settings)
         dhcp = _dhcp(devices)
         changes, history, baseline = tracker.compare(devices, results, history, settings, now)

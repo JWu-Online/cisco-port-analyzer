@@ -559,7 +559,7 @@
     {% if data.warnings %}<ul>{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
   </div>
 
-  {# Color PDF for vendors: no management IP here, it leaves the college #}
+  {# Color PDF for vendors: no management IP here, it goes outside #}
   <div class="print-only print-color-head">
     <div class="pc-title">{{ data.hostname if data.hostname != data.host else 'Switch stack' }}
       <span>{% if data.where %}· {{ data.where }} {% endif %}· checked {{ data.generated }}</span></div>
@@ -1914,7 +1914,7 @@
   var poStyle = document.getElementById("po-style"), poHint = document.getElementById("po-hint");
   var BW_HINT = poHint.textContent;
   var COLOR_HINT = "Color layout for sending, landscape. To get a PDF, choose “Save as PDF” as the printer. " +
-    "Check it before it leaves the college.";
+    "Check it before you send it.";
   var savedColor = null;          // the screen's color mode, put back after a color print
   function vlanSwatch(v) {
     var s = slot(v);

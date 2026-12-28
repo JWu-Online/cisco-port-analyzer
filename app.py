@@ -363,6 +363,11 @@ def parse_months(value):
 # ---------------------------------------------------------------------------
 # Pages and API
 # ---------------------------------------------------------------------------
+@app.context_processor
+def settings_menu():
+    return {"settings": features.SETTINGS}          # for templates/_settings.html, the gear
+
+
 @app.get("/")
 def home():
     return render_template("home.html", app_name=features.NAME, groups=features.GROUPS)

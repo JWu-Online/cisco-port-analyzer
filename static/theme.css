@@ -73,8 +73,10 @@
   /* The band: behind the whole top of a page. The drawings (no .topbar) get a strip. */
   html[data-theme^="laguardia"] body { border-top: 6px solid var(--band); }
   html[data-theme^="laguardia"] .topbar {
-    background: var(--band); box-shadow: 0 0 0 100vmax var(--band); clip-path: inset(-2px -100vmax 0); margin-bottom: 24px;
-    color: var(--band-ink); --ink: var(--band-ink); --ink-2: var(--band-ink); --action: var(--band-ink);
+    border-image: linear-gradient(var(--band), var(--band)) fill 0 // 2px 100vmax 0; margin-bottom: 24px; color: var(--band-ink);
+  }
+  html[data-theme^="laguardia"] .topbar > :not(.gear), html[data-theme^="laguardia"] .gear > summary {      /* not the gear's menu */
+    --ink: var(--band-ink); --ink-2: var(--band-ink); --action: var(--band-ink);
     --focus: var(--band-ink); --surface: transparent; --line: rgba(255, 255, 255, 0.65); --ink-3: var(--band-ink);
   }
   html[data-theme^="laguardia"] .topbar .notice {

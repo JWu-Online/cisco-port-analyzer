@@ -34,7 +34,8 @@
 <body>
   <header class="topbar">
     <h1>{{ app_name }}</h1>
-    <p>Check, document and change the campus switches.</p>
+    <p>Check, document and change your network switches.</p>
+    {% include "_settings.html" %}
   </header>
 
   <main>
@@ -65,7 +66,7 @@
   <script>
   (function () {
     "use strict";
-    var GROUPS = {{ groups|tojson }};
+    var GROUPS = {{ (groups + [settings])|tojson }};      // the search finds the settings too
     var FILLER = " a all an and are every at by can do does for from get how i in is it me my of on or our see show that the this to want what where which with you your ";
     var $ = function (s) { return document.querySelector(s); };
     var all = [], hits = [], at = 0;

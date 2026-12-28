@@ -23,7 +23,7 @@ COLLECTIONS = ("status", "macs", "nightly", "inactive", "config")
 # settings.json, collections.<name>.limit). Every collection but config reads over SNMP (nightly walks a whole
 # stack, macs the core's whole ARP table); config logs in to copy the full running-config, which over telnet
 # on a big stack takes minutes.
-# The campus rule: each collection runs at most once a day, on weekdays, inside business hours (HOURS). So every
+# The once-a-day rule: each collection runs at most once a day, on weekdays, inside business hours (HOURS). So every
 # collection has a start time ("at"), spread out so two never log in to the switches at once; inactive also has
 # its weekday. collect.run refuses a run outside the hours or a second run the same day, whatever started it.
 DEFAULTS = {

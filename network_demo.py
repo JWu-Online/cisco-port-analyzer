@@ -1,5 +1,5 @@
 """
-network_demo.py - A made-up campus for the Network map's sample page and tests.
+network_demo.py - A made-up network for the Network map's sample page and tests.
 
 What the switches print is generated, so the sample goes through the same reading as
 real switches:
@@ -96,7 +96,7 @@ def _cdp_block(name, ip, platform, caps, local, remote, nxos):
                 f"System Name: {name}\n\nInterface address(es):\n    IPv4 Address: {ip}\n"
                 f"Platform: {platform}, Capabilities: {caps}\n"
                 f"Interface: {local}, Port ID (outgoing port): {remote}\nHoldtime: 151 sec\n")
-    return (f"-------------------------\nDevice ID: {name}.lgcc.example.edu\nEntry address(es): \n"
+    return (f"-------------------------\nDevice ID: {name}.example.edu\nEntry address(es): \n"
             f"  IP address: {ip}\nPlatform: {platform},  Capabilities: {caps}\n"
             f"Interface: {local},  Port ID (outgoing port): {remote}\nHoldtime : 150 sec\n\n"
             f"Version :\nCisco IOS Software\n")

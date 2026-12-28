@@ -34,6 +34,7 @@
 <body>
   <header class="topbar">
     <a class="link" href="/">&larr; Home</a>
+    {% include "_settings.html" %}
     <h1>Network map</h1>
     <p>Which of your switches connect to which. Each switch on your list is asked who it's plugged into (CDP and LLDP). Only switches are drawn: yours, and any others in the address range below.</p>
   </header>
@@ -51,7 +52,7 @@
           logged into. Leave it empty to draw only your list.</p>
         <p class="hint">Uses the switch list from the Port Analyzer page. For the whole picture, map every switch; on the
           map you can then show one building, one switch and what it's plugged into, or collapse the closets.</p>
-        <p class="hint"><a class="link" href="/network/demo">See a made-up campus</a></p>
+        <p class="hint"><a class="link" href="/network/demo">See a made-up network</a></p>
       </section>
 
       <section class="panel" aria-labelledby="runTitle">

@@ -275,7 +275,7 @@ def _bad(why):
 
 def _clean_collection_change(payload, settings):
     """The new settings for one collection from the POST, or an error string. Every start time must fall inside the
-    business hours, and inactive's day must be a business day: the campus allows one run a day, weekdays, 9 to 5."""
+    business hours, and inactive's day must be a business day: the rule is one run a day, weekdays, 9 to 5."""
     current, hours = settings["collections"], settings["hours"]
     if not isinstance(payload, dict):
         return None, None, "Send {name, on, at, day}."

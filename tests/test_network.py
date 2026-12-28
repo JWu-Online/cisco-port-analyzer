@@ -3,7 +3,7 @@ Network map test: reading neighbors, deciding layers, and a full run through the
 
     python tests/test_network.py
 
-The full run starts a pretend switch for every switch of the made-up campus in
+The full run starts a pretend switch for every switch of the made-up network in
 network_demo.py (Nexus cores over SSH, Catalysts, a Dell, an Aruba, one that refuses
 the login), draws the map the way the page does and checks the result: only switches
 on the list are drawn.
@@ -214,7 +214,7 @@ def parsers():
 
 def demo_map():
     ok = True
-    print("\nThe made-up campus")
+    print("\nThe made-up network")
     nets = N.parse_ranges(N.DEFAULT_RANGE)
     data = N.build_map(ND.demo_results(), {}, "test", also_draw=nets)
     by = {n["name"]: n for n in data["nodes"]}

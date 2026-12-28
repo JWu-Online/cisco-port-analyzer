@@ -195,7 +195,7 @@ function New-ServerTaskDefinition([string]$name, [string[]]$taskArgs) {
     if ($opt['TR'] -notmatch '^"([^"]+)"\s*(.*)$') { Stop-Setup "Unexpected command for '$name': $($opt['TR'])" }
     $action = New-ScheduledTaskAction -Execute $Matches[1] -Argument $Matches[2] -WorkingDirectory $App
     # Every task is weekly: once on each business day (MON,TUE,WED,THU,FRI) or, for inactive, on its one day.
-    # The campus allows one run a day, weekdays, inside business hours; the server refuses any other run too.
+    # One run a day, weekdays, inside business hours; the server refuses any other run too.
     if ($opt['SC'] -ne 'WEEKLY') { Stop-Setup "Unexpected schedule for '$name': $($opt['SC'])" }
     $start = Get-Date $opt['ST']
     $days = @()
