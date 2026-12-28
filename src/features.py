@@ -87,6 +87,12 @@ GROUPS = [
             _f("Rename ports", "/descriptions", "Tick the ports in a report, and their descriptions are updated.",
                "rename relabel label fix update change set description descriptions bulk interface port ports"),
         ]},
+        {"title": "Move a switch", "href": "/move", "about": "Get a switch ready for another building before you unplug it.", "features": [
+            _f("Change a switch's IP address and VLANs for a move", "/move", "It keeps working now, and starts with the new settings after you move it.",
+               "move building relocate ip address management gateway mask vlan vlans hostname rename startup config remote readdress renumber"),
+            _f("Check a switch after moving it", "/move#movesTitle", "Did it come up with the new address, VLANs and uplink?",
+               "move moved building verify check ip address vlan uplink undo cancel"),
+        ]},
     ]},
 ]
 

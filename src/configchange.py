@@ -506,6 +506,197 @@ def change_one(switch, login, timeout, save, plan):
 
 
 # ---------------------------------------------------------------------------
+# Move a switch: the startup config of a Catalyst (moveswitch.py works out what goes in it). The running config isn't
+# touched, so the login stays up. The file is written with tclsh, which works the same over telnet and SSH and needs
+# no file server.
+# ---------------------------------------------------------------------------
+MOVE_FILE = "flash:pa-move.cfg"
+_TCL_PROMPT = r"[\r\n][^\r\n]*\(tcl\)#\s*$"
+_TCL_CHUNK = 180                                               # characters typed for one piece of a config line
+_TCL_ESCAPE = {"\\": "\\\\", '"': '\\"', "$": "\\$", "[": "\\[", "]": "\\]", "{": "\\{", "}": "\\}", "?": "\\077", "|": "\\174",
+               "\x03": "\\003", "\t": "\\011"}                 # ? would ask for help, | would filter
+
+
+def _tcl(conn, line, timeout=30):
+    """Type one line in tclsh. Returns what it said. Lost when its prompt doesn't come back."""
+    conn.read_channel()
+    conn.write_channel(line + conn.RETURN)
+    try:
+        got = conn.read_until_pattern(pattern=_TCL_PROMPT, read_timeout=timeout)
+    except Exception as exc:                                   # noqa: BLE001
+        raise Lost(sw.friendly_error(exc)) from exc
+    said = got.replace("\r", "").split("\n")[1:-1]
+    return "\n".join(s for s in said if s.strip())
+
+
+def _tcl_end(conn):
+    send_line(conn, "tclquit")
+
+
+def has_tcl(conn):
+    """Can the app write a file on this switch? Opens tclsh and leaves it again."""
+    said, _ = send_line(conn, "tclsh")
+    if refused(said):
+        return False
+    _tcl_end(conn)
+    return True
+
+
+def tcl_lines(lines):
+    """What's typed in tclsh to write these lines into MOVE_FILE, after it's opened as $f."""
+    out = []
+    for text, _section, banner in lines:
+        text = text.replace("^C", "\x03") if banner else text   # a banner's ends are a real Ctrl-C, shown as ^C
+        parts = [""]
+        for c in text:
+            c = _TCL_ESCAPE.get(c, c)
+            if len(parts[-1]) + len(c) > _TCL_CHUNK:            # a switch takes about 250 characters a line
+                parts.append("")
+            parts[-1] += c
+        for i, part in enumerate(parts):
+            more = "-nonewline " if i < len(parts) - 1 else ""
+            out.append(f'puts {more}$f "{part}"')
+    return out
+
+
+def _press_enter(conn, line, timeout=180):
+    """Type a line, and press Enter at each question it asks (the answer in [brackets])."""
+    conn.read_channel()
+    conn.write_channel(line + conn.RETURN)
+    got = ""
+    for _ in range(5):
+        try:
+            got += conn.read_until_pattern(pattern=rf"(?:{_PROMPT}|\]\s*\?\s*$|\[confirm\]\s*$)", read_timeout=timeout)
+        except Exception as exc:                               # noqa: BLE001
+            raise Lost(sw.friendly_error(exc)) from exc
+        if re.search(_PROMPT, got):
+            return got
+        conn.write_channel(conn.RETURN)
+    raise Lost("it kept asking questions")
+
+
+def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
+    """Put plan["lines"] in the startup config. Reads everything back, and puts the startup config back the way the
+    switch is running when it isn't exactly right. Never raises."""
+    import moveswitch as mv
+    try:
+        conn = _connect(switch, login, timeout)
+    except Exception as exc:                                   # noqa: BLE001
+        return _result(switch, "unreachable", sw.friendly_error(exc))
+    touched, text = False, ""
+    want = mv.plain(plan["lines"])
+
+    def out(state, detail):
+        return _result(switch, state, detail, removed=plan["removed"], added=plan["added"], _before=text)
+
+    def put_back(why):
+        try:
+            problem = _save(conn, switch["type"])
+            now = mv.loose(mv.config_lines(conn.send_command("show startup-config", read_timeout=CONFIG_TIMEOUT)))
+            good = not problem and now == mv.loose(mv.config_lines(conn.send_command("show running-config", read_timeout=CONFIG_TIMEOUT)))
+        except Exception:                                      # noqa: BLE001
+            good = False
+        return out("problem", why + (" The app saved the running config again, so the switch is back to how it was." if good else
+                                     " DON'T RESTART OR UNPLUG IT: its startup config may be wrong. Log in and run \"write memory\"."))
+    try:
+        text, _ents = read_config(conn, switch["type"])
+        if mv.plain(mv.config_lines(text)) != mv.plain(mv.config_lines(facts["_text"])):
+            return out("problem", "Its config changed since you read it. Read it again. Nothing was sent.")
+        say("Writing the new config in a file on the switch. This takes a minute or two...")
+        said, _ = send_line(conn, "tclsh")
+        if refused(said):
+            return out("problem", "It has no tclsh, so the app can't write the file. Nothing was changed.")
+        _tcl(conn, f'set f [open "{MOVE_FILE}" w+]')           # says the file's handle, or why it couldn't
+        bad = bool(_tcl(conn, 'puts -nonewline $f ""'))        # says nothing when the file is open
+        for line in [] if bad else tcl_lines(mv.sections(plan["lines"])):
+            if _tcl(conn, line):
+                bad = True
+                break
+        _tcl(conn, "close $f")
+        _tcl_end(conn)
+        wrote = conn.send_command(f"more {MOVE_FILE}", read_timeout=CONFIG_TIMEOUT)
+        try:
+            right = not bad and mv.plain(mv.config_lines(wrote)) == want
+        except ValueError:
+            right = False
+        if not right:
+            _press_enter(conn, f"delete /force {MOVE_FILE}")
+            return out("problem", "The file on the switch didn't come out right, so it wasn't used. The switch is as it was.")
+        say("The file is right. Copying it over the startup config...")
+        touched = True
+        said = _press_enter(conn, f"copy {MOVE_FILE} startup-config")
+        now = conn.send_command("show startup-config", read_timeout=CONFIG_TIMEOUT)
+        _press_enter(conn, f"delete /force {MOVE_FILE}")       # it has the config's passwords in it
+        try:
+            right = not refused(said) and mv.plain(mv.config_lines(now)) == want
+        except ValueError:
+            right = False
+        if not right:
+            return put_back("The startup config didn't come out right.")
+        return out("prepared", "It's ready to move. Don't save its config (write memory) before you unplug it.")
+    except Exception as exc:                                   # noqa: BLE001
+        why = str(exc) if isinstance(exc, (Lost, ValueError)) else sw.friendly_error(exc)
+        if touched:
+            r = out("problem", f"Lost the switch partway: {why}. DON'T RESTART OR UNPLUG IT until you press Still ready? or Undo.")
+            r["_unsure"] = True                                # the page keeps the move, so those two buttons are there
+            return r
+        return out("problem", f"Lost the switch partway: {why}. Its startup config wasn't touched. {MOVE_FILE} may be left on it: delete it.")
+    finally:
+        _close(conn)
+
+
+def _own_address(text, ip):
+    return any(re.match(rf"(?i)^ip address {re.escape(ip)}\s", t) for _p, t in entries(text))
+
+
+def ready_one(switch, login, timeout, move):
+    """Is the prepared startup config still there? Looks only. Never raises."""
+    import moveswitch as mv
+    try:
+        conn = _connect(switch, login, timeout)
+    except Exception as exc:                                   # noqa: BLE001
+        return _result(switch, "unreachable", sw.friendly_error(exc))
+    try:
+        text, _ents = read_config(conn, switch["type"])
+        if not _own_address(text, move["old_ip"]):
+            return _result(switch, "problem", "This switch isn't running its old config any more. Was it restarted?")
+        startup = conn.send_command("show startup-config", read_timeout=CONFIG_TIMEOUT)
+        if mv.fingerprint(mv.config_lines(startup)) != move["prepared"]:
+            return _result(switch, "problem", "NOT READY: the startup config isn't the prepared one any more. Somebody probably saved the "
+                                              "config. Prepare it again before you unplug it.")
+        notes = [] if mv.fingerprint(mv.config_lines(text)) == move["running"] else [
+            "Its running config changed since it was prepared. Those changes aren't in the new config. To keep them, undo, read it again and "
+            "prepare it again."]
+        return _result(switch, "ran", "Still ready. You can unplug it.", notes=notes)
+    except Exception as exc:                                   # noqa: BLE001
+        return _result(switch, "problem", str(exc) if isinstance(exc, ValueError) else sw.friendly_error(exc))
+    finally:
+        _close(conn)
+
+
+def undo_one(switch, login, timeout, move):
+    """Save the running config over the prepared one. Never raises."""
+    import moveswitch as mv
+    try:
+        conn = _connect(switch, login, timeout)
+    except Exception as exc:                                   # noqa: BLE001
+        return _result(switch, "unreachable", sw.friendly_error(exc))
+    try:
+        text, _ents = read_config(conn, switch["type"])
+        if not _own_address(text, move["old_ip"]):
+            return _result(switch, "problem", "This switch already runs another config, so there's nothing to undo here. Nothing was sent.")
+        problem = _save(conn, switch["type"])
+        startup = conn.send_command("show startup-config", read_timeout=CONFIG_TIMEOUT)
+        if problem or mv.loose(mv.config_lines(startup)) != mv.loose(mv.config_lines(text)):
+            return _result(switch, "problem", "Saving the running config didn't work. Log in and run \"write memory\" before it restarts.")
+        return _result(switch, "undone", "Its startup config is its running config again. It restarts as the switch it is now.")
+    except Exception as exc:                                   # noqa: BLE001
+        return _result(switch, "problem", str(exc) if isinstance(exc, (Lost, ValueError)) else sw.friendly_error(exc))
+    finally:
+        _close(conn)
+
+
+# ---------------------------------------------------------------------------
 # What each tool plans for one switch
 # ---------------------------------------------------------------------------
 def plan_send(lines):
@@ -550,7 +741,7 @@ class Job(analyzer.Job):
 STATES = {"ran": "done", "ready": "ready to change", "skipped": "left alone",
           "same": "the same", "differs": "different",
           "othertype": "another type of switch", "found": "found it", "notfound": "doesn't have it", "changed": "changed",
-          "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
+          "prepared": "ready to move", "undone": "undone", "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
 
 
 def _log_result(job, r):
@@ -560,7 +751,7 @@ def _log_result(job, r):
         text += " and saved" if r.get("saved") else ", not saved on the switch"
     if r["state"] == "found" and len(r["hits"]) > 1:
         text += f" in {len(r['hits'])} places"
-    level = {"problem": "error", "unreachable": "error", "changed": "done"}.get(r["state"], "info")
+    level = {"problem": "error", "unreachable": "error", "changed": "done", "prepared": "done", "undone": "done"}.get(r["state"], "info")
     job.log(f"{where}: {text}{'. ' + r['detail'] if r['detail'] else '.'}", level)
 
 
@@ -612,8 +803,8 @@ def run_job(job, chosen, logins, settings, work, changes, stop_on_problem, out_d
         order = {s["address"]: i for i, s in enumerate(chosen)}
         with job._lock:
             job.results.sort(key=lambda r: order[r["address"]])
-        folder = save_run(out_dir, job, started, who, info or {})
-        job.report_file = folder
+        if out_dir:                                            # None: a look that isn't worth keeping
+            job.report_file = save_run(out_dir, job, started, who, info or {})
         count = Counter(r["state"] for r in job.results)
         said = ", ".join(f"{count[s]} {STATES[s].lower()}" for s in STATES if count[s])
         stopped = job.stop_requested.is_set()

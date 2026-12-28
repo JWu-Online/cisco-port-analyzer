@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Move a switch - Switch Multitool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='11' width='6' height='5' fill='%233FBF63'/%3E%3Crect x='14' y='12' width='12' height='3' fill='%23E3E9EE'/%3E%3Crect x='6' y='19' width='6' height='5' fill='%23eb6834'/%3E%3Crect x='14' y='20' width='9' height='3' fill='%23E3E9EE'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/picker.js"></script>
+  <script src="/static/saved.js"></script>
+  <style>
+    .stack { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .vlan-table { width: 100%; border-collapse: collapse; }
+    .vlan-table th, .vlan-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line-soft); }
+    .vlan-table input { width: 100%; min-width: 90px; }
+    .diff { margin: 0; padding: 10px 12px; background: var(--sunken); border-radius: 4px; overflow: auto; max-height: 380px; font-size: 0.86rem; white-space: pre; }
+    .moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+    .moves > li { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 14px; display: grid; gap: 8px; }
+    .run-head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+    .run-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .checks { list-style: none; margin: 0; padding: 0; }
+    h3 { font-size: 1rem; margin: 0; }
+    @media (max-width: 760px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link" href="/">&larr; Home</a>
+    {% include "_settings.html" %}
+    <h1>Move a switch</h1>
+    <p>Gets a Cisco Catalyst ready for another building while you can still reach it. It keeps working as it is now, and starts with the new address and VLANs the next time it's plugged in.</p>
+  </header>
+
+  <main class="stack">
+    <section class="panel" aria-labelledby="readTitle">
+      <div class="panel-head"><h2 id="readTitle">1. Read the switch</h2><p>Logs in and looks. Changes nothing.</p></div>
+      <div class="form-grid">
+        <label class="field"><span>Switch to move</span><select id="one"></select></label>
+        <label class="field"><span>A switch that already works in the new building <em>(optional)</em></span><select id="example"></select></label>
+      </div>
+      <div class="login-box">
+        <p class="hint">The login is used by every step on this page. It's only kept in memory, never saved.</p>
+          <div class="login-grid">
+            <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+            <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+            <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="sshDifferent"> <span>SSH switches use a different login</span></label>
+          <div class="login-grid" id="sshLogin" hidden>
+            <label class="field"><span>SSH username</span><input id="sshUser" autocomplete="off"></label>
+            <label class="field"><span>SSH password</span><input id="sshPass" type="password" autocomplete="off"></label>
+            <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+      </div>
+      <div class="actions"><button class="btn primary big" id="readBtn">Read the switch</button></div>
+      <div class="notice" id="notes" role="status" hidden></div>
+      <ol class="log mono" id="log" aria-live="polite"></ol>
+      <div id="result" role="status"></div>
+    </section>
+
+    <section class="panel" id="formPanel" aria-labelledby="formTitle" hidden>
+      <div class="panel-head"><h2 id="formTitle">2. Fill in the new building</h2><p id="now"></p></div>
+      <div class="form-grid">
+        <label class="field"><span>New IP address</span><input id="ip" autocomplete="off"></label>
+        <label class="field"><span>New subnet mask</span><input id="mask" autocomplete="off"></label>
+        <label class="field"><span>New gateway</span><input id="gateway" autocomplete="off"></label>
+        <label class="field"><span>Name</span><input id="hostname" autocomplete="off"></label>
+        <label class="field"><span>SNMP location</span><input id="location" autocomplete="off"></label>
+        <label class="field"><span>Building <em>(on your switch list)</em></span><input id="building" autocomplete="off"></label>
+        <label class="field"><span>Uplink port in the new building</span><select id="uplink"></select></label>
+        <label class="field"><span>Management VLAN there</span><input id="mvlan" inputmode="numeric" autocomplete="off"></label>
+      </div>
+      <h3>VLANs</h3>
+      <p class="hint">Type the number each VLAN has in the new building. Its ports, trunks and other settings change with it. Leave a number as it is to keep that VLAN.</p>
+      <p class="hint" id="theirs"></p>
+      <div class="table-wrap"><table class="vlan-table">
+        <thead><tr><th scope="col">VLAN now</th><th scope="col">Ports</th><th scope="col">New number</th><th scope="col">New name</th></tr></thead>
+        <tbody id="vlans"></tbody></table></div>
+      <button type="button" class="btn small" id="addVlan" style="justify-self: start">Add another VLAN</button>
+      <label class="check" id="stickyBox"><input type="checkbox" id="sticky" checked> <span id="stickyText"></span></label>
+      <div class="actions"><button class="btn primary big" id="reviewBtn">Review the changes</button></div>
+      <div class="notice" id="formNotes" role="alert" hidden></div>
+    </section>
+
+    <section class="panel" id="reviewPanel" aria-labelledby="reviewTitle" hidden>
+      <div class="panel-head"><h2 id="reviewTitle">3. Review and prepare</h2><p>Nothing has been sent yet.</p></div>
+      <div class="notice error" id="stops" hidden></div>
+      <div class="notice warn" id="warnings" hidden></div>
+      <h3>What changes in its config</h3>
+      <pre class="diff mono" id="diff" tabindex="0"></pre>
+      <div class="actions"><button class="btn primary big" id="prepareBtn">Prepare the switch</button></div>
+    </section>
+
+    <section class="panel" aria-labelledby="movesTitle">
+      <div class="panel-head"><h2 id="movesTitle">Prepared moves</h2>
+        <p>Before you unplug it, press <strong>Still ready?</strong> Once it's plugged in at the new building, press <strong>Check after the move</strong>. These use the login typed at the top.</p></div>
+      <div class="saved-bar" id="savedBar" hidden></div>
+      <ul class="moves" id="moves"></ul>
+      <p class="empty" id="movesEmpty">None yet.</p>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var $ = function (s) { return document.querySelector(s); };
+    var state = { switches: [], types: {}, logNext: 0, facts: null, address: "", running: false, results: {} };
+    var STATUS = { prepared: "Ready to move", unsure: "Not sure: press Still ready?", undone: "Undone", moved: "Moved" };
+    function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
+    function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    function notice(kind, messages, where) {
+      var box = $(where || "#notes");
+      box.textContent = "";
+      if (!messages || !messages.length) { box.hidden = true; return; }
+      box.className = "notice " + kind;
+      messages.forEach(function (m) { box.appendChild(el("p", {}, m)); });
+      box.hidden = false;
+    }
+    function api(path, body) {
+      var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      return fetch(path, opts).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok && data.ok !== false, data: data }; });
+      }).catch(function () {
+        return { ok: false, data: { problems: ["Can't reach the app. Is the RunAnalyzer window still open?"] } };
+      });
+    }
+
+    function where(e) { return e.section ? e.section + " > " + e.line : e.line; }
+    function diff(r) {
+      return (r.removed || []).map(function (e) { return "- " + where(e); }).concat((r.added || []).map(function (e) { return "+ " + where(e); })).join("\n");
+    }
+    function withLogin(body) {
+      remember("user", $("#user").value);
+      remember("sshUser", $("#sshUser").value);
+      body.username = $("#user").value; body.password = $("#pass").value; body.secret = $("#secret").value;
+      body.ssh_different = $("#sshDifferent").checked;
+      body.ssh_username = $("#sshUser").value; body.ssh_password = $("#sshPass").value; body.ssh_secret = $("#sshSecret").value;
+      return body;
+    }
+
+    // ---- every step runs as a job ----
+    function busy(on) {
+      state.running = on;
+      Array.prototype.forEach.call(document.querySelectorAll("#readBtn, #reviewBtn, #prepareBtn, .step"), function (b) { b.disabled = on; });
+      if (!on && state.stopped) $("#prepareBtn").disabled = true;
+    }
+    function step(path, body, done) {
+      notice("", []);
+      $("#result").textContent = "";
+      busy(true);
+      api(path, withLogin(body)).then(function (r) {
+        if (!r.ok) { busy(false); notice("error", r.data.problems || ["Couldn't start."]); $("#notes").scrollIntoView({ block: "center" }); return; }
+        $("#log").textContent = "";
+        state.logNext = 0;
+        $("#readTitle").scrollIntoView();
+        poll(done);
+      });
+    }
+    function poll(done) {
+      api("/api/config/job?since=" + state.logNext).then(function (r) {
+        var data = r.data || {};
+        if (!data.state) { setTimeout(function () { poll(done); }, 2000); return; }
+        data.lines.forEach(function (line) {
+          var li = el("li", { "class": line.level });
+          li.appendChild(el("time", {}, line.t));
+          li.appendChild(el("span", {}, line.msg));
+          $("#log").appendChild(li);
+        });
+        $("#log").scrollTop = $("#log").scrollHeight;
+        state.logNext = data.next;
+        if (data.state === "running") { setTimeout(function () { poll(done); }, 800); return; }
+        busy(false);
+        done(data.results || []);
+        loadMoves();
+      });
+    }
+    function show(r) {                                   // what a step said, with its checks
+      var good = ["ran", "prepared", "undone"].indexOf(r.state) >= 0, box = el("div", { "class": "notice " + (good ? "ok" : "error") });
+      box.appendChild(el("p", {}, (r.name || r.address) + ": " + (r.detail || "Done.")));
+      if (r.checks) {
+        var ul = el("ul", { "class": "checks" });
+        r.checks.forEach(function (c) { ul.appendChild(el("li", {}, (c.ok ? "\u2713 " : "\u2717 ") + c.text)); });
+        box.appendChild(ul);
+      }
+      (r.notes || []).forEach(function (n) { box.appendChild(el("p", {}, n)); });
+      $("#result").appendChild(box);
+    }
+
+    // ---- 1. read ----
+    function read() {
+      var address = $("#one").value;
+      $("#formPanel").hidden = $("#reviewPanel").hidden = true;
+      state.facts = null;
+      step("/api/move/read", { address: address, example: $("#example").value }, function (results) {
+        results.forEach(function (r) { if (r.state !== "ran") show(r); });
+        var mine = results.filter(function (r) { return r.address === address; })[0];
+        if (!mine || !mine.facts) return;
+        state.address = address;
+        fill(mine.facts, (results.filter(function (r) { return r.address !== address; })[0] || {}).facts);
+      });
+    }
+
+    // ---- 2. fill in ----
+    function vlanRow(v) {
+      var tr = el("tr"), num = el("input", { inputmode: "numeric", "class": "new", "aria-label": v ? "New number for VLAN " + v.id : "New VLAN number" }),
+        name = el("input", { "class": "name", "aria-label": v ? "New name for VLAN " + v.id : "New VLAN name", placeholder: v ? "Keep the name" : "" });
+      tr.setAttribute("data-old", v ? v.id : "");
+      tr.appendChild(el("td", {}, v ? v.id + " " + v.name : "(added)"));
+      tr.appendChild(el("td", {}, v ? String(v.ports) : ""));
+      if (v) num.value = v.id;
+      if (v && v.id === 1) { num.disabled = name.disabled = true; }
+      [num, name].forEach(function (i) { var td = el("td"); td.appendChild(i); tr.appendChild(td); });
+      $("#vlans").appendChild(tr);
+      return num;
+    }
+    function fill(f, ex) {
+      state.facts = f;
+      var m = f.management, row = state.switches.filter(function (s) { return s.address === $("#example").value; })[0];
+      var on = m && /^vlan\s*(\d+)$/i.exec(m.where);
+      $("#now").textContent = [f.hostname, f.model, m ? m.ip + " " + m.mask + " on " + m.where : "address not found",
+        "gateway " + (f.gateways.join(", ") || "none"), "VTP " + (f.vtp.mode || "unknown")].filter(Boolean).join(" \u00b7 ");
+      $("#ip").value = "";
+      $("#mask").value = (ex && ex.management && ex.management.mask) || (m && m.mask) || "";
+      $("#gateway").value = (ex && ex.gateways[0]) || "";
+      $("#hostname").value = f.hostname;
+      $("#location").value = (ex && ex.location) || f.location;
+      $("#building").value = row ? row.building : "";
+      var exOn = ex && ex.management && /^vlan\s*(\d+)$/i.exec(ex.management.where);
+      $("#mvlan").value = exOn ? exOn[1] : on ? on[1] : "1";
+      $("#mvlan").disabled = !on;
+      var up = $("#uplink");
+      up.textContent = "";
+      f.uplinks.forEach(function (u) { up.appendChild(el("option", { value: u.port }, u.port + (u.heard ? " (now to " + u.heard + ")" : ""))); });
+      $("#theirs").textContent = ex ? "VLANs on " + (ex.hostname || ex.address) + ": " + ex.vlans.map(function (v) { return v.id + " " + v.name; }).join(", ") : "";
+      $("#vlans").textContent = "";
+      f.vlans.forEach(vlanRow);
+      $("#stickyBox").hidden = !f.sticky;
+      $("#stickyText").textContent = "Leave out the " + plural(f.sticky, "device address", "device addresses") + " port security learned here";
+      notice("", [], "#formNotes");
+      $("#formPanel").hidden = false;
+      $("#formTitle").scrollIntoView();
+    }
+    function form() {
+      return { ip: $("#ip").value, mask: $("#mask").value, gateway: $("#gateway").value, hostname: $("#hostname").value, location: $("#location").value,
+        building: $("#building").value, uplink: $("#uplink").value, management_vlan: $("#mvlan").value, drop_sticky: $("#sticky").checked,
+        vlans: Array.prototype.map.call($("#vlans").children, function (tr) {
+          return { old: tr.getAttribute("data-old"), "new": tr.querySelector(".new").value, name: tr.querySelector(".name").value };
+        }) };
+    }
+
+    // ---- 3. review and prepare ----
+    function review() {
+      state.sent = form();
+      $("#reviewPanel").hidden = true;
+      busy(true);
+      api("/api/move/review", { address: state.address, form: state.sent }).then(function (r) {
+        busy(false);
+        notice("error", r.ok ? [] : r.data.problems || ["Couldn't check it."], "#formNotes");
+        if (!r.ok) return;
+        notice("error", r.data.stops.length ? ["Fix this first:"].concat(r.data.stops) : [], "#stops");
+        notice("warn", r.data.warnings.length ? ["Check these:"].concat(r.data.warnings) : [], "#warnings");
+        $("#diff").textContent = diff(r.data) || "Nothing.";
+        state.stopped = r.data.stops.length > 0;
+        $("#prepareBtn").disabled = state.stopped;
+        $("#reviewPanel").hidden = false;
+        $("#reviewTitle").scrollIntoView();
+      });
+    }
+    function prepare() {
+      Saved.confirm({ title: "Prepare " + (state.facts.hostname || state.address) + " to move?",
+        body: "This replaces its startup config. It keeps working as it is now, but if it restarts before you move it, it starts as " + state.sent.hostname +
+          " (" + state.sent.ip + ") and drops off this building's network. Do it shortly before you unplug it.", yes: "Prepare" }).then(function (yes) {
+        if (!yes) return;
+        step("/api/move/prepare", { address: state.address, form: state.sent, confirm: true }, function (results) {
+          results.forEach(show);
+          $("#formPanel").hidden = $("#reviewPanel").hidden = true;
+        });
+      });
+    }
+
+    // ---- prepared moves ----
+    function button(text, primary, go) {
+      var b = el("button", { type: "button", "class": "btn step" + (primary ? " primary" : "") }, text);
+      b.disabled = state.running;
+      b.addEventListener("click", go);
+      return b;
+    }
+    function loadMoves() {
+      return api("/api/move/runs").then(function (r) {
+        var got = r.data || {}, runs = got.runs || [];
+        Saved.bar($("#savedBar"), { kind: "moves", total: got.total || 0, shown: runs.length, noun: ["move", "moves"], onChange: loadMoves });
+        $("#moves").textContent = "";
+        $("#movesEmpty").hidden = runs.length > 0;
+        runs.forEach(function (m) {
+          var li = el("li"), head = el("div", { "class": "run-head" }), links = el("div", { "class": "run-links" });
+          head.appendChild(el("strong", {}, m.old_name + " (" + m.old_address + ") \u2192 " + m.hostname + " (" + m.ip + ")"));
+          head.appendChild(el("span", { "class": "hint" }, STATUS[m.status] + " \u00b7 " + m.created + (m.who ? " by " + m.who : "")));
+          head.appendChild(Saved.deleteButton({ kind: "moves", name: m.run, label: "the record of moving " + m.old_name, onChange: loadMoves }));
+          li.appendChild(head);
+          if (m.status === "prepared" || m.status === "unsure") {
+            links.appendChild(button("Still ready?", true, function () { step("/api/move/ready", { run: m.run }, function (x) { x.forEach(show); }); }));
+            links.appendChild(button("Undo", false, function () {
+              Saved.confirm({ title: "Undo the move of " + m.old_name + "?", body: "Its running config is saved again, so it restarts as the switch it is now.", yes: "Undo" })
+                .then(function (yes) { if (yes) step("/api/move/undo", { run: m.run, confirm: true }, function (x) { x.forEach(show); }); });
+            }));
+            links.appendChild(button("Check after the move", false, function () {
+              step("/api/move/check", { run: m.run }, function (x) {
+                x.forEach(show);
+                if (x[0] && x[0].state === "ran") $("#result").appendChild(button("Update my switch list", true, function () { toList(m); }));
+              });
+            }));
+          }
+          links.appendChild(button("What changes", false, function () {
+            var old = li.querySelector("pre");
+            if (old) { li.removeChild(old); return; }
+            api("/api/move/runs/" + m.run).then(function (d) { li.appendChild(el("pre", { "class": "diff mono", tabindex: "0" }, diff(d.data))); });
+          }));
+          li.appendChild(links);
+          $("#moves").appendChild(li);
+        });
+      });
+    }
+    function toList(m) {
+      api("/api/move/list", { run: m.run }).then(function (r) {
+        $("#result").textContent = "";
+        notice(r.ok ? "ok" : "error", r.ok ? ["Your switch list now has " + m.hostname + " at " + m.ip + "."] : r.data.problems);
+        loadSwitches();
+        loadMoves();
+      });
+    }
+
+    function options(select, first) {
+      select.textContent = "";
+      select.appendChild(el("option", { value: "" }, first));
+      SwitchPicker.sortSwitches(state.switches).forEach(function (s) {
+        if (s.type === "cisco_ios") select.appendChild(SwitchPicker.option(s, s.address, state.types[s.type]));
+      });
+      select.value = "";
+    }
+    function loadSwitches() {
+      return api("/api/state").then(function (r) {
+        state.switches = (r.data && r.data.switches) || [];
+        state.types = (r.data && r.data.types) || {};
+        options($("#one"), "Pick a switch");
+        options($("#example"), "None");
+      });
+    }
+    $("#user").value = recall("user") || "";
+    $("#sshUser").value = recall("sshUser") || "";
+    $("#sshDifferent").checked = recall("sshDifferent") === "1";
+    $("#sshLogin").hidden = !$("#sshDifferent").checked;
+    $("#sshDifferent").addEventListener("change", function () {
+      $("#sshLogin").hidden = !$("#sshDifferent").checked;
+      remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
+    });
+    $("#readBtn").addEventListener("click", read);
+    $("#reviewBtn").addEventListener("click", review);
+    $("#prepareBtn").addEventListener("click", prepare);
+    $("#addVlan").addEventListener("click", function () { vlanRow(null).focus(); });
+    $("#formPanel").addEventListener("input", function () { $("#reviewPanel").hidden = true; });       // what was reviewed is what's sent
+    SwitchPicker.attach($("#one"));
+    SwitchPicker.attach($("#example"));
+    loadSwitches();
+    loadMoves();
+    api("/api/config/job?since=0").then(function (j) {          // a step started before a reload
+      if (j.data && j.data.state === "running" && /^move/.test(j.data.kind)) { busy(true); poll(function (x) { x.forEach(show); }); }
+    });
+  })();
+  </script>
+</body>
+</html>
