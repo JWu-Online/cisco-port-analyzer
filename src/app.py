@@ -27,6 +27,7 @@ import configcompare
 import features
 import lldp
 import aps
+import moveswitch
 import network
 import portcopy
 import portdesc
@@ -52,6 +53,7 @@ LLDP_DIR = DATA_DIR / "lldp"
 APS_DIR = DATA_DIR / "aps"
 CONFIG_DIR = DATA_DIR / "config"
 DESC_DIR = DATA_DIR / "descriptions"
+MOVES_DIR = DATA_DIR / "moves"
 TRACKER = tracker.Store(DATA_DIR)
 
 READ_TABS = ("analyzer", "docs", "lldp", "network", "topology",    # the tabs with "Read with: SNMP / Log in (CLI)"
@@ -297,6 +299,7 @@ SAVED = {   # kind: where it's saved and what its names look like. Nothing else 
     "network": {"dir": NETWORK_DIR / "pages", "name": r"network-\d{8}-\d{6}\.html"},
     "config": {"dir": CONFIG_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "descriptions": {"dir": DESC_DIR, "name": r"\d{8}-\d{6}", "folder": True},
+    "moves": {"dir": MOVES_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "tracker": {"dir": TRACKER.scans, "name": r"\d{8}-\d{6}", "folder": True},
 }
 
@@ -1062,14 +1065,14 @@ def config_preview():
     return jsonify({"ok": True, "lines": [configchange.mask_secrets(ln) for ln in lines], "notes": notes})
 
 
-def _start_config(job, chosen, logins, payload, work, changes, info=None, first=None):
-    """Start the run in the background. Call it with config_lock held."""
+def _start_config(job, chosen, logins, payload, work, changes, info=None, first=None, keep=True):
+    """Start the run in the background. Call it with config_lock held. keep: save a record of it in data/config."""
     global config_job
     job.state = "running"                      # now, not when the thread gets going: a second click finds it busy
     config_job = job
     threading.Thread(target=configchange.run_job,
                      args=(job, chosen, logins, load_settings(), work, changes,
-                           payload.get("stop_on_problem", True) is not False, CONFIG_DIR),
+                           payload.get("stop_on_problem", True) is not False, CONFIG_DIR if keep else None),
                      kwargs={"who": logins["telnet"].username or logins["ssh"].username, "info": info, "first": first},
                      daemon=True).start()
     return jsonify({"ok": True})
@@ -1465,6 +1468,180 @@ def descriptions_send():
             return configchange.change_one(switch, login, timeout, save,
                                            portdesc.plan_update(picks[switch["address"]], switch["type"]))
         return _start_config(job, chosen, logins, payload, work, True)
+
+
+# ---------------------------------------------------------------------------
+# Move a switch: put the new building's config in its startup config, so it comes up right after the move
+# (moveswitch.py works it out, configchange.py changes the switch). Every step is a config job.
+# ---------------------------------------------------------------------------
+@app.get("/move")
+def move_page():
+    return render_template("move.html")
+
+
+@app.post("/api/move/read")
+def move_read():
+    """{"address", "example" (a switch that works in the new building, or ""), login...}. Looks only."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        listed = {s["address"]: s for s in load_switches()}
+        switch, example = listed.get(str(payload.get("address"))), listed.get(str(payload.get("example")))
+        problems = []
+        if not switch:
+            problems.append("Pick the switch to move.")
+        elif switch["type"] != "cisco_ios":
+            problems.append("This works on Cisco Catalyst switches only, so far.")
+        if payload.get("example") and not example:
+            problems.append("The example switch isn't on your switch list. Reload the page.")
+        elif example and example is switch:
+            problems.append("Pick another switch as the example.")
+        elif example and example["type"] != "cisco_ios":
+            problems.append("The example has to be a Cisco Catalyst too.")
+        chosen = [s for s in (switch, example) if s]
+        logins = logins_from(payload)
+        problems += _cli_problems(payload, chosen, logins)
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        job = configchange.Job("moveread", f"Reading {switch['name'] or switch['address']}. Nothing is changed.")
+        return _start_config(job, chosen, logins, payload, moveswitch.read_one, False, keep=False)
+
+
+def _planned_move(payload):
+    """(switch, facts, form, plan, problems) from what was read last and what's typed now. Contacts no switch, but
+    pings the new address."""
+    job = config_job
+    if job.kind != "moveread" or job.state != "done":
+        return None, None, None, None, ["Read the switch first."]
+    read = {r["address"]: r.get("_facts") for r in job.results}
+    address = job.results[0]["address"]
+    listed = load_switches()
+    switch = next((s for s in listed if s["address"] == address), None)
+    if payload.get("address") != address or not switch or not read[address]:
+        return None, None, None, None, ["Read the switch first."]
+    form, problems = moveswitch.clean_form(payload.get("form"))
+    if problems:
+        return switch, read[address], form, None, problems
+    example = next((f for a, f in read.items() if a != address and f), None)
+    plan = moveswitch.build(read[address], form, example)
+    now = read[address]["management"]
+    if now and form["ip"] != now["ip"]:
+        other = next((s for s in listed if s["address"].split(":")[0] == form["ip"]), None)
+        if other:
+            plan["stops"].append(f"{form['ip']} is already on your switch list, as {other['name'] or other['address']}.")
+        elif moveswitch.answers(form["ip"]):
+            plan["stops"].append(f"Something already answers at {form['ip']}. Pick a free address.")
+    return switch, read[address], form, plan, []
+
+
+@app.post("/api/move/review")
+def move_review():
+    """{"address", "form"}: what would change, what's in the way, and what to look out for. Sends nothing."""
+    _switch, _facts, _form, plan, problems = _planned_move(request.json or {})
+    if problems:
+        return jsonify({"ok": False, "problems": problems}), 400
+    return jsonify({"ok": True, **{k: plan[k] for k in ("stops", "warnings", "removed", "added")}})
+
+
+@app.post("/api/move/prepare")
+def move_prepare():
+    """{"address", "form", login..., "confirm": true}: put the new config in the switch's startup config."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        switch, facts, form, plan, problems = _planned_move(payload)
+        logins = logins_from(payload)
+        if plan:
+            problems = plan["stops"] + _cli_problems(payload, [switch], logins)
+        if payload.get("confirm") is not True:
+            problems = problems + [CONFIG_CONFIRM]
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        who = logins[switch["protocol"]].username
+        job = configchange.Job("moveprepare", f"Preparing {switch['name'] or switch['address']} to become {form['hostname']} ({form['ip']})")
+
+        def work(sw_, login, timeout):
+            r = configchange.prepare_one(sw_, login, timeout, facts, plan, job.log)
+            if r["state"] == "prepared" or r.get("_unsure"):
+                moveswitch.save_move(MOVES_DIR, sw_, facts, form, plan, who, sure=r["state"] == "prepared")
+            return r
+        return _start_config(job, [switch], logins, payload, work, True)
+
+
+@app.get("/api/move/runs")
+def move_runs():
+    return jsonify({"runs": moveswitch.list_runs(MOVES_DIR), "total": len(saved_items("moves"))})
+
+
+@app.get("/api/move/runs/<run>")
+def move_details(run):
+    _folder, move = moveswitch.load_move(MOVES_DIR, run)
+    if not move:
+        abort(404)
+    return jsonify({k: v for k, v in move.items() if k not in ("prepared", "running")})
+
+
+@app.post("/api/move/<step>")
+def move_step(step):
+    """ready (is it still prepared?), undo or check (after the move): {"run", login...}; undo needs "confirm": true."""
+    if step not in ("ready", "undo", "check"):
+        abort(404)
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        folder, move = moveswitch.load_move(MOVES_DIR, payload.get("run"))
+        if not move:
+            return jsonify({"ok": False, "problems": ["That move isn't saved any more. Reload the page."]}), 404
+        logins = logins_from(payload)
+        problems = []
+        if step == "check":                    # it only looks, at the address this app prepared; it isn't on the list yet
+            switch = {"address": moveswitch.new_address(move), "type": move["type"], "protocol": move["protocol"],
+                      "name": move["hostname"], "building": move["building"]}
+        else:
+            switch = next((s for s in load_switches() if s["address"] == move["old_address"]), None)
+            if not switch:
+                problems.append(f"{move['old_address']} isn't on your switch list any more.")
+        if step == "undo" and payload.get("confirm") is not True:
+            problems.append("Confirm it first.")
+        if switch:
+            problems += _cli_problems(payload, [switch], logins)
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        titles = {"ready": f"Checking that {move['old_name']} is still ready", "undo": f"Undoing the move of {move['old_name']}",
+                  "check": f"Checking {move['hostname']} at {switch['address']}"}
+        steps = {"ready": configchange.ready_one, "undo": configchange.undo_one, "check": moveswitch.check_one}
+
+        def work(sw_, login, timeout):
+            r = steps[step](sw_, login, timeout, move)
+            status = {"undo": {"undone": "undone"}, "ready": {"ran": "prepared"}, "check": {}}[step].get(r["state"])
+            if status and status != move["status"]:
+                moveswitch.write_move(folder, dict(move, status=status))
+            return r
+        return _start_config(configchange.Job("move" + step, titles[step]), [switch], logins, payload, work, step == "undo",
+                             keep=step == "undo")
+
+
+@app.post("/api/move/list")
+def move_list():
+    """{"run"}: the switch moved, so change its row on the switch list to the new address, name and place."""
+    folder, move = moveswitch.load_move(MOVES_DIR, (request.json or {}).get("run"))
+    if not move:
+        return jsonify({"ok": False, "problems": ["That move isn't saved any more. Reload the page."]}), 404
+    new = moveswitch.new_address(move)
+    with switches_lock:
+        rows = load_switches()
+        row = next((s for s in rows if s["address"] == move["old_address"]), None)
+        if not row:
+            return jsonify({"ok": False, "problems": [f"{move['old_address']} isn't on your switch list any more."]}), 400
+        if any(s["address"] == new and s is not row for s in rows):
+            return jsonify({"ok": False, "problems": [f"{new} is already on your switch list."]}), 400
+        row.update(address=new, name=move["hostname"], location=move["location"], building=move["building"] or row["building"])
+        save_switches(rows)
+    moveswitch.write_move(folder, dict(move, status="moved"))
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------------------

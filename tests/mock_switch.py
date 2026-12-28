@@ -6,6 +6,7 @@ Pretend switches for testing without real hardware (shared with Switch Port Find
     SSHSwitch    - serves a MockCLI over SSH (needs paramiko, which netmiko installs)
 """
 
+import re
 import socket
 import socketserver
 import threading
@@ -188,6 +189,95 @@ class ConfigCLI(MockCLI):
                 body.append(cmd)
         elif cmd not in [t[0] for t in self.tree]:
             self.tree.append([cmd, []])
+        return ""
+
+
+class MoveCLI(MockCLI):
+    """A Catalyst with a running config, a startup config and a flash that tclsh can write to. Its configs are kept as
+    text, \x03 for a banner's Ctrl-C (a real one prints it as ^C). Strict like the real one: a typed ? is help, a line
+    over 254 characters is cut, and $ [ ] mean something in tclsh unless they're escaped.
+
+    after_copy(text): what the startup config really becomes; drop_on: the command the line drops at (after doing it)."""
+
+    def __init__(self, hostname, config, outputs, tcl=True, after_copy=None, drop_on="", garble="", **kw):
+        super().__init__(hostname, outputs, **kw)
+        self.running = self.startup = config.strip("\n") + "\n"
+        self.flash, self.tcl, self.after_copy, self.drop_on, self.garble = {}, tcl, after_copy, drop_on, garble
+        self.in_tcl, self.handles, self.question, self.saves = False, None, None, 0
+
+    @property
+    def prompt(self):
+        return f"{self.hostname}(tcl)#" if self.in_tcl else super().prompt
+
+    def handle(self, line):
+        if self.question:
+            todo, self.question = self.question, None
+            return todo()
+        if self.in_tcl:
+            self.commands.append(line)
+            return self._tcl(line)
+        cmd = " ".join(line.split())
+        shown = {"show running-config": ("Building configuration...\n\nCurrent configuration : 4000 bytes\n!\n", self.running),
+                 "show startup-config": ("Using 4000 out of 65536 bytes\n!\n", self.startup)}
+        if cmd in shown:
+            self.commands.append(cmd)
+            text = shown[cmd][1]
+            if cmd == "show startup-config" and self.saves:        # it names a certificate's file, not its text
+                text = re.sub(r"(certificate self-signed 01)\n[^!]*?quit\n", r"\1 nvram:IOS-Self-Sig#1.cer\n", text)
+            return shown[cmd][0] + text.replace("\x03", "^C")
+        if cmd == "tclsh":
+            self.commands.append(cmd)
+            if not self.tcl:
+                return "           ^\n% Invalid input detected at '^' marker.\n"
+            self.in_tcl = True
+            return ""
+        if cmd == "write memory":
+            self.commands.append(cmd)
+            self.saves += 1
+            self.startup = self.running
+            return "Building configuration...\n[OK]\n"
+        if cmd.startswith("more flash:"):
+            self.commands.append(cmd)
+            return self.flash.get(cmd[11:], "%Error opening flash: (No such file)\n")
+        if cmd.startswith("delete /force flash:"):
+            self.commands.append(cmd)
+            self.flash.pop(cmd[20:], None)
+            return ""
+        if cmd.startswith("copy flash:") and cmd.endswith(" startup-config"):
+            self.commands.append(cmd)
+            self.question = lambda: self._copy(cmd.split()[1][6:], cmd)
+            return "Destination filename [startup-config]? "
+        return super().handle(line)
+
+    def _copy(self, name, cmd):
+        text = self.flash[name]
+        self.startup = self.after_copy(text) if self.after_copy else text
+        if cmd == self.drop_on:
+            raise ConnectionResetError
+        return "[OK]\n4000 bytes copied in 0.9 secs (4444 bytes/sec)\n"
+
+    def _tcl(self, line):
+        if "?" in line:
+            return "% Unrecognized command\n"
+        line = line[:254]
+        if line == "tclquit":
+            self.in_tcl = False
+            return ""
+        m = re.fullmatch(r'set f \[open "flash:([\w.-]+)" w\+\]', line)
+        if m:
+            self.handles = m.group(1)
+            self.flash[self.handles] = ""
+            return "file0\n"
+        if line == "close $f":
+            self.handles = None
+            return ""
+        m = re.fullmatch(r'puts (-nonewline )?\$f "((?:[^"\\$\[\]]|\\.)*)"', line)
+        if not m or not self.handles:
+            return 'can\'t read "f": no such variable\n' if not self.handles else "missing close-brace or quote\n"
+        text = re.sub(r"\\([0-7]{1,3})|\\(.)", lambda g: chr(int(g.group(1), 8)) if g.group(1) else g.group(2), m.group(2))
+        if self.garble and self.garble in text:
+            text = text.replace(self.garble, "")
+        self.flash[self.handles] += text + ("" if m.group(1) else "\n")
         return ""
 
 

@@ -371,6 +371,44 @@ Good to know:
 - A Dell takes 64 characters. A longer list is cut and says how many more there are.
 - Reports are saved in `data\descriptions`, with a CSV. Updates are also on the Config change page under **Earlier runs**, with each switch's config from before.
 
+## Move a switch
+
+Click **Move a switch** on the home page to give a **Cisco Catalyst** the address and VLANs it needs in another building **while you can still reach it**.
+
+**How it works:** a switch has two configs, the **running** one it's using and the **startup** one it loads when it's powered on. This tool changes only the startup one. The switch keeps working and you stay connected. Unplug it, move it, plug it in, and it starts with the new one.
+
+**1. Read the switch.** Pick it, and if you can, a Catalyst that already works in the new building as an example: its mask, gateway, location and VLANs are filled in or shown to help. This only looks.
+
+**2. Fill in the new building:** the new IP address, mask, gateway, name and location, which port will be the uplink, and the number each VLAN has there. A VLAN's ports, trunks and other settings change with its number.
+
+**3. Review and prepare.** You see every line that changes. Red notes have to be fixed first. Yellow ones are things to check yourself. **Prepare the switch** then:
+
+1. Reads the config again. If it changed since step 1, nothing is sent.
+2. Writes the new config in a file on the switch, reads the file back, and compares it.
+3. Copies it over the startup config, reads that back too, and deletes the file. If it isn't right, the app saves the running config again, which puts things back.
+
+**4. Move it.** Under **Prepared moves**:
+
+- **Still ready?** Press it right before you unplug the switch. It says so if somebody saved the config (`write memory`) since, which erases the prepared one.
+- **Undo** saves the running config again, so the switch restarts as it is now.
+- **Check after the move** logs in at the new address and checks the name, address, VLANs, uplink and gateway. Then you can update your switch list with one click.
+
+**What stops it:**
+
+- **VTP isn't transparent.** In any other mode the switch takes its VLANs from another file and ignores the new ones, and in server mode it could overwrite the VLANs of other switches. Send `vtp mode transparent` with [Config change](#config-change) first. If other switches get their VLANs from this one, they stop getting new ones.
+- The gateway isn't in the new subnet, or something already uses the new address.
+- The management VLAN isn't on the switch, or isn't allowed on the uplink.
+- The switch has no `tclsh`, which is how the app writes the file.
+
+Good to know:
+
+- **Prepare it shortly before the move.** If the power blips before you unplug it, it starts with the new config in the old building and drops off.
+- **Bring a console cable**, and know a local login. A TACACS or RADIUS server has to know the new address.
+- **The other end of the uplink** has to allow the new management VLAN. The app can't check that for you.
+- Ports in VLAN 1 stay in VLAN 1. Access lists that name old addresses are listed, not changed.
+- The full config has passwords in it, so it stays in memory and is never saved on the PC. `data\moves` keeps what you filled in and the changed lines, with passwords hidden.
+- It's been tested only on pretend switches. Try it on a spare one of each model first: prepare it, unplug it, and see that it comes back right.
+
 ## Names and locations filled in from the switches
 
 The first time a switch is read (Check ports, Port documentation, LLDP neighbors, Network map, or **Test** in the switch list, over SNMP or with a login), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
@@ -521,7 +559,7 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 
 ## Your data
 
-Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Port descriptions reports, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
+Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Port descriptions reports, prepared moves, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
 
 ### Deleting saved runs
 
@@ -533,6 +571,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 - **Maps** on Network map
 - **Scans** on Device tracker
 - **Reports** on Port descriptions
+- **Prepared moves** on Move a switch (only the record: use **Undo** to change the switch back)
 - **Earlier runs** on Config change (deleting one also deletes its copy of each switch's config from before)
 
 **Delete** removes that one right away. **Delete all** asks first ("Are you sure?"), and it deletes every saved run of that kind, including older ones the list doesn't show. Only what that tool saved is deleted: your switch list, settings, Network map layer choices and what Stack topology remembers about each switch stay. If a file can't be deleted because it's open (a CSV in Excel, say), it says so; close it and try again.
@@ -596,6 +635,7 @@ topobook.py         Every switch in one PDF: draws each switch, the combined pag
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 configcompare.py    Config change's Compare: what's different between a reference switch's config and each other one (looks only)
 portdesc.py         Port descriptions: what each should say, right or wrong, the report, and what to send for the ticked ports
+moveswitch.py       Move a switch: the new config, what stops it, and the check after the move
 portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by tools/TrackDevices.bat
@@ -634,6 +674,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_configcompare.py
 .venv\Scripts\python tests\test_portcopy.py
 .venv\Scripts\python tests\test_portdesc.py
+.venv\Scripts\python tests\test_moveswitch.py
 .venv\Scripts\python tests\test_home.py
 .venv\Scripts\python tests\test_themes.py
 ```

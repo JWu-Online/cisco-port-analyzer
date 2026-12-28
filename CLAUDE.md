@@ -18,7 +18,8 @@ Network map (these five read over read-only SNMP by default, or log in when "Log
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
 "SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it, compare
 switches with a reference one, or copy a port's settings to other ports; always logs in), Port descriptions (what each should say, trunks
-or one switch; the ticked ones are updated through Config change's engine), Device tracker (daily SNMP scans, what moved, names
+or one switch; the ticked ones are updated through Config change's engine), Move a switch (puts the new building's config in a
+Catalyst's startup config, so it comes up right after the move), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work
@@ -88,7 +89,7 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_moveswitch.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -159,6 +160,14 @@ from DHCP).
     to a switch where a description isn't what the report showed. The picks name a saved report, and `old` comes from it, never the page.
   - Every generated name goes through `tidy` and every typed one through `clean`: `?`, quotes and line breaks never reach a switch.
   - Order: computers, unknown devices, access points, phones last. On a port with a switch only the switch counts.
+- **Move a switch** (`moveswitch.py`, `/api/move/*`, Catalyst only):
+  - Never touches the running config. `configchange.prepare_one` writes the whole new config to `flash:pa-move.cfg` with tclsh (`tcl_lines`
+    escapes `?`, `$`, `[`, `|` and a banner's Ctrl-C), reads it back, copies it over startup-config and reads that back. Not exactly right =
+    `write memory`, which puts it back.
+  - Works out the plan again from what was read (`_facts`, memory only: it has the passwords) at both review and prepare. `stops` block
+    prepare, `warnings` don't. VTP must be transparent, or the VLANs come from vlan.dat and not from the startup config.
+  - Compare a running config with a startup one through `loose()`, never `plain()`: certificates print differently.
+  - Every step is a config job (`/api/config/job`); only prepare and undo are kept in `data/config`. The moves are in `data/moves`.
 
 ## Planned next: a network monitor (idea only, nothing built)
 
@@ -242,6 +251,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   Dell's or Aruba's quotes around a description with spaces.
 - **Config change** (with Compare and Copy ports) is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
+- **Move a switch** is tested only with a pretend Catalyst. Unproven: tclsh on each model (2960 LAN Base above all), `more` on the file, that a
+  copied startup config keeps SSH keys and SNMPv3 users, and that a stack loads it the same way.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)
   is from memory, not checked against the IEEE registry: check it against real AP MAC addresses. Also unproven:
   what Aruba APs send over LLDP (`ArubaOS (MODEL: 515)` is assumed), and POWER-ETHERNET's power class.
