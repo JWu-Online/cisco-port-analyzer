@@ -24,7 +24,7 @@ import tracker  # noqa: E402
 from server import logins, tasks  # noqa: E402
 
 BASE = {"base_url": f"http://127.0.0.1:{webapp.PORT}"}
-OPENS = {"/config": {"run", "find", "compare", "ports"}, "/port-analyzer": {"switches"}}   # handled by the page's script
+OPENS = {"/config": {"run", "find", "compare", "ports"}, "/port-analyzer": {"switches"}, "/descriptions": {"trunks", "ports"}}   # handled by the page's script
 
 
 def check(label, condition, detail=""):

@@ -29,6 +29,7 @@ import lldp
 import aps
 import network
 import portcopy
+import portdesc
 import portdocs
 import report
 import switches as sw
@@ -50,10 +51,11 @@ NETWORK_DIR = DATA_DIR / "network"
 LLDP_DIR = DATA_DIR / "lldp"
 APS_DIR = DATA_DIR / "aps"
 CONFIG_DIR = DATA_DIR / "config"
+DESC_DIR = DATA_DIR / "descriptions"
 TRACKER = tracker.Store(DATA_DIR)
 
 READ_TABS = ("analyzer", "docs", "lldp", "network", "topology",    # the tabs with "Read with: SNMP / Log in (CLI)"
-             "aps", "topologies")  # (these two: "cli" is "SNMP, then log in only where SNMP couldn't read")
+             "aps", "topologies", "descriptions")  # (these three: "cli" is "SNMP, then log in only where SNMP couldn't read")
 DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20,
                     "read_with": {tab: "snmp" for tab in READ_TABS},
                     "ap_prefixes": None}          # None: the Access points tab uses aps.DEFAULT_PREFIXES
@@ -73,6 +75,8 @@ lldp_job = analyzer.Job()          # and LLDP neighbors
 lldp_lock = threading.Lock()
 aps_job = analyzer.Job()           # and Access points
 aps_lock = threading.Lock()
+desc_job = analyzer.Job()          # and Port descriptions (its check; the updates run as a config job)
+desc_lock = threading.Lock()
 book_job = analyzer.Job()          # and All topologies (every switch's drawing in one PDF)
 book_lock = threading.Lock()
 config_job = configchange.Job()     # and Config change
@@ -292,6 +296,7 @@ SAVED = {   # kind: where it's saved and what its names look like. Nothing else 
     "aps": {"dir": APS_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "network": {"dir": NETWORK_DIR / "pages", "name": r"network-\d{8}-\d{6}\.html"},
     "config": {"dir": CONFIG_DIR, "name": r"\d{8}-\d{6}", "folder": True},
+    "descriptions": {"dir": DESC_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "tracker": {"dir": TRACKER.scans, "name": r"\d{8}-\d{6}", "folder": True},
 }
 
@@ -1299,6 +1304,167 @@ def config_run_details(run):
     if not folder:
         abort(404)
     return jsonify(configchange.load_run(folder))
+
+
+# ---------------------------------------------------------------------------
+# Port descriptions: what each says, what's really on the port, and updating the ticked ones (portdesc.py). Checking
+# reads like Access points does; updating is a config job, so it can't run at the same time as another change.
+# ---------------------------------------------------------------------------
+@app.get("/descriptions")
+def descriptions_page():
+    return render_template("descriptions.html")
+
+
+@app.post("/api/descriptions/run")
+def descriptions_run():
+    """{"kind": "trunks"|"ports", "scope", "read", login (only for "cli")}: look only."""
+    global desc_job
+    payload = request.json or {}
+    with desc_lock:
+        if desc_job.state == "running":
+            return jsonify({"ok": False, "problems": ["Descriptions are already being checked."]}), 409
+        listed = load_switches()
+        kind = "ports" if payload.get("kind") == "ports" else "trunks"
+        scope = str(payload.get("scope", ""))
+        chosen, label = pick_switches(scope, listed)
+        problems = []
+        if not listed:
+            problems.append("Add your switches on the Port Analyzer page first.")
+        elif kind == "ports" and (not scope.startswith("s:") or len(chosen) != 1):
+            problems.append("Pick one switch.")
+        elif not chosen:
+            problems.append("No switches match that choice.")
+        snmp, more = _snmp_for_run({"read": "snmp"})        # SNMP first, always
+        logins = None
+        if read_choice(payload) == "cli":                     # then log in, but only where SNMP couldn't read
+            logins = logins_from(payload)
+            more += _cli_problems(payload, chosen, logins)
+        problems = list(dict.fromkeys(problems + more))
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        settings = remember_read("descriptions", read_choice(payload))
+        tracked = TRACKER.settings()
+        servers, _bad = tracker.parse_servers(tracked.get("dhcp_servers", ""))
+        known = {d["mac"]: d for d in TRACKER.history().get("devices", {}).values() if d.get("mac")}
+        desc_job = analyzer.Job()
+        desc_job.state = "running"
+        threading.Thread(target=portdesc.run_job,
+                         args=(desc_job, kind, chosen, listed, snmp, settings, DESC_DIR, DEBUG_DIR, label),
+                         kwargs={"busy": int(tracked.get("busy_limit", tracker.DEFAULT_SETTINGS["busy_limit"])),
+                                 "learn": learn_from_switches, "logins": logins, "known": known,
+                                 "dhcp": (lambda: tracker.read_dhcp(servers)) if servers else None}, daemon=True).start()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/descriptions/stop")
+def descriptions_stop():
+    desc_job.stop_requested.set()
+    desc_job.log("Stopping after the switches already in progress finish...", "warn")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/descriptions/job")
+def descriptions_job_status():
+    return jsonify(desc_job.snapshot(int(request.args.get("since", 0))))
+
+
+@app.get("/api/descriptions/runs")
+def descriptions_runs():
+    return jsonify({"runs": portdesc.list_runs(DESC_DIR), "total": len(saved_items("descriptions"))})
+
+
+@app.get("/descriptions/view/<run>")
+def descriptions_view(run):
+    folder = portdesc.run_folder(DESC_DIR, run)
+    if not folder:
+        abort(404)
+    return render_template("descriptions_view.html", data=portdesc.load_data(folder), run=run, limits=portdesc.LIMITS,
+                           limit=portdesc.LIMIT)
+
+
+@app.get("/descriptions/demo")
+def descriptions_demo():
+    kind = "ports" if request.args.get("kind") == "ports" else "trunks"
+    return render_template("descriptions_view.html", data=portdesc.run_demo(kind), run="", limits=portdesc.LIMITS,
+                           limit=portdesc.LIMIT)
+
+
+@app.get("/descriptions/download/<run>")
+def descriptions_download(run):
+    folder = portdesc.run_folder(DESC_DIR, run)
+    if not folder:
+        abort(404)
+    return Response((folder / "port-descriptions.csv").read_bytes(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="port-descriptions-{run}.csv"'})
+
+
+def _picked_descriptions(payload):
+    """({address: [{"port", "old", "new"}]}, chosen switches, problems) from {"run", "picks": [{"address", "port",
+    "description"}]}. Only ports in that saved check, on switches still on the list."""
+    run = payload.get("run")
+    folder = portdesc.run_folder(DESC_DIR, run) if isinstance(run, str) else None
+    if not folder:
+        return {}, [], ["That check isn't saved any more. Check again."]
+    rows = {(r["address"], r["port"]): r for r in portdesc.load_data(folder)["rows"]}
+    listed = {s["address"]: s for s in load_switches()}
+    asked = payload.get("picks")
+    picks, problems = {}, []
+    for p in asked if isinstance(asked, list) else []:
+        row = rows.get((str(p.get("address")), str(p.get("port")))) if isinstance(p, dict) else None
+        if not row:
+            problems.append("A ticked port isn't in this check. Reload the page.")
+            continue
+        switch = listed.get(row["address"])
+        if not switch:
+            problems.append(f"{row['switch']} ({row['address']}) isn't on your switch list any more.")
+            continue
+        text, problem = portdesc.clean(p.get("description"), switch["type"])
+        if problem:
+            problems.append(f"{row['switch']} {row['port']}: the description {problem}.")
+        elif not any(x["port"] == row["port"] for x in picks.setdefault(row["address"], [])):
+            picks[row["address"]].append({"port": row["port"], "old": row["current"], "new": text})
+    if not picks and not problems:
+        problems.append("Tick at least one port.")
+    return picks, [s for a, s in listed.items() if a in picks], list(dict.fromkeys(problems))
+
+
+@app.post("/api/descriptions/preview")
+def descriptions_preview():
+    """What would be sent to each switch. Contacts no switch."""
+    payload = request.json or {}
+    picks, chosen, problems = _picked_descriptions(payload)
+    problems += _cli_problems(payload, chosen, logins_from(payload))
+    if problems:
+        return jsonify({"ok": False, "problems": problems[:12]}), 400
+    return jsonify({"ok": True, "switches": [
+        {"name": s["name"] or s["address"], "address": s["address"], "ports": [
+            {"port": p["port"], "old": p["old"], "line": configchange.mask_secrets(portdesc.line_for(p["new"], s["type"]))}
+            for p in picks[s["address"]]]} for s in chosen]})
+
+
+@app.post("/api/descriptions/send")
+def descriptions_send():
+    """{"run", "picks", login..., "save", "stop_on_problem", "confirm": true}. Followed at /api/config/job."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        picks, chosen, problems = _picked_descriptions(payload)
+        logins = logins_from(payload)
+        problems += _cli_problems(payload, chosen, logins)
+        if payload.get("confirm") is not True:
+            problems.append(CONFIG_CONFIRM)
+        if problems:
+            return jsonify({"ok": False, "problems": problems[:12]}), 400
+        save = payload.get("save", True) is not False
+        n = sum(len(p) for p in picks.values())
+        job = configchange.Job("describe", f"Updating the description of {n} port{'' if n == 1 else 's'} on "
+                                           f"{len(chosen)} switch{'' if len(chosen) == 1 else 'es'}")
+
+        def work(switch, login, timeout):
+            return configchange.change_one(switch, login, timeout, save,
+                                           portdesc.plan_update(picks[switch["address"]], switch["type"]))
+        return _start_config(job, chosen, logins, payload, work, True)
 
 
 # ---------------------------------------------------------------------------

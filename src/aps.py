@@ -405,70 +405,78 @@ def load_data(folder):
     return json.loads((Path(folder) / "data.json").read_text(encoding="utf-8"))
 
 
+def read_all(job, title, chosen, snmp, settings, debug_dir=None, logins=None, needs=needs_login, about=None):
+    """Read the chosen switches over SNMP: [switch_read()], the ones that failed with their problem. With `logins`, log in
+    (show commands only) to the ones that needs(read) picks out. about(read) is what the log says for a switch that was
+    read. Shared with Port descriptions. When the job is stopped, only what was read so far comes back."""
+    import snmpread
+    job.progress = {"done": 0, "total": len(chosen)}
+    job.log("Reading over SNMP (no logins)." if not logins else
+            "Reading over SNMP first; logging in only to the switches SNMP can't read.")
+    job.log(title)
+    reads = []
+
+    def one(switch):
+        if job.stop_requested.is_set():
+            return None
+        facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
+        read = switch_read(switch, facts)
+        if facts.get("problem") or not debug_dir or (facts.get("lldp_ok", True) and facts.get("macs_ok", True)):
+            return read
+        read["debug_file"] = snmpread.save_debug(debug_dir, facts)
+        return read
+
+    with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
+        futures = [pool.submit(one, s) for s in chosen]
+        for fut in as_completed(futures):
+            read = fut.result()
+            job.progress["done"] += 1
+            if read is None:
+                continue
+            kept = read.pop("debug_file", "")
+            reads.append(read)
+            where = read["address"] if read["name"] == read["address"] else f"{read['name']} ({read['address']})"
+            _log_read(job, read, about, kept, logins and needs(read))
+    if logins and not job.stop_requested.is_set():
+        again = [r for r in reads if needs(r)]
+        if again:
+            job.log(f"Logging in to {len(again)} switch{'' if len(again) == 1 else 'es'} SNMP couldn't read "
+                    "(show commands only)...")
+            job.progress["total"] += len(again)
+            by_address = {s["address"]: s for s in chosen}
+            timeout = int(settings.get("timeout", 20))
+
+            def login_one(read):
+                if job.stop_requested.is_set():
+                    return read, None
+                switch = by_address[read["address"]]
+                return read, read_cli(switch, logins[switch["protocol"]], timeout)
+
+            with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
+                for fut in as_completed([pool.submit(login_one, r) for r in again]):
+                    old, new = fut.result()
+                    job.progress["done"] += 1
+                    if new is None:
+                        continue
+                    if new["problem"] and not old["problem"]:
+                        old["notes_login"] = new["problem"]   # keep what SNMP gave; the page says the login failed
+                        continue
+                    if new["problem"]:
+                        new["problem"] = f"Over SNMP: {old['problem']} Logging in: {new['problem']}"
+                    reads[reads.index(old)] = new
+                    _log_read(job, new, about, "", False)
+        else:
+            job.log("SNMP read every switch, so no login was needed.")
+    return reads
+
+
 def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label, prefixes, busy, learn=None,
             logins=None):
     """Read the chosen switches over SNMP (snmp = {"creds", "settings"}) and save where the APs are. With `logins`
     ({"telnet": Login, "ssh": Login}, typed for this run), log in to the switches SNMP couldn't read, and only those."""
-    import snmpread
     job.state = "running"
     try:
-        job.progress = {"done": 0, "total": len(chosen)}
-        job.log("Reading over SNMP (no logins)." if not logins else
-                "Reading over SNMP first; logging in only to the switches SNMP can't read.")
-        job.log(f"Looking for access points on {scope_label}...")
-        reads = []
-
-        def one(switch):
-            if job.stop_requested.is_set():
-                return None
-            facts = snmpread.read(switch, snmp["creds"], snmp["settings"])
-            read = switch_read(switch, facts)
-            if facts.get("problem") or not debug_dir or (facts.get("lldp_ok", True) and facts.get("macs_ok", True)):
-                return read
-            read["debug_file"] = snmpread.save_debug(debug_dir, facts)
-            return read
-
-        with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
-            futures = [pool.submit(one, s) for s in chosen]
-            for fut in as_completed(futures):
-                read = fut.result()
-                job.progress["done"] += 1
-                if read is None:
-                    continue
-                kept = read.pop("debug_file", "")
-                reads.append(read)
-                where = read["address"] if read["name"] == read["address"] else f"{read['name']} ({read['address']})"
-                _log_read(job, read, kept, logins and needs_login(read))
-        if logins and not job.stop_requested.is_set():
-            again = [r for r in reads if needs_login(r)]
-            if again:
-                job.log(f"Logging in to {len(again)} switch{'' if len(again) == 1 else 'es'} SNMP couldn't read "
-                        "(show commands only)...")
-                job.progress["total"] += len(again)
-                by_address = {s["address"]: s for s in chosen}
-                timeout = int(settings.get("timeout", 20))
-
-                def login_one(read):
-                    if job.stop_requested.is_set():
-                        return read, None
-                    switch = by_address[read["address"]]
-                    return read, read_cli(switch, logins[switch["protocol"]], timeout)
-
-                with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
-                    for fut in as_completed([pool.submit(login_one, r) for r in again]):
-                        old, new = fut.result()
-                        job.progress["done"] += 1
-                        if new is None:
-                            continue
-                        if new["problem"] and not old["problem"]:
-                            old["notes_login"] = new["problem"]   # keep what SNMP gave; the page says the login failed
-                            continue
-                        if new["problem"]:
-                            new["problem"] = f"Over SNMP: {old['problem']} Logging in: {new['problem']}"
-                        reads[reads.index(old)] = new
-                        _log_read(job, new, "", False)
-            else:
-                job.log("SNMP read every switch, so no login was needed.")
+        reads = read_all(job, f"Looking for access points on {scope_label}...", chosen, snmp, settings, debug_dir, logins)
         if job.stop_requested.is_set():
             job.state = "stopped"
             job.log("Stopped. Nothing was saved.", "warn")
@@ -493,7 +501,7 @@ def run_job(job, chosen, listed, snmp, settings, out_dir, debug_dir, scope_label
         job.log(f"The run stopped with an error: {sw.friendly_error(exc)}", "error")
 
 
-def _log_read(job, read, kept, will_log_in):
+def _log_read(job, read, about, kept, will_log_in):
     where = read["address"] if read["name"] == read["address"] else f"{read['name']} ({read['address']})"
     how = " after logging in" if read.get("read_by") == "Login" else ""
     later = " It will be logged into next." if will_log_in else ""
@@ -502,7 +510,8 @@ def _log_read(job, read, kept, will_log_in):
         job.log(f"Couldn't read {where}{how}: {read['problem']}{later}", "warn" if will_log_in else "error")
         return
     heard = sum(nb["kind"] == "ap" for nb in read["neighbors"])
-    msg = f"{where}{how}: {heard} AP announcement{'' if heard == 1 else 's'}, {len(read['macs'])} MAC addresses."
+    msg = f"{where}{how}: " + (about(read) if about else
+                               f"{heard} AP announcement{'' if heard == 1 else 's'}, {len(read['macs'])} MAC addresses.")
     if will_log_in:
         msg += " No MAC address table over SNMP." + later
     job.log(msg + saved, "warn" if will_log_in else "info")

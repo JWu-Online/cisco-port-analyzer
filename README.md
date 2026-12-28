@@ -336,6 +336,41 @@ Switches go **one at a time until it has worked on one**, then 5 at a time. By d
 
 Each run is saved in `data\config\` and listed under **Earlier runs**: who ran it, what was sent, what changed, and each switch's config from before the change (`before\<address>.txt`). Passwords and SNMP communities are taken out, so that copy is for reading, not for loading back into a switch.
 
+## Port descriptions
+
+Click **Port descriptions** on the home page to find **mislabeled ports** and fix the ones you pick. Checking only looks. Nothing changes until you tick ports, look over the exact lines, and click **Update**.
+
+**1. Pick what to check:**
+
+- **Trunk ports**, on every switch, one building or one switch. Every trunk should name **the switch on the other end and its port there**, like `C4-DIST-1 Te1/1/4`. A port with another switch on it is checked even if it isn't a trunk. Phone ports with one tagged VLAN are left out.
+- **One switch's ports**. Every port should name **what's plugged into it**, all of it, computers first and phones last, like `LIB-PC-014, SEP0011AABBCCDD`.
+
+**Where the names come from:** the device itself (CDP or LLDP), else your Windows DHCP servers (set them on the [Device tracker](#device-tracker) tab), else the Device tracker's last scans. A device with no name anywhere is written as its MAC address.
+
+**Read with:** SNMP (no login), or SNMP and then a login only to the switches SNMP couldn't read.
+
+**2. Open the report.** Each port shows its description now, what it should be, what's on the port, and a result:
+
+| Result | What it means |
+|---|---|
+| **Doesn't match** | The description leaves out something that's on the port, or names something else |
+| **No description** | It's empty |
+| **Close** | It names everything on the port, but it's written another way, or the other switch's port is missing |
+| **Right** | It already says that |
+| **Can't tell** | Nothing was seen there, or nothing said who it is. You can still type a description yourself |
+
+**3. Tick the ports to update.** The new description is in a box you can edit. **Keep the old text in front** keeps what's there now, like a jack number, and adds the new text after it. **Tick all shown** ticks everything in the list you're looking at, except ports that are right or have nothing to send.
+
+**4. Log in and update.** You see every line first. It does one switch, and when that worked, five at a time. Each switch is read again afterwards, and it's saved only when the new descriptions are there and nothing else changed. If a description isn't what the report showed any more, nothing is sent to that switch. Check again.
+
+Good to know:
+
+- **A computer that's off or asleep can't be seen**, so check while people are working. A port is never emptied, and a description that names more than what's there now is **Close**, not wrong.
+- A trunk needs CDP or LLDP on at **both ends** to say who's there. On a Catalyst, LLDP is off until `lldp run`.
+- **Port-channels** (`Po1`) aren't checked, only the ports in them.
+- A Dell takes 64 characters. A longer list is cut and says how many more there are.
+- Reports are saved in `data\descriptions`, with a CSV. Updates are also on the Config change page under **Earlier runs**, with each switch's config from before.
+
 ## Names and locations filled in from the switches
 
 The first time a switch is read (Check ports, Port documentation, LLDP neighbors, Network map, or **Test** in the switch list, over SNMP or with a login), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
@@ -486,7 +521,7 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 
 ## Your data
 
-Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
+Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Port descriptions reports, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
 
 ### Deleting saved runs
 
@@ -497,6 +532,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 - **Runs** on LLDP neighbors
 - **Maps** on Network map
 - **Scans** on Device tracker
+- **Reports** on Port descriptions
 - **Earlier runs** on Config change (deleting one also deletes its copy of each switch's config from before)
 
 **Delete** removes that one right away. **Delete all** asks first ("Are you sure?"), and it deletes every saved run of that kind, including older ones the list doesn't show. Only what that tool saved is deleted: your switch list, settings, Network map layer choices and what Stack topology remembers about each switch stay. If a file can't be deleted because it's open (a CSV in Excel, say), it says so; close it and try again.
@@ -559,6 +595,7 @@ lldp_demo.py        the made-up building (switch outputs) for the sample page an
 topobook.py         Every switch in one PDF: draws each switch, the combined page (templates/topology_all.html), the PDFs through Edge
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 configcompare.py    Config change's Compare: what's different between a reference switch's config and each other one (looks only)
+portdesc.py         Port descriptions: what each should say, right or wrong, the report, and what to send for the ticked ports
 portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by tools/TrackDevices.bat
@@ -596,6 +633,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_configchange.py
 .venv\Scripts\python tests\test_configcompare.py
 .venv\Scripts\python tests\test_portcopy.py
+.venv\Scripts\python tests\test_portdesc.py
 .venv\Scripts\python tests\test_home.py
 .venv\Scripts\python tests\test_themes.py
 ```
