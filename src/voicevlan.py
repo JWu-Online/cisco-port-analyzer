@@ -44,7 +44,7 @@ fca841""".split())
 MISSING, UNUSED, SAME, UNKNOWN, OK = "missing", "unused", "same", "unknown", "ok"
 STATES = {MISSING: "No voice VLAN", UNUSED: "Phone isn't using it", SAME: "Port is in the phone VLAN", UNKNOWN: "Can't tell",
           OK: "Has a voice VLAN"}
-FIXABLE = ("cisco_ios",)                          # the switches the page can add a voice VLAN on
+FIXABLE = ("cisco_ios",)                          # the switches the page can add a voice VLAN (or restart phones) on
 BY_HAND = "On this type of switch, set it by hand, or copy a port that works with Config change's Copy ports."
 _AVAYA_NAME = re.compile(r"(?i)^AV[A-Z][0-9A-F]{6}$")            # what an Avaya phone calls itself: AVX + half its MAC
 _OTHER_MAKER = re.compile(r"(?i)\b(?:cisco|polycom|poly|yealink|mitel|aastra|shoretel|grandstream|snom|panasonic|nec|alcatel|"
@@ -200,7 +200,7 @@ def judge(info, phones, usual, voice_ok, phone_vlan="", macs_whole=True):
     if voice:
         if macs_whole and seen and voice not in seen:
             return UNUSED, voice, (f"The port has voice VLAN {voice}, but the phone was only seen in VLAN {', '.join(sorted(seen, key=int))}. "
-                                   "Restart the phone. If that doesn't help, check that LLDP is on (lldp run on a Catalyst).")
+                                   "Restart the phone (tick it). If that doesn't help, check that LLDP is on (lldp run on a Catalyst).")
         return OK, voice, f"Most ports on this switch use {usual}." if usual and voice != usual else ""
     if own == "trunk":
         return UNKNOWN, "", "It's a trunk port, so it isn't set up like a desk port. Check it by hand."

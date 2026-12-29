@@ -14,8 +14,11 @@ was. Every line goes through mask_secrets first, so passwords and communities ne
 
 import json
 import re
+import subprocess
 import sys
 import threading
+import time
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -506,6 +509,164 @@ def change_one(switch, login, timeout, save, plan):
 
 
 # ---------------------------------------------------------------------------
+# Restarting phones: a port's PoE power off and on again (Voice VLAN check, Cisco Catalyst). The config ends up as it was,
+# and "power inline never" is never saved.
+# ---------------------------------------------------------------------------
+POWER_OFF_S = 8                                                # how long the power stays off
+POWER_BACK_S = 40                                              # how long to wait for the ports to give power again
+POWER_GROUP = 8                                                # ports off at the same time
+RECONNECT_S = 5
+POWER_LINE_S = 10                                              # a switch that's quiet this long is lost: ports may be off, so not longer
+
+
+def my_macs():
+    """This computer's own MAC addresses, to never cut the port it's plugged into (behind a phone, say)."""
+    text = f"{uuid.getnode():012x} "
+    if sys.platform == "win32":
+        try:
+            text += subprocess.run(["getmac", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=20, creationflags=0x08000000).stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return {portdocs.mac_dotted(m) for m in re.findall(r"(?i)\b(?:[0-9a-f]{2}-){5}[0-9a-f]{2}\b|\b[0-9a-f]{12}\b", text)}
+
+
+def _power_states(conn):
+    """{port: "on", "off", ...} from 'show power inline'."""
+    import topology
+    ports, _budget = topology.parse_power_inline(conn.send_command("show power inline", read_timeout=60))
+    return {analyzer.match_key(p): v["state"] for p, v in ports.items()}
+
+
+def _give_power(conn, off):
+    """Turn the ports in `off` ([(header, port, line)]) back on, taking each off the list when the switch took it."""
+    for item in list(off):
+        for line in (item[0], item[2]):
+            said, asked = send_line(conn, line, timeout=POWER_LINE_S)
+            if asked or refused(said):
+                raise Lost(f"the switch refused \"{line}\"")
+        off.remove(item)
+        send_line(conn, "exit", timeout=POWER_LINE_S)
+
+
+def restart_power(switch, login, timeout, ports):
+    """Restart what's plugged into these ports by turning their power off and on. Returns {"restarted": [port], "left": [why], "problem"}.
+    Never raises. When the line drops while ports are off, it logs in again to turn them back on."""
+    import portcopy
+    done = {"restarted": [], "left": [], "problem": ""}
+    try:
+        conn = _connect(switch, login, timeout)
+    except Exception as exc:                                   # noqa: BLE001
+        done["problem"] = f"The phones weren't restarted: {sw.friendly_error(exc)}"
+        return done
+    off, cut = [], []
+    try:
+        _text, before = read_config(conn, switch["type"])
+        heads, power = portcopy.headers(before), _power_states(conn)
+        table = sw.run_first_working(conn, list(portdocs.MAC_COMMANDS[switch["type"]]), read_timeout=300)[1]
+        seen, mine = portdocs.mac_sightings(table), my_macs()
+        here = {analyzer.match_key(p) for mac, _vlan, p in seen if mac in mine}
+        todo = []
+        for port in ports:
+            key, hits = analyzer.match_key(port), portcopy.find_port(heads, port)
+            lines = [" ".join(t.lower().split()) for t in portcopy.lines_of(before, hits[0])] if len(hits) == 1 else []
+            if len(hits) != 1:
+                done["left"].append(f"{port} couldn't be found in its config")
+            elif not seen:
+                done["left"].append(f"{port}: the MAC address table couldn't be read, so the app can't tell if this computer is behind it")
+            elif key in here:
+                done["left"].append(f"{port}: this computer is plugged in there, so the app would cut itself off. Unplug that phone by hand")
+            elif any(t in ("switchport mode trunk", "no switchport") or t.startswith("channel-group ") for t in lines):
+                done["left"].append(f"{port} isn't an ordinary desk port")
+            elif power.get(key) != "on":
+                done["left"].append(f"{port}: the switch isn't powering it. Unplug the phone by hand")
+            else:
+                todo.append((hits[0], port, next((t for t in lines if re.match(r"power inline (?:auto|static)\b", t)), "power inline auto")))
+        if not todo:
+            return done
+        conn.config_mode()
+        while todo and not done["problem"]:
+            group, todo = todo[:POWER_GROUP], todo[POWER_GROUP:]
+            for item in group:
+                send_line(conn, item[0], timeout=POWER_LINE_S)
+                off.append(item)                               # before it's sent: if the line drops now, it may be off
+                said, asked = send_line(conn, "power inline never", timeout=POWER_LINE_S)
+                send_line(conn, "exit", timeout=POWER_LINE_S)
+                if asked or refused(said):
+                    off.remove(item)
+                    done["problem"] = f"The switch refused to turn off the power on {item[1]}."
+                    break
+                cut.append(item)
+            time.sleep(POWER_OFF_S if off else 0)
+            _give_power(conn, off)
+        send_line(conn, "end")
+        waiting, until = {analyzer.match_key(i[1]) for i in cut}, time.time() + POWER_BACK_S
+        while waiting:
+            now = _power_states(conn)
+            waiting = {k for k in waiting if now.get(k) != "on"}
+            if not waiting or time.time() > until:
+                break
+            time.sleep(2)
+        dark = [i[1] for i in cut if analyzer.match_key(i[1]) in waiting]
+        done["restarted"] = [i[1] for i in cut if i[1] not in dark]
+        if dark:
+            done["problem"] = (f"The power is turned on again on {', '.join(dark)}, but the switch isn't giving any yet. Check those phones.")
+        elif compare(before, read_config(conn, switch["type"])[1]) != ([], []):
+            done["problem"] = done["problem"] or "The phones were restarted, but the config isn't exactly as it was. Check it before saving."
+    except Exception as exc:                                   # noqa: BLE001
+        why = str(exc) if isinstance(exc, (Lost, ValueError)) else sw.friendly_error(exc)
+        if not off:
+            done["problem"] = f"Lost the switch while restarting phones: {why}. No port was left without power."
+        elif _power_back_on(switch, login, timeout, off):
+            done["problem"] = f"Lost the switch while restarting phones: {why}. The app logged in again and turned the power back on."
+        else:
+            done["problem"] = (f"THE POWER MAY STILL BE OFF on {', '.join(i[1] for i in off)}: {why}. Log in and type "
+                               + "; ".join(f"{i[0]}, {i[2]}" for i in off) + ". Don't save the config before that.")
+    finally:
+        _close(conn)
+    return done
+
+
+def _power_back_on(switch, login, timeout, off):
+    """Log in again and turn the ports in `off` back on. True when they all are."""
+    for _ in range(3):
+        time.sleep(RECONNECT_S)
+        try:
+            conn = _connect(switch, login, timeout)
+        except Exception:                                      # noqa: BLE001 - not back yet
+            continue
+        try:
+            conn.config_mode()
+            _give_power(conn, off)
+            send_line(conn, "end")
+        except Exception:                                      # noqa: BLE001
+            pass
+        finally:
+            _close(conn)
+        if not off:
+            return True
+    return False
+
+
+def add_and_restart(switch, login, timeout, save, plan, ports):
+    """Voice VLAN check: change_one with `plan` (None: nothing to add), then restart what's on `ports`. The change is checked
+    and saved before any power goes off."""
+    r = change_one(switch, login, timeout, save, plan) if plan else _result(switch, "nochange")
+    if not ports or r["state"] not in ("changed", "nochange"):
+        return r
+    done = restart_power(switch, login, timeout, ports)
+    said = [r["detail"]] if r["detail"] and plan else []
+    if done["restarted"]:
+        said.append("Restarted: " + ", ".join(done["restarted"]) + ".")
+    if done["left"]:
+        said.append("Not restarted: " + "; ".join(done["left"]) + ".")
+    if done["problem"]:
+        said.append(("The voice VLAN is in" + (" and saved. " if r.get("saved") else ". ") if r["state"] == "changed" else "") + done["problem"])
+    state = "problem" if done["problem"] else r["state"] if r["state"] == "changed" else "restarted" if done["restarted"] else "skipped"
+    r.update(state=state, detail=" ".join(said), restarted=done["restarted"])
+    return r
+
+
+# ---------------------------------------------------------------------------
 # Move a switch: the startup config of a Catalyst (moveswitch.py works out what goes in it). The running config isn't
 # touched, so the login stays up. The file is written with tclsh, which works the same over telnet and SSH and needs
 # no file server.
@@ -743,7 +904,7 @@ class Job(analyzer.Job):
 STATES = {"ran": "done", "ready": "ready to change", "skipped": "left alone",
           "same": "the same", "differs": "different",
           "othertype": "another type of switch", "found": "found it", "notfound": "doesn't have it", "changed": "changed",
-          "prepared": "ready to move", "undone": "undone", "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
+          "restarted": "phones restarted", "prepared": "ready to move", "undone": "undone", "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
 
 
 def _log_result(job, r):
@@ -753,7 +914,7 @@ def _log_result(job, r):
         text += " and saved" if r.get("saved") else ", not saved on the switch"
     if r["state"] == "found" and len(r["hits"]) > 1:
         text += f" in {len(r['hits'])} places"
-    level = {"problem": "error", "unreachable": "error", "changed": "done", "prepared": "done", "undone": "done"}.get(r["state"], "info")
+    level = {"problem": "error", "unreachable": "error", "changed": "done", "restarted": "done", "prepared": "done", "undone": "done"}.get(r["state"], "info")
     job.log(f"{where}: {text}{'. ' + r['detail'] if r['detail'] else '.'}", level)
 
 
@@ -793,7 +954,7 @@ def run_job(job, chosen, logins, settings, work, changes, stop_on_problem, out_d
                     with job._lock:
                         job.results.append(r)
                     job.progress["done"] += 1
-                    worked = worked or r["state"] == "changed"
+                    worked = worked or r["state"] in ("changed", "restarted")
                     if r["state"] != "untouched":
                         _log_result(job, r)
                     # A switch that's just down changes nothing. A refused login could lock the account, so it stops.

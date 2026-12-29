@@ -1590,7 +1590,8 @@ def voice_download(run):
 
 def _picked_phones(payload):
     """({address: [{"port", "vlan"}]}, chosen switches, problems, notes) from {"run", "picks": [{"address", "port", "vlan"}]}.
-    Only ports that check said have no voice VLAN, on Catalysts still on the list."""
+    Only ports that check said have no voice VLAN, or whose phone isn't using it (vlan "": only a restart), on Catalysts
+    still on the list."""
     data = _voice_data(payload.get("run"))
     if not data:
         return {}, [], ["That check isn't saved any more. Check again."], []
@@ -1600,12 +1601,16 @@ def _picked_phones(payload):
     picks, problems, notes = {}, [], []
     for p in asked if isinstance(asked, list) else []:
         row = rows.get((str(p.get("address")), str(p.get("port")))) if isinstance(p, dict) else None
-        if not row or not row["fix"]:
+        if not row or not (row["fix"] or row["state"] == voicevlan.UNUSED):
             problems.append("A ticked port can't be changed from this check. Reload the page.")
             continue
         switch, where = listed.get(row["address"]), f"{row['switch']} {row['port']}"
         if not switch or switch["type"] not in voicevlan.FIXABLE:
             problems.append(f"{row['switch']} ({row['address']}) isn't on your switch list any more, or its type changed.")
+            continue
+        if not row["fix"]:                                     # it has a voice VLAN: only the phone needs a restart
+            if not any(x["port"] == row["port"] for x in picks.setdefault(row["address"], [])):
+                picks[row["address"]].append({"port": row["port"], "vlan": ""})
             continue
         typed, known = str(p.get("vlan", "")).strip(), data["vlans"].get(row["address"]) or []
         vlan = str(int(typed)) if re.fullmatch(r"[0-9]{1,4}", typed) else ""
@@ -1634,12 +1639,14 @@ def voice_preview():
         return jsonify({"ok": False, "problems": problems[:12]}), 400
     return jsonify({"ok": True, "notes": notes, "switches": [
         {"name": s["name"] or s["address"], "address": s["address"],
-         "ports": [{"port": p["port"], "line": voicevlan.line_for(p["vlan"])} for p in picks[s["address"]]]} for s in chosen]})
+         "ports": [{"port": p["port"], "line": voicevlan.line_for(p["vlan"]) if p["vlan"] else "",
+                    "restart": payload.get("restart") is True or not p["vlan"]} for p in picks[s["address"]]]} for s in chosen]})
 
 
 @app.post("/api/voice/send")
 def voice_send():
-    """{"run", "picks", login..., "save", "stop_on_problem", "confirm": true}. Followed at /api/config/job."""
+    """{"run", "picks", login..., "save", "restart" (the phones, by turning the power off and on), "stop_on_problem",
+    "confirm": true}. Followed at /api/config/job."""
     payload = request.json or {}
     with config_lock:
         if config_job.state == "running":
@@ -1652,12 +1659,18 @@ def voice_send():
         if problems:
             return jsonify({"ok": False, "problems": problems[:12]}), 400
         save = payload.get("save", True) is not False
-        n = sum(len(p) for p in picks.values())
-        job = configchange.Job("voice", f"Adding a voice VLAN to {n} port{'' if n == 1 else 's'} on "
-                                        f"{len(chosen)} switch{'' if len(chosen) == 1 else 'es'}")
+        everyone = payload.get("restart") is True
+        every = [p for here in picks.values() for p in here]
+        n, r = sum(bool(p["vlan"]) for p in every), sum(everyone or not p["vlan"] for p in every)
+        said = [f"Adding a voice VLAN to {n} port{'' if n == 1 else 's'}"] * bool(n) + [
+            f"{'restarting' if n else 'Restarting'} the phones on {r} port{'' if r == 1 else 's'}"] * bool(r)
+        job = configchange.Job("voice", f"{' and '.join(said)} on {len(chosen)} switch{'' if len(chosen) == 1 else 'es'}")
 
         def work(switch, login, timeout):
-            return configchange.change_one(switch, login, timeout, save, voicevlan.plan_add(picks[switch["address"]]))
+            here = picks[switch["address"]]
+            add = [p for p in here if p["vlan"]]
+            return configchange.add_and_restart(switch, login, timeout, save, voicevlan.plan_add(add) if add else None,
+                                                [p["port"] for p in here if everyone or not p["vlan"]])
         return _start_config(job, chosen, logins, payload, work, True)
 
 

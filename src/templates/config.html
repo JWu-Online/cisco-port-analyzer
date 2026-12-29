@@ -196,10 +196,10 @@
     var state = { switches: [], types: {}, ticked: {}, tool: "run", logNext: 0, timer: null, running: false, live: false };
     var KIND = { cisco_ios: "Catalyst", cisco_nxos: "Nexus", dell_powerconnect: "Dell", aruba_mas: "Aruba" };
     var STATE = { ran: "Done", found: "Has it", notfound: "Doesn't have it", changed: "Changed", nochange: "No change needed",
-                  problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched",
+                  problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched", restarted: "Phones restarted",
                   same: "Same", differs: "Different", othertype: "Another type",
                   ready: "Ready to change", skipped: "Left alone", prepared: "Ready to move", undone: "Undone" };
-    var ORDER = ["problem", "unreachable", "differs", "same", "othertype", "found", "ready", "skipped", "prepared", "undone", "changed", "ran", "nochange", "notfound", "untouched"];
+    var ORDER = ["problem", "unreachable", "differs", "same", "othertype", "found", "ready", "skipped", "prepared", "undone", "changed", "restarted", "ran", "nochange", "notfound", "untouched"];
     function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
     function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
     function el(tag, props, text) {

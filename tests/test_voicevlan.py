@@ -8,6 +8,7 @@ pretend switches whose config really changes.
 import ast
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -266,7 +267,7 @@ def web():
         send, pick = "/api/voice/send", {"address": at_a, "port": "Gi1/0/1", "vlan": "120"}
         body = {"run": run, "picks": [pick, dict(pick, address=at_b)]}
         r = T.post("/api/voice/preview", dict(T.LOGIN, **body)).get_json()
-        ok &= check("the preview shows each line", r["ok"] and r["switches"][0]["ports"] == [{"port": "Gi1/0/1", "line": "switchport voice vlan 120"}], r)
+        ok &= check("the preview shows each line", r["ok"] and r["switches"][0]["ports"] == [{"port": "Gi1/0/1", "line": "switchport voice vlan 120", "restart": False}], r)
         before = len(a.commands)
         for name, bad in (("without the confirm", {}), ("a port that isn't in the report", {"confirm": True, "picks": [dict(pick, port="Gi1/0/9")]}),
                           ("a port that has one", {"confirm": True, "picks": [dict(pick, port="Gi1/0/2")]}),
@@ -308,9 +309,165 @@ def web():
     return ok
 
 
+def restart_lab():
+    """(lab, add a switch with phones on Gi1/0/1, 2 and 4), with the waits cut short."""
+    C.POWER_OFF_S, C.POWER_BACK_S, C.RECONNECT_S, C.POWER_LINE_S = 0.1, 1, 0.1, 3
+    lab = T.Lab()
+
+    def add(name, config=CONFIG, **kw):
+        cli = lab.add(name, config, **kw)
+        cli.outputs.update({"show interfaces status": STATUS, "show mac address-table dynamic": MACS, "show vlan brief": VLANS})
+        cli.powered = [f"GigabitEthernet1/0/{n}" for n in (1, 2, 4)]
+        return cli
+
+    def restart(cli, *ports):
+        switch = next(dict(r) for r in lab.rows if r["name"] == cli.hostname)
+        return C.restart_power(switch, webapp.sw.Login("netops", "sw-pass", ""), 10, [f"Gi1/0/{p}" for p in ports])
+    return lab, add, restart
+
+
+def restarting():
+    ok = True
+    print("\nRestarting phones")
+    real = C.my_macs
+    ok &= check("this computer's own MAC addresses are found", real() and all(len(m) == 14 for m in real()), real())
+    lab, add, restart = restart_lab()
+    gi, quiet = "GigabitEthernet1/0/", CONFIG.replace(" description desk\n", " description desk\n power inline static max 15400\n")
+
+    a = add("SW-A")
+    mine = []
+    C.my_macs = lambda: set(mine)
+    try:
+        was = a.show()
+        got = restart(a, 1, 2)
+        sent = [c for c in a.commands if c.startswith("power inline")]
+        ok &= check("off, then on, and the config is as it was", got == {"restarted": ["Gi1/0/1", "Gi1/0/2"], "left": [], "problem": ""} and a.show() == was
+                    and sent == ["power inline never"] * 2 + ["power inline auto"] * 2, (got, sent))
+        ok &= check("nothing is saved for it", a.saves == 0)
+        s = add("SW-S", quiet)
+        was = s.show()
+        ok &= check("a port with its own power setting gets that one back", restart(s, 1) == {"restarted": ["Gi1/0/1"], "left": [], "problem": ""} and sorted(s.show().split("\n")) == sorted(was.split("\n")), s.show())
+        mine.append(PC)
+        n = len(a.commands)
+        got = restart(a, 1, 2)
+        ok &= check("the phone this computer is plugged into is left alone, the others aren't", got["restarted"] == ["Gi1/0/2"]
+                    and "this computer is plugged in there" in got["left"][0] and a.commands[n:].count("power inline never") == 1, got)
+        mine.clear()
+        a.powered = [f"{gi}1"]
+        got = restart(a, 2, 5, 99)
+        ok &= check("not powered by the switch, a trunk, a port that isn't there: left alone", not got["restarted"] and len(got["left"]) == 3
+                    and "isn't powering it" in got["left"][0] and "desk port" in got["left"][1] and "couldn't be found" in got["left"][2], got)
+        a.powered = [f"{gi}{n}" for n in (1, 2, 4)]
+        table = a.outputs.pop("show mac address-table dynamic")
+        got = restart(a, 1)
+        ok &= check("no MAC table: it can't tell where this computer is, so nothing goes off", not got["restarted"] and "couldn't be read" in got["left"][0], got)
+        a.outputs["show mac address-table dynamic"] = table
+    finally:
+        C.my_macs = real
+        lab.close()
+    return ok
+
+
+def restart_lost():
+    ok = True
+    print("\nLosing the switch while restarting phones")
+    C.my_macs = set
+    lab, add, restart = restart_lab()
+    a = add("SW-A")
+    try:
+        for line in ("power inline auto", "power inline never"):
+            was, a.drop_on = a.show(), line
+            real_do = a._do
+
+            def once(cmd, real_do=real_do):
+                try:
+                    return real_do(cmd)
+                except ConnectionResetError:
+                    a.drop_on = ""
+                    raise
+            a._do = once
+            got = restart(a, 1, 2)
+            a._do = real_do
+            ok &= check(f"the line drops at \"{line}\": it logs in again and turns the power on", a.show() == was and "turned the power back on" in got["problem"], got)
+        b = add("SW-B", drop_on="power inline auto")
+        got = restart(b, 1)
+        ok &= check("it can't get back in: it says so loudly, with what to type", "MAY STILL BE OFF on Gi1/0/1" in got["problem"]
+                    and "power inline auto" in got["problem"] and not got["restarted"] and b.saves == 0, got)
+        r = add("SW-R", refuse={"power inline never": "% Invalid input detected at '^' marker.\n"})
+        got = restart(r, 1)
+        ok &= check("a switch that refuses: nothing restarted", not got["restarted"] and "refused" in got["problem"], got)
+        slow = add("SW-SLOW")
+        real_states, calls = C._power_states, []
+
+        def states(conn):
+            calls.append(1)
+            now = real_states(conn)
+            return now if len(calls) == 1 else dict.fromkeys(now, "off")
+        C._power_states = states
+        got = restart(slow, 1)
+        C._power_states = real_states
+        ok &= check("no power afterwards: it says which phone to check", "isn't giving any yet" in got["problem"] and "Gi1/0/1" in got["problem"], got)
+
+    finally:
+        lab.close()
+    return ok
+
+
+def restart_web():
+    ok = True
+    print("\nRestarting, through the web app")
+    C.my_macs = set
+    lab, add, _restart = restart_lab()
+    real_read, snmpread.read = snmpread.read, lambda switch, creds, settings: snmpread._empty(switch, "No answer.")
+    T.F.save_login()
+    w = add("SW-W", CONFIG)
+    x = add("SW-X")
+    x.outputs["show mac address-table dynamic"] = MACS.replace(" 120    c81f", "  20    c81f")      # it has a voice VLAN and doesn't use it
+    lab.rows = [r for r in lab.rows if r["name"] in ("SW-W", "SW-X")]
+    lab.save()
+    at_w, at_x = lab.at("SW-W")[0], lab.at("SW-X")[0]
+    try:
+        job = checked({"scope": "", "read": "cli"})
+        state = {(r["switch"], r["port"]): r["state"] for r in job["data"]["rows"]}
+        ok &= check("a phone in another VLAN than its port's voice VLAN", state[("SW-X", "Gi1/0/2")] == "unused", state)
+        body = {"run": job["run"], "picks": [{"address": at_w, "port": "Gi1/0/1", "vlan": "120"}, {"address": at_x, "port": "Gi1/0/2", "vlan": ""}]}
+        r = T.post("/api/voice/preview", dict(T.LOGIN, **body)).get_json()
+        ok &= check("the review says which gets a line and which only a restart", [s["ports"] for s in r["switches"]]
+                    == [[{"port": "Gi1/0/1", "line": "switchport voice vlan 120", "restart": False}], [{"port": "Gi1/0/2", "line": "", "restart": True}]], r)
+        r = T.post("/api/voice/preview", dict(T.LOGIN, restart=True, **body)).get_json()
+        ok &= check("...and both restart when that's ticked", all(p["restart"] for s in r["switches"] for p in s["ports"]), r)
+        r = T.post("/api/voice/send", dict(T.LOGIN, **body))
+        ok &= check("no restart without the confirm", r.status_code == 400 and "power inline never" not in x.commands)
+        job = T.run("/api/voice/send", dict(body, confirm=True))
+        ok &= check("without it, a phone that got a voice VLAN isn't restarted", T.states(job) == {"SW-W": "changed", "SW-X": "restarted"}
+                    and "power inline never" not in w.commands and job["by"]["SW-X"]["restarted"] == ["Gi1/0/2"] and x.saves == 0, job)
+        job = T.run("/api/voice/send", dict(body, confirm=True, restart=True, picks=[{"address": at_x, "port": "Gi1/0/1", "vlan": "120"}]))
+        c = x.commands
+        save_at = max(i for i, t in enumerate(c) if t in ("write memory", "copy running-config startup-config"))
+        ok &= check("with it: added and saved first, then restarted", T.states(job) == {"SW-X": "changed"} and job["by"]["SW-X"]["saved"]
+                    and "Restarted: Gi1/0/1" in job["by"]["SW-X"]["detail"] and c.index("switchport voice vlan 120") < save_at
+                    < len(c) - 1 - c[::-1].index("power inline never") and "power inline never" not in x.startup, job)
+        job = T.run("/api/voice/send", dict(body, confirm=True, restart=True, picks=[{"address": at_w, "port": "Gi1/0/4", "vlan": "120"}]))
+        ok &= check("a port that couldn't get its voice VLAN isn't restarted", T.states(job) == {"SW-W": "problem"} and "power inline never" not in w.commands, job)
+    finally:
+        snmpread.read = real_read
+        lab.close()
+    return ok
+
+
+PARTS = {"web": web, "restarting": restarting, "restart_lost": restart_lost, "restart_web": restart_web}      # each in a process of its own, side by side
+
+
 def main():
+    if len(sys.argv) > 1:                            # one part, started below
+        return PARTS[sys.argv[1]]()
+    children = [subprocess.Popen([sys.executable, "-X", "utf8", __file__, part], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 encoding="utf-8", env=dict(os.environ, PA_DATA_DIR=tempfile.mkdtemp(prefix=f"pa-voice-{part}-"))) for part in PARTS]
     ast.parse((T.ROOT / "src/voicevlan.py").read_text(encoding="utf-8"), feature_version=(3, 9))
-    results = [finding(), judging(), sending(), web()]
+    results = [finding(), judging(), sending()]
+    for child in children:
+        print(child.communicate()[0], end="")
+        results.append(child.returncode == 0)
     print("\nALL PASSED" if all(results) else "\nSOME CHECKS FAILED")
     return all(results)
 

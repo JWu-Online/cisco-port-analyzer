@@ -78,6 +78,7 @@ class ConfigCLI(MockCLI):
         self.vendor, self.refuse, self.ripple, self.asks = vendor, refuse or {}, ripple or {}, asks or {}
         self.save_says, self.drop_on = save_says, drop_on
         self.in_config, self.section, self.question, self.saves = False, None, None, 0
+        self.powered = None                                   # the ports (full names) something draws power on, for show power inline
         self.tree = []                                        # [[line, [lines inside]]]
         inside = False
         for raw in config.strip("\n").splitlines():
@@ -126,8 +127,14 @@ class ConfigCLI(MockCLI):
 
     def _do(self, cmd):
         if cmd == self.drop_on:
+            self.in_config, self.section = False, None        # the next login starts fresh
             raise ConnectionResetError
         if not self.in_config:
+            if cmd == "show power inline" and self.powered is not None:
+                off = {h.split()[-1] for h, kids in self.tree if "power inline never" in kids}
+                return "Interface Admin  Oper       Power   Device              Class Max\n" + "".join(
+                    f"{p.replace('GigabitEthernet', 'Gi'):<9} {'never  off        0.0 ' if p in off else 'auto   on         5.9 '}    n/a                 2     30.0\n"
+                    for p in self.powered)
             if cmd in ("configure terminal", "config", "configure term"):
                 self.in_config = True
                 return "Enter configuration commands, one per line.  End with CNTL/Z.\n"
@@ -180,12 +187,12 @@ class ConfigCLI(MockCLI):
             return ""
         if body is not None:
             # A setting with one value: the new one replaces the old
-            stem = next((s for s in ("switchport access vlan", "switchport voice vlan", "switchport mode", "description",
+            stem = next((s for s in ("switchport access vlan", "switchport voice vlan", "switchport mode", "description", "power inline",
                                      "switchport trunk native vlan", "switchport trunk allowed vlan")
                          if cmd.startswith(s + " ") and not cmd.startswith(s + " add ")), None)
             if stem:
                 body[:] = [t for t in body if not t.startswith(stem + " ")]
-            if cmd not in body:
+            if cmd not in body and cmd != "power inline auto":      # the default isn't shown
                 body.append(cmd)
         elif cmd not in [t[0] for t in self.tree]:
             self.tree.append([cmd, []])
