@@ -586,10 +586,10 @@ def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
     touched, text = False, ""
     want = mv.plain(plan["lines"])
 
-    def out(state, detail):
-        return _result(switch, state, detail, removed=plan["removed"], added=plan["added"], _before=text)
+    def out(state, detail, notes=()):
+        return _result(switch, state, detail, removed=plan["removed"], added=plan["added"], notes=list(notes), _before=text)
 
-    def put_back(why):
+    def put_back(why, notes):
         try:
             problem = _save(conn, switch["type"])
             now = mv.loose(mv.config_lines(conn.send_command("show startup-config", read_timeout=CONFIG_TIMEOUT)))
@@ -597,7 +597,7 @@ def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
         except Exception:                                      # noqa: BLE001
             good = False
         return out("problem", why + (" The app saved the running config again, so the switch is back to how it was." if good else
-                                     " DON'T RESTART OR UNPLUG IT: its startup config may be wrong. Log in and run \"write memory\"."))
+                                     " DON'T RESTART OR UNPLUG IT: its startup config may be wrong. Log in and run \"write memory\"."), notes)
     try:
         text, _ents = read_config(conn, switch["type"])
         if mv.plain(mv.config_lines(text)) != mv.plain(mv.config_lines(facts["_text"])):
@@ -609,7 +609,8 @@ def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
         _tcl(conn, f'set f [open "{MOVE_FILE}" w+]')           # says the file's handle, or why it couldn't
         bad = bool(_tcl(conn, 'puts -nonewline $f ""'))        # says nothing when the file is open
         for line in [] if bad else tcl_lines(mv.sections(plan["lines"])):
-            if _tcl(conn, line):
+            said = _tcl(conn, line)
+            if said:
                 bad = True
                 break
         _tcl(conn, "close $f")
@@ -621,7 +622,8 @@ def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
             right = False
         if not right:
             _press_enter(conn, f"delete /force {MOVE_FILE}")
-            return out("problem", "The file on the switch didn't come out right, so it wasn't used. The switch is as it was.")
+            return out("problem", "The file on the switch didn't come out right, so it wasn't used. The switch is as it was.",
+                       ([f"The switch said: {mask_secrets(said)[:200]}"] if bad and said else []) + mv.came_out_wrong(want, wrote))
         say("The file is right. Copying it over the startup config...")
         touched = True
         said = _press_enter(conn, f"copy {MOVE_FILE} startup-config")
@@ -632,7 +634,7 @@ def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
         except ValueError:
             right = False
         if not right:
-            return put_back("The startup config didn't come out right.")
+            return put_back("The startup config didn't come out right.", mv.came_out_wrong(want, now))
         return out("prepared", "It's ready to move. Don't save its config (write memory) before you unplug it.")
     except Exception as exc:                                   # noqa: BLE001
         why = str(exc) if isinstance(exc, (Lost, ValueError)) else sw.friendly_error(exc)

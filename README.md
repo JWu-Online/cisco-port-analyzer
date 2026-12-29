@@ -385,12 +385,14 @@ Click **Move a switch** on the home page to give a **Cisco Catalyst** the addres
 
 1. Reads the config again. If it changed since step 1, nothing is sent.
 2. Writes the new config in a file on the switch, reads the file back, and compares it.
-3. Copies it over the startup config, reads that back too, and deletes the file. If it isn't right, the app saves the running config again, which puts things back.
+3. Copies it over the startup config, reads that back too, and deletes the file. If it isn't right, the app saves the running config again, which puts things back, and shows which lines came out wrong.
 
 **4. Move it.** Under **Prepared moves**:
 
 - **Still ready?** Press it right before you unplug the switch. It says so if somebody saved the config (`write memory`) since, which erases the prepared one.
-- **Report of the changes** lists every line the app changed in the config: what it is, where, before and after. **Print / Save PDF** prints it with the warning label on top, so you can tape it on the switch.
+- **Report of the changes** lists every line the app changed in the config: what it is, where, before and after. **Print / Save PDF** prints it with the warning label on top, so you can tape it on the switch. Below the changes it lists:
+  - **Not copied, or left for you**: what a config never shows (SNMPv3 users, SSH keys), what the app left out (port security's learned addresses), and what it didn't change (old building addresses, other interfaces' addresses, ports in VLAN 1, descriptions that name an old VLAN number), each with what to do.
+  - **Lines the switch didn't take**: a switch can refuse a line when it starts. **Check after the move** compares its config with the prepared one, and the missing lines are listed here to type by hand. A wrong password isn't noticed, because passwords are hidden in what's saved.
 - **Undo** saves the running config again, so the switch restarts as it is now.
 - **Check after the move** logs in at the new address and checks the name, address, VLANs, uplink and gateway. Then you can update your switch list with one click.
 
@@ -409,7 +411,7 @@ Good to know:
 - **Bring a console cable**, and know a local login. A TACACS or RADIUS server has to know the new address.
 - **The other end of the uplink** has to allow the new management VLAN. The app can't check that for you.
 - Ports in VLAN 1 stay in VLAN 1. Access lists that name old addresses are listed, not changed.
-- The full config has passwords in it, so it stays in memory and is never saved on the PC. `data\moves` keeps what you filled in and the changed lines, with passwords hidden.
+- The full config has passwords in it, so it stays in memory and is never saved on the PC. `data\moves` keeps what you filled in, the changed lines and the new config, all with passwords hidden.
 - It's been tested only on pretend switches. Try it on a spare one of each model first: prepare it, unplug it, and see that it comes back right.
 
 ## Names and locations filled in from the switches

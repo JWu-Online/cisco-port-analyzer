@@ -184,6 +184,29 @@ def planning():
     old = M.changes_of({"removed": p["removed"], "added": p["added"]})
     ok &= check("a move saved before there was a report still has one", len(old) == len(p["removed"]) + len(p["added"]))
 
+    print("\nWhat's left to do by hand")
+    def by_hand(plan):
+        return {m["what"].split(",")[0]: m for m in plan["manual"]}
+    m = by_hand(p)
+    ok &= check("old addresses, SSH keys, port security, words with an old VLAN", set(m) == {"SSH keys", "Port security addresses", "Addresses from the old building",
+                "Names and descriptions with an old VLAN number"}, list(m))
+    ok &= check("...each with its lines and where they are", m["Addresses from the old building"]["lines"] == [{"section": "ip access-list standard SNMP-Access",
+                "line": "permit 127.0.0.0 0.0.0.255"}] and [e["line"][:21] for e in m["Names and descriptions with an old VLAN number"]["lines"]] == ["description desk vlan"], m)
+    more = by_hand(M.build(facts(CONFIG.replace("interface Vlan1\n no ip address\n shutdown", "interface GigabitEthernet1/0/3\n switchport mode access\n!\ninterface Vlan1\n ip address 10.77.0.1 255.255.255.0")
+                                 .replace("snmp-server community", "snmp-server group NMS v3 priv\nsnmp-server community")), form()))
+    ok &= check("SNMPv3 users, another address, ports in VLAN 1", more["SNMPv3 users"]["lines"][0]["line"] == "snmp-server group NMS v3 priv"
+                and more["Its other addresses"]["lines"] == [{"section": "interface Vlan1", "line": "ip address 10.77.0.1 255.255.255.0"}]
+                and [e["line"] for e in more["Ports in VLAN 1"]["lines"]] == ["interface GigabitEthernet1/0/3"], more)
+    ok &= check("words: VLAN numbers that aren't an old one don't count", [M._names_old_vlan(ln, [20]) for ln in
+                (" name VLAN0020", " description vlan 200", " description 20 desks", "ip access-group VLAN20_IN in", "interface Vlan20", "vlan 20-30", "hostname VLAN20")]
+                == [True, False, False, True, False, False, False])
+    ok &= check("its warnings are all still on the review", all(x["text"] in p["warnings"] for x in p["manual"] if x["text"]))
+    want = M.plain(p["lines"])
+    said = M.came_out_wrong(want, new.replace(" name Staff", " name Stff").replace("0822455D0A16", "0822455D0A17"))
+    ok &= check("a bad copy says which lines, without the passwords", any("Didn't come out: name Staff" in x for x in said) and any("instead: name Stff" in x for x in said)
+                and "0822455" not in str(said), said)
+    ok &= check("...or that it stopped partway", "stopped writing partway" in str(M.came_out_wrong(want, new[:300])))
+
     kept = M.build(f, form(drop_sticky=False, vlans=[dict(v, new=v["old"], name="") for v in FORM["vlans"] if v["old"]], management_vlan="99"))
     ok &= check("numbers left alone stay exactly as they were", " switchport trunk allowed vlan 20,30,99" in kept["lines"] and not kept["stops"], kept["stops"])
 
@@ -271,6 +294,16 @@ def on_a_switch():
         s.cli.outputs = dict(OUTPUTS, **{"show vlan brief": "1    default active\n30   Staff active\n45   NewLab active\n60   Cameras active\n199  Mgmt active\n"})
         moved = M.check_one(dict(s.row, name="NEW-SW"), LOGIN, 20, move)
         out["after the move: all good"] = (moved["state"] == "ran" and all(c["ok"] for c in moved["checks"]) and not moved["notes"], moved)
+        out["...and no line is missing"] = (moved["_after"]["missing"] == moved["_after"]["extra"] == [], moved["_after"])
+        whole = s.cli.running
+        s.cli.running = whole.replace(" switchport voice vlan 45\n", "").replace("line vty 0 15", "ip http server\nline vty 0 15")
+        lost = M.check_one(dict(s.row, name="NEW-SW"), LOGIN, 20, move)
+        out["after the move: a line the switch didn't take"] = (lost["state"] == "ran" and "1 line " in str(lost["notes"]) and lost["_after"]["missing"] ==
+            [{"section": "interface GigabitEthernet1/0/1", "line": "switchport voice vlan 45"}] and [e["line"] for e in lost["_after"]["extra"]] == ["ip http server"], lost)
+        s.cli.running = whole.replace("31312F30", "AAAAAAAA")
+        out["a new certificate isn't a missing line"] = (M.check_one(dict(s.row, name="NEW-SW"), LOGIN, 20, move)["_after"]["missing"] == [], "")
+        s.cli.running = whole
+        out["a move saved before this can still be checked"] = (M.check_one(dict(s.row, name="NEW-SW"), LOGIN, 20, {k: v for k, v in move.items() if k != "lines"})["state"] == "ran", "")
         s.cli.ping_ok, s.cli.outputs = set(), OUTPUTS
         moved = M.check_one(dict(s.row, name="NEW-SW"), LOGIN, 20, move)
         out["after the move: no gateway and missing VLANs are found"] = (moved["state"] == "problem" and [c["ok"] for c in moved["checks"]] == [True, True, False, False, True], moved)
@@ -278,12 +311,14 @@ def on_a_switch():
     def garbled():
         s = Pretend(garble="Staff")
         r = s.prepare()
+        out["...and says which line"] = ("Didn't come out: name Staff" in str(r["notes"]), r["notes"])
         out["the file comes out wrong: it's not used, and deleted"] = (r["state"] == "problem" and "wasn't used" in r["detail"] and s.cli.startup == CONFIG
                                                                        and not s.cli.flash and not any(c.startswith("copy") for c in s.cli.commands), r["detail"])
 
     def bad_copy():
         s = Pretend(after_copy=lambda text: text[:400])
         r = s.prepare()
+        out["...and says what was wrong"] = ("partway" in str(r["notes"]), r)
         out["the startup config comes out wrong: put back"] = (r["state"] == "problem" and "back to how it was" in r["detail"] and s.cli.startup == CONFIG, r["detail"])
 
     def dropped():
@@ -315,7 +350,7 @@ def on_a_switch():
         t.join()
     for label, (fine, detail) in out.items():
         results.append(check(label, fine, detail))
-    return all(results) and check("every pretend switch was tried", len(results) == 18, len(results))
+    return all(results) and check("every pretend switch was tried", len(results) == 24, len(results))
 
 
 def through_the_app():
@@ -353,6 +388,8 @@ def through_the_app():
     page = T.get(report).get_data(as_text=True)
     ok &= check("the report: the label, before and after, no password", label in page and "hostname OLD-SW" in page and "hostname NEW-SW" in page
                 and "interface Vlan99" in page and not any(x in page for x in SECRETS), page)
+    ok &= check("...and what's left to do by hand", "Addresses from the old building" in page and "SSH keys" in page and "Not known yet" in page
+                and page.count("permit 127.0.0.0") == 1, page)
     ok &= check("a report that isn't there", T.get("/move/report/20200101-000000").status_code == 404 and T.get("/move/report/..").status_code == 404)
     ok &= check("still ready?", T.states(T.run("/api/move/ready", run)) == {"OLD-SW": "ran"})
     ok &= check("undo needs confirm", T.post("/api/move/undo", dict(T.LOGIN, **run)).status_code == 400 and s.cli.saves == 0)
@@ -366,6 +403,12 @@ def through_the_app():
     s.cli.outputs = dict(OUTPUTS, **{"show vlan brief": "1    default active\n30   Staff active\n45   NewLab active\n60   Cameras active\n199  Mgmt active\n"})
     ok &= check("a good check after the move takes the label off too", T.states(T.run("/api/move/check", run)) == {"NEW-SW": "ran"}
                 and T.get("/api/move/runs").get_json()["waiting"] == [] and "Moved." in T.get(report).get_data(as_text=True))
+    ok &= check("...and the check's comparison is kept for the report", "Not known yet" not in T.get(report).get_data(as_text=True)
+                and M.load_move(webapp.MOVES_DIR, run["run"])[1]["after"]["missing"])
+    M.write_move(folder, dict(move, status="moved", after={"when": "2026-12-29 10:00", "missing": [{"section": "interface Vlan199", "line": "ip helper-address 10.1.1.1"}], "extra": []}))
+    ok &= check("the report lists the lines it didn't take", "1 missing" in T.get(report).get_data(as_text=True) and "ip helper-address 10.1.1.1" in T.get(report).get_data(as_text=True))
+    M.write_move(folder, {k: v for k, v in move.items() if k not in ("manual", "lines", "changes")})
+    ok &= check("a move from before this still opens", "prepared before the app kept this list" in T.get(report).get_data(as_text=True))
     M.write_move(folder, move)
     ok &= check("the switch list gets the new address, name and place", T.post("/api/move/list", run).get_json()["ok"]
                 and webapp.load_switches()[0] == dict(s.row, address="10.9.0.5:" + address.split(":")[1], name="NEW-SW", location="New building", building="N"),

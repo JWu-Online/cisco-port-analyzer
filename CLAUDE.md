@@ -170,6 +170,8 @@ from DHCP).
   - Every step is a config job (`/api/config/job`); only prepare and undo are kept in `data/config`. The moves are in `data/moves`.
   - The report (`/move/report/<run>`, `move_report.html`) shows `changes`, which `new_lines` notes as it makes each change. Don't work it
     out from `compare`: when 20 becomes 30 and 30 becomes 45, `vlan 30` looks unchanged. A new kind of change needs its `note`.
+  - The report's by-hand list is `build`'s `manual` (`by_hand` also adds the review's warning, and the report doesn't repeat that one). Something new
+    that a config doesn't show or the app doesn't change goes there. `check_one` compares with `move["lines"]` (masked, `_kept`): `not_taken`.
   - Saving the config erases a prepared move, so every page that can save shows the label (`static/moving.js`, `moveswitch.waiting`).
 
 ## Planned next: a network monitor (idea only, nothing built)
