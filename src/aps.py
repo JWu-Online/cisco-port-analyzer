@@ -151,7 +151,8 @@ def switch_read(switch, facts):
             "problem": facts.get("problem", ""), "ports": facts.get("ports", {}),
             "neighbors": facts.get("neighbors", []), "macs": facts.get("macs", []), "arp": facts.get("arp", {}),
             "lldp_ok": facts.get("lldp_ok", True), "macs_ok": facts.get("macs_ok", True),
-            "mac_problem": facts.get("mac_problem", ""), "read_by": "SNMP"}
+            "mac_problem": facts.get("mac_problem", ""), "voice_ok": facts.get("voice_ok", False),
+            "vlans": sorted(facts.get("vlan_names", {})), "read_by": "SNMP"}
 
 
 def _port_info(read, port):
@@ -275,10 +276,10 @@ def needs_login(read):
     return bool(read["problem"]) or (not read["macs"] and not read["macs_ok"])
 
 
-def collect_cli(switch, login, timeout=20):
-    """Log in once and run `show` commands only. A command the switch doesn't know gives ''."""
+def collect_cli(switch, login, timeout=20, more=None):
+    """Log in once and run `show` commands only. A command the switch doesn't know gives ''. more: {key: commands to try}."""
     vendor = switch["type"]
-    commands = {**lldp.COMMANDS[vendor], "macs": portdocs.MAC_COMMANDS[vendor], "arp": ARP_COMMANDS[vendor]}
+    commands = {**lldp.COMMANDS[vendor], "macs": portdocs.MAC_COMMANDS[vendor], "arp": ARP_COMMANDS[vendor], **(more or {})}
     if vendor in POWER_COMMANDS:
         commands["power"] = POWER_COMMANDS[vendor]
     outputs = {}
@@ -286,7 +287,7 @@ def collect_cli(switch, login, timeout=20):
         outputs["prompt"] = sw.prompt_name(conn)
         for key, tries in commands.items():
             _, outputs[key] = sw.run_first_working(conn, list(tries),
-                                                   read_timeout=300 if key in ("macs", "lldp", "cdp", "interfaces") else 120)
+                                                   read_timeout=300 if key in ("macs", "lldp", "cdp", "interfaces", "config") else 120)
         outputs["location"] = sw.read_location(conn, vendor)
     return outputs
 
@@ -405,10 +406,11 @@ def load_data(folder):
     return json.loads((Path(folder) / "data.json").read_text(encoding="utf-8"))
 
 
-def read_all(job, title, chosen, snmp, settings, debug_dir=None, logins=None, needs=needs_login, about=None):
+def read_all(job, title, chosen, snmp, settings, debug_dir=None, logins=None, needs=needs_login, about=None,
+             login_read=read_cli):
     """Read the chosen switches over SNMP: [switch_read()], the ones that failed with their problem. With `logins`, log in
     (show commands only) to the ones that needs(read) picks out. about(read) is what the log says for a switch that was
-    read. Shared with Port descriptions. When the job is stopped, only what was read so far comes back."""
+    read. Shared with Port descriptions and Voice VLAN check (login_read: how it reads one by logging in). When the job is stopped, only what was read so far comes back."""
     import snmpread
     job.progress = {"done": 0, "total": len(chosen)}
     job.log("Reading over SNMP (no logins)." if not logins else
@@ -450,7 +452,7 @@ def read_all(job, title, chosen, snmp, settings, debug_dir=None, logins=None, ne
                 if job.stop_requested.is_set():
                     return read, None
                 switch = by_address[read["address"]]
-                return read, read_cli(switch, logins[switch["protocol"]], timeout)
+                return read, login_read(switch, logins[switch["protocol"]], timeout)
 
             with ThreadPoolExecutor(max_workers=int(settings.get("parallel", 10))) as pool:
                 for fut in as_completed([pool.submit(login_one, r) for r in again]):
@@ -513,7 +515,7 @@ def _log_read(job, read, about, kept, will_log_in):
     msg = f"{where}{how}: " + (about(read) if about else
                                f"{heard} AP announcement{'' if heard == 1 else 's'}, {len(read['macs'])} MAC addresses.")
     if will_log_in:
-        msg += " No MAC address table over SNMP." + later
+        msg += (" No MAC address table over SNMP." if needs_login(read) else " Not everything came over SNMP.") + later
     job.log(msg + saved, "warn" if will_log_in else "info")
 
 

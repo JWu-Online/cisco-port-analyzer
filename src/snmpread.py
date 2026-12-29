@@ -78,7 +78,7 @@ def _empty(switch, problem=""):
             "uptime_s": None, "uptime_ticks": None, "chassis_mac": "", "hardware": [], "members": [],
             "ports": {}, "vlan_names": {}, "poe_budget": {}, "config_changed_s": None,
             "neighbors": [], "macs": [], "arp": {}, "macs_ok": True, "mac_problem": "", "lldp_ok": True,
-            "missing": [], "problem": problem}
+            "missing": [], "voice_ok": False, "problem": problem}      # voice_ok: the voice (or tagged) VLANs were read
 
 
 _LABELS = {SNMP_ENGINE_TIME: "Engine time", LLDP_LOC_CHASSIS_ID: "Chassis ID", LLDP_LOC_CHASSIS_SUBTYPE: "Chassis ID",
@@ -273,6 +273,7 @@ def _read_vlans(walk, facts, by_if, missing):
     trunk = {i for i, v in _by_index(walk(VLAN_TRUNK_STATUS)).items() if v == 1}
     if access or trunk:                                                    # Cisco's own VLAN MIBs
         voice = _by_index(walk(VM_VOICE_VLAN))
+        facts["voice_ok"] = bool(voice)
         unknown = []
         for i, port in by_if.items():
             if i in trunk:
@@ -299,6 +300,7 @@ def _read_vlans(walk, facts, by_if, missing):
     def to_ifindex(bport):
         return bridge.get(bport, bport if not bridge else None)
 
+    facts["voice_ok"] = bool(egress and untagged)
     tagged = {}
     if egress and not untagged:
         _note(missing, "vlans", "Tagged VLANs (no untagged-port table answered, so trunks can't be told apart)")

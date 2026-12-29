@@ -87,6 +87,14 @@ GROUPS = [
             _f("Rename ports", "/descriptions", "Tick the ports in a report, and their descriptions are updated.",
                "rename relabel label fix update change set description descriptions bulk interface port ports"),
         ]},
+        {"title": "Voice VLAN check", "href": "/voice", "about": "Find Avaya phones on ports with no voice VLAN, and add it.", "features": [
+            _f("Find phones on ports with no voice VLAN", "/voice", "Every port with an Avaya phone, on the whole network, one building or one switch.",
+               "avaya phone phones voip ip telephone telephones voice vlan vlans missing without wrong check audit port ports call calls"),
+            _f("Add a voice VLAN to ports", "/voice#runsTitle", "Open a report, tick the ports, and look over the lines before they're sent.",
+               "avaya phone phones voip voice vlan add set fix configure missing port ports bulk"),
+            _f("Change the phone MAC prefixes", "/voice#prefixTitle", "The Avaya MAC prefixes it looks for.",
+               "oui vendor maker prefix prefixes missing avaya phone"),
+        ]},
         {"title": "Move a switch", "href": "/move", "about": "Get a switch ready for another building before you unplug it.", "features": [
             _f("Change a switch's IP address and VLANs for a move", "/move", "It keeps working now, and starts with the new settings after you move it.",
                "move building relocate ip address management gateway mask vlan vlans hostname rename startup config remote readdress renumber"),

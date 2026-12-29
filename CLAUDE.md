@@ -18,7 +18,8 @@ Network map (these five read over read-only SNMP by default, or log in when "Log
 Access points (which switch and port each AP is on; SNMP, plus a login only to the switches SNMP couldn't read when
 "SNMP, then log in where SNMP can't" is picked), Config change (run typed commands, or find a config line and remove it, compare
 switches with a reference one, or copy a port's settings to other ports; always logs in), Port descriptions (what each should say, trunks
-or one switch; the ticked ones are updated through Config change's engine), Move a switch (puts the new building's config in a
+or one switch; the ticked ones are updated through Config change's engine), Voice VLAN check (ports with an Avaya phone and no voice VLAN; the ticked
+ones get it through Config change's engine), Move a switch (puts the new building's config in a
 Catalyst's startup config, so it comes up right after the move), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
@@ -89,11 +90,11 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_moveswitch.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_voicevlan.py`, `test_moveswitch.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
-- **Pages with made-up data** (no switches needed): `/topology/demo`, `/topology/all/demo` (`?style=color`), `/lldp/demo`, `/network/demo`, `/tracker/demo`, `/descriptions/demo` (`?kind=ports`).
+- **Pages with made-up data** (no switches needed): `/topology/demo`, `/topology/all/demo` (`?style=color`), `/lldp/demo`, `/network/demo`, `/tracker/demo`, `/descriptions/demo` (`?kind=ports`), `/voice/demo`.
   Check page changes with a browser screenshot, in light and dark mode.
 
 ## The network (facts the code depends on)
@@ -160,6 +161,12 @@ from DHCP).
     to a switch where a description isn't what the report showed. The picks name a saved report, and `old` comes from it, never the page.
   - Every generated name goes through `tidy` and every typed one through `clean`: `?`, quotes and line breaks never reach a switch.
   - Order: computers, unknown devices, access points, phones last. On a port with a switch only the switch counts.
+- **Voice VLAN check** (`voicevlan.py`, `/api/voice/*`):
+  - Reads through `aps.read_all`, with its own login reader (`read_login`: it also needs the config). `facts["voice_ok"]` says the voice VLAN table
+    really answered. Without it the result is "Can't tell", never "No voice VLAN".
+  - A phone seen in a VLAN that isn't the port's own has a voice VLAN from somewhere (network-policy profiles don't show over SNMP).
+  - Fixing is a config job of kind `voice`, Catalyst only: `plan_add` reads each port's config first (`_in_the_way`) and sends nothing to a switch
+    where a ticked port isn't a plain desk port.
 - **Move a switch** (`moveswitch.py`, `/api/move/*`, Catalyst only):
   - Never touches the running config. `configchange.prepare_one` writes the whole new config to `flash:pa-move.cfg` with tclsh (`tcl_lines`
     escapes `?`, `$`, `[`, `|` and a banner's Ctrl-C), reads it back, copies it over startup-config and reads that back. Not exactly right =
@@ -254,6 +261,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   (ports numbered from 0) is tested only with made-up tables.
 - **Port descriptions**: the names and ports are only from made-up tables. Unproven: how each vendor sends its LLDP port id, and a
   Dell's or Aruba's quotes around a description with spaces.
+- **Voice VLAN check**: tested only with made-up tables. Unproven: that vmVoiceVlan answers on each Catalyst model, what an Avaya phone sends over
+  LLDP (its `AVX` + half a MAC name is from memory; the MAC prefixes were checked against two copies of the IEEE list), and how long a phone takes to change VLANs.
 - **Config change** (with Compare and Copy ports) is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Move a switch** is tested only with a pretend Catalyst. Unproven: tclsh on each model (2960 LAN Base above all), `more` on the file, that a

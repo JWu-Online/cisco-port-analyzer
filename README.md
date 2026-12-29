@@ -371,6 +371,37 @@ Good to know:
 - A Dell takes 64 characters. A longer list is cut and says how many more there are.
 - Reports are saved in `data\descriptions`, with a CSV. Updates are also on the Config change page under **Earlier runs**, with each switch's config from before.
 
+## Voice VLAN check
+
+Click **Voice VLAN check** on the home page to find **Avaya phones on ports with no voice VLAN**, and add it to the ones you pick. Checking only looks. Nothing changes until you tick ports, look over the exact lines, and click **Add it**.
+
+**1. Pick the switches:** all of them, one building or one switch. Then **Read with** SNMP (no login), or SNMP and then a login only to the switches SNMP couldn't read.
+
+**How a phone is found:** it says so itself (LLDP or CDP), or the port has a MAC address that starts with one of Avaya's prefixes. The list is at the bottom of the page and you can change it. A phone that doesn't say who made it is kept and marked **maker not known**. Phones of another make, like Cisco, are left out and counted.
+
+**2. Open the report.** Each port with a phone gets a result:
+
+| Result | What it means |
+|---|---|
+| **No voice VLAN** | The phone shares the computers' VLAN. This is the one to fix |
+| **Phone isn't using it** | The port has a voice VLAN, but the phone was only seen in another VLAN. Restart the phone, and check that LLDP is on |
+| **Port is in the phone VLAN** | There's no voice VLAN, but the port's own VLAN is the phone one. The phone works |
+| **Can't tell** | It's a trunk port, or the switch didn't give its voice VLANs |
+| **Has a voice VLAN** | Nothing to do |
+
+**3. Tick the ports to fix.** The number in the box is the voice VLAN the switch's other ports use. If none has one, it's the one the building's other switches use, when this switch has that VLAN. Check it, and change it if it's wrong.
+
+**4. Log in and add it.** You see every line first (`switchport voice vlan 120`). It does one switch, and when that worked, five at a time. Each switch is read again afterwards, and it's saved only when the line is there and nothing else changed.
+
+Good to know:
+
+- **The phone drops off for a minute or two** while it changes VLANs. If it doesn't change by itself, unplug it and plug it back in.
+- **An Avaya phone learns its voice VLAN over LLDP** (or from DHCP). On a Catalyst, LLDP is off until `lldp run`. The report says so when a switch with phones heard nothing over LLDP.
+- **The voice VLAN has to be allowed on the uplink too.** The app doesn't check that. If other phones on the switch work, it's fine.
+- **Only Catalysts can be fixed from here.** Dell, Aruba and Nexus switches are checked, and you set those ports by hand or with **Copy ports** on [Config change](#config-change). With a login, an Aruba's voice VLANs can't be read, so it says **Can't tell**.
+- **Some ports are never changed:** trunks, bundles, routed ports, ports that get their voice VLAN from a network-policy profile, and ports with port security for fewer than 3 devices (the phone counts in both VLANs, so the port could shut down). If one of those is ticked, nothing is sent to that switch, and it says which port to untick.
+- A phone that's unplugged can't be seen. Reports are saved in `data\voice`, with a CSV.
+
 ## Move a switch
 
 Click **Move a switch** on the home page to give a **Cisco Catalyst** the address and VLANs it needs in another building **while you can still reach it**.
@@ -396,7 +427,7 @@ Click **Move a switch** on the home page to give a **Cisco Catalyst** the addres
 - **Undo** saves the running config again, so the switch restarts as it is now.
 - **Check after the move** logs in at the new address and checks the name, address, VLANs, uplink and gateway. Then you can update your switch list with one click.
 
-**Don't save the config on a prepared switch.** `write memory` or `copy running-config startup-config` erases the new config, and the switch starts with its old address and VLANs in the new building. A warning label says so, with the switch's name, on this page, on the report, and on Config change and Port descriptions (they save too: leave that switch out, or untick the Save box). The label goes away when you undo the move, when **Check after the move** finds everything right, when you update your switch list, or when you delete the move's record. The app can't stop somebody from saving in PuTTY, so press **Still ready?** before you unplug it.
+**Don't save the config on a prepared switch.** `write memory` or `copy running-config startup-config` erases the new config, and the switch starts with its old address and VLANs in the new building. A warning label says so, with the switch's name, on this page, on the report, and on Config change, Port descriptions and Voice VLAN check (they save too: leave that switch out, or untick the Save box). The label goes away when you undo the move, when **Check after the move** finds everything right, when you update your switch list, or when you delete the move's record. The app can't stop somebody from saving in PuTTY, so press **Still ready?** before you unplug it.
 
 **What stops it:**
 
@@ -564,7 +595,7 @@ Everything is plain text or JSON (UTF-8), so it can be read without the app. Swi
 
 ## Your data
 
-Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Port descriptions reports, prepared moves, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
+Your switch list, settings, saved reports, Stack topology drawings, Port documentation CSVs, LLDP neighbor runs, Network maps, Config change runs, Port descriptions and Voice VLAN check reports, prepared moves, Device tracker scans and any debug output live in the `data` folder next to the app. Git ignores that folder, so none of it ends up on GitHub, and updating the app never touches it.
 
 ### Deleting saved runs
 
@@ -575,7 +606,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 - **Runs** on LLDP neighbors
 - **Maps** on Network map
 - **Scans** on Device tracker
-- **Reports** on Port descriptions
+- **Reports** on Port descriptions and Voice VLAN check
 - **Prepared moves** on Move a switch (only the record: use **Undo** to change the switch back)
 - **Earlier runs** on Config change (deleting one also deletes its copy of each switch's config from before)
 
@@ -640,6 +671,7 @@ topobook.py         Every switch in one PDF: draws each switch, the combined pag
 aps.py              Access points: finding them (announced, or by MAC maker past the uplinks), the port checks, the CSV, the made-up building
 configcompare.py    Config change's Compare: what's different between a reference switch's config and each other one (looks only)
 portdesc.py         Port descriptions: what each should say, right or wrong, the report, and what to send for the ticked ports
+voicevlan.py        Voice VLAN check: finding Avaya phones, whether their port has a voice VLAN, the report, and the line to send
 moveswitch.py       Move a switch: the new config, what stops it, and the check after the move
 portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
@@ -680,6 +712,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_configcompare.py
 .venv\Scripts\python tests\test_portcopy.py
 .venv\Scripts\python tests\test_portdesc.py
+.venv\Scripts\python tests\test_voicevlan.py
 .venv\Scripts\python tests\test_moveswitch.py
 .venv\Scripts\python tests\test_home.py
 .venv\Scripts\python tests\test_themes.py

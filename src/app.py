@@ -39,6 +39,7 @@ import topobook
 import topology
 import tracker
 import tracker_demo
+import voicevlan
 
 APP_DIR = Path(__file__).resolve().parent.parent       # the main folder: data/ is there, this file is in src/
 DATA_DIR = Path(os.environ.get("PA_DATA_DIR", APP_DIR / "data"))
@@ -54,13 +55,15 @@ APS_DIR = DATA_DIR / "aps"
 CONFIG_DIR = DATA_DIR / "config"
 DESC_DIR = DATA_DIR / "descriptions"
 MOVES_DIR = DATA_DIR / "moves"
+VOICE_DIR = DATA_DIR / "voice"
 TRACKER = tracker.Store(DATA_DIR)
 
 READ_TABS = ("analyzer", "docs", "lldp", "network", "topology",    # the tabs with "Read with: SNMP / Log in (CLI)"
-             "aps", "topologies", "descriptions")  # (these three: "cli" is "SNMP, then log in only where SNMP couldn't read")
+             "aps", "topologies", "descriptions", "voice")  # (these four: "cli" is "SNMP, then log in only where SNMP couldn't read")
 DEFAULT_SETTINGS = {"months": 6, "default_protocol": "telnet", "parallel": 10, "timeout": 20,
                     "read_with": {tab: "snmp" for tab in READ_TABS},
-                    "ap_prefixes": None}          # None: the Access points tab uses aps.DEFAULT_PREFIXES
+                    "ap_prefixes": None,          # None: the Access points tab uses aps.DEFAULT_PREFIXES
+                    "phone_prefixes": None}       # None: Voice VLAN check uses voicevlan.DEFAULT_PREFIXES
 NO_SNMP_LOGIN = "Set up the SNMP login on the Device tracker tab first."
 SWITCH_FIELDS = ["address", "type", "protocol", "building", "location", "name"]
 
@@ -79,6 +82,8 @@ aps_job = analyzer.Job()           # and Access points
 aps_lock = threading.Lock()
 desc_job = analyzer.Job()          # and Port descriptions (its check; the updates run as a config job)
 desc_lock = threading.Lock()
+voice_job = analyzer.Job()         # and Voice VLAN check (the fixes run as a config job)
+voice_lock = threading.Lock()
 book_job = analyzer.Job()          # and All topologies (every switch's drawing in one PDF)
 book_lock = threading.Lock()
 config_job = configchange.Job()     # and Config change
@@ -299,6 +304,7 @@ SAVED = {   # kind: where it's saved and what its names look like. Nothing else 
     "network": {"dir": NETWORK_DIR / "pages", "name": r"network-\d{8}-\d{6}\.html"},
     "config": {"dir": CONFIG_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "descriptions": {"dir": DESC_DIR, "name": r"\d{8}-\d{6}", "folder": True},
+    "voice": {"dir": VOICE_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "moves": {"dir": MOVES_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "tracker": {"dir": TRACKER.scans, "name": r"\d{8}-\d{6}", "folder": True},
 }
@@ -1467,6 +1473,191 @@ def descriptions_send():
         def work(switch, login, timeout):
             return configchange.change_one(switch, login, timeout, save,
                                            portdesc.plan_update(picks[switch["address"]], switch["type"]))
+        return _start_config(job, chosen, logins, payload, work, True)
+
+
+# ---------------------------------------------------------------------------
+# Voice VLAN check: the ports with an Avaya phone, and whether they have a voice VLAN (voicevlan.py). Checking reads like
+# Access points does; adding the voice VLAN is a config job, so it can't run at the same time as another change.
+# ---------------------------------------------------------------------------
+@app.get("/voice")
+def voice_page():
+    return render_template("voice.html")
+
+
+def _phone_prefix_state(settings=None):
+    settings = settings or load_settings()
+    return {"prefixes": [aps.shown_prefix(p) for p in voicevlan.prefixes_from(settings)],
+            "custom": isinstance(settings.get("phone_prefixes"), list)}
+
+
+@app.get("/api/voice/prefixes")
+def voice_prefixes():
+    return jsonify({"ok": True, **_phone_prefix_state()})
+
+
+@app.post("/api/voice/prefixes")
+def voice_prefixes_save():
+    """{"text": the prefixes, one per line} saves them; {"reset": true} goes back to Avaya's."""
+    payload = request.json or {}
+    settings = load_settings()
+    if payload.get("reset") is True:
+        settings["phone_prefixes"] = None
+    else:
+        good, bad = aps.parse_prefixes(payload.get("text", ""))
+        if bad:
+            return jsonify({"ok": False, "problems": ["Not a MAC prefix (6 hex digits, like 00:1B:4F): " + ", ".join(bad[:10])]}), 400
+        if not good:
+            return jsonify({"ok": False, "problems": ["Enter at least one prefix, or go back to the default list."]}), 400
+        settings["phone_prefixes"] = good
+    save_settings(settings)
+    return jsonify({"ok": True, **_phone_prefix_state(settings)})
+
+
+@app.post("/api/voice/run")
+def voice_run():
+    """{"scope", "read", login (only for "cli")}: look only."""
+    global voice_job
+    payload = request.json or {}
+    with voice_lock:
+        if voice_job.state == "running":
+            return jsonify({"ok": False, "problems": ["The phones are already being checked."]}), 409
+        listed = load_switches()
+        chosen, label = pick_switches(str(payload.get("scope", "")), listed)
+        problems = []
+        if not chosen:
+            problems.append("No switches match that choice." if listed else "Add your switches on the Port Analyzer page first.")
+        snmp, more = _snmp_for_run({"read": "snmp"})        # SNMP first, always
+        logins = None
+        if read_choice(payload) == "cli":                     # then log in, but only where SNMP couldn't read
+            logins = logins_from(payload)
+            more += _cli_problems(payload, chosen, logins)
+        problems = list(dict.fromkeys(problems + more))
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        settings = remember_read("voice", read_choice(payload))
+        busy = int(TRACKER.settings().get("busy_limit", tracker.DEFAULT_SETTINGS["busy_limit"]))
+        voice_job = analyzer.Job()
+        voice_job.state = "running"
+        threading.Thread(target=voicevlan.run_job, args=(voice_job, chosen, listed, snmp, settings, VOICE_DIR, DEBUG_DIR, label),
+                         kwargs={"busy": busy, "learn": learn_from_switches, "logins": logins}, daemon=True).start()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/voice/stop")
+def voice_stop():
+    voice_job.stop_requested.set()
+    voice_job.log("Stopping after the switches already in progress finish...", "warn")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/voice/job")
+def voice_job_status():
+    return jsonify(voice_job.snapshot(int(request.args.get("since", 0))))
+
+
+@app.get("/api/voice/runs")
+def voice_runs():
+    return jsonify({"runs": portdocs.list_runs(VOICE_DIR), "total": len(saved_items("voice"))})
+
+
+def _voice_data(run):
+    folder = portdocs.run_folder(VOICE_DIR, run) if isinstance(run, str) else None
+    return json.loads((folder / "data.json").read_text(encoding="utf-8")) if folder else None
+
+
+@app.get("/voice/view/<run>")
+def voice_view(run):
+    data = _voice_data(run)
+    if not data:
+        abort(404)
+    return render_template("voice_view.html", data=data, run=run)
+
+
+@app.get("/voice/demo")
+def voice_demo():
+    return render_template("voice_view.html", data=voicevlan.run_demo(), run="")
+
+
+@app.get("/voice/download/<run>")
+def voice_download(run):
+    folder = portdocs.run_folder(VOICE_DIR, run)
+    if not folder:
+        abort(404)
+    return Response((folder / "phones.csv").read_bytes(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="phones-{run}.csv"'})
+
+
+def _picked_phones(payload):
+    """({address: [{"port", "vlan"}]}, chosen switches, problems, notes) from {"run", "picks": [{"address", "port", "vlan"}]}.
+    Only ports that check said have no voice VLAN, on Catalysts still on the list."""
+    data = _voice_data(payload.get("run"))
+    if not data:
+        return {}, [], ["That check isn't saved any more. Check again."], []
+    rows = {(r["address"], r["port"]): r for r in data["rows"]}
+    listed = {s["address"]: s for s in load_switches()}
+    asked = payload.get("picks")
+    picks, problems, notes = {}, [], []
+    for p in asked if isinstance(asked, list) else []:
+        row = rows.get((str(p.get("address")), str(p.get("port")))) if isinstance(p, dict) else None
+        if not row or not row["fix"]:
+            problems.append("A ticked port can't be changed from this check. Reload the page.")
+            continue
+        switch, where = listed.get(row["address"]), f"{row['switch']} {row['port']}"
+        if not switch or switch["type"] not in voicevlan.FIXABLE:
+            problems.append(f"{row['switch']} ({row['address']}) isn't on your switch list any more, or its type changed.")
+            continue
+        typed, known = str(p.get("vlan", "")).strip(), data["vlans"].get(row["address"]) or []
+        vlan = str(int(typed)) if re.fullmatch(r"[0-9]{1,4}", typed) else ""
+        if not voicevlan._number(vlan):
+            problems.append(f"{where}: type the voice VLAN, a number from 1 to 4094.")
+        elif vlan == row["vlan"]:
+            problems.append(f"{where}: VLAN {vlan} is the port's own VLAN, so it can't be its voice VLAN too.")
+        elif known and vlan not in known:
+            problems.append(f"{where}: VLAN {vlan} isn't on this switch. Create it first, and let it through the uplink, then check again.")
+        elif not any(x["port"] == row["port"] for x in picks.setdefault(row["address"], [])):
+            picks[row["address"]].append({"port": row["port"], "vlan": vlan})
+            if not known:
+                notes.append(f"The app couldn't read the VLAN list of {row['switch']}. Check that it has VLAN {vlan}.")
+    if not picks and not problems:
+        problems.append("Tick at least one port.")
+    return picks, [s for a, s in listed.items() if a in picks], list(dict.fromkeys(problems)), list(dict.fromkeys(notes))
+
+
+@app.post("/api/voice/preview")
+def voice_preview():
+    """What would be sent to each switch. Contacts no switch."""
+    payload = request.json or {}
+    picks, chosen, problems, notes = _picked_phones(payload)
+    problems += _cli_problems(payload, chosen, logins_from(payload))
+    if problems:
+        return jsonify({"ok": False, "problems": problems[:12]}), 400
+    return jsonify({"ok": True, "notes": notes, "switches": [
+        {"name": s["name"] or s["address"], "address": s["address"],
+         "ports": [{"port": p["port"], "line": voicevlan.line_for(p["vlan"])} for p in picks[s["address"]]]} for s in chosen]})
+
+
+@app.post("/api/voice/send")
+def voice_send():
+    """{"run", "picks", login..., "save", "stop_on_problem", "confirm": true}. Followed at /api/config/job."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        picks, chosen, problems, _notes = _picked_phones(payload)
+        logins = logins_from(payload)
+        problems += _cli_problems(payload, chosen, logins)
+        if payload.get("confirm") is not True:
+            problems.append(CONFIG_CONFIRM)
+        if problems:
+            return jsonify({"ok": False, "problems": problems[:12]}), 400
+        save = payload.get("save", True) is not False
+        n = sum(len(p) for p in picks.values())
+        job = configchange.Job("voice", f"Adding a voice VLAN to {n} port{'' if n == 1 else 's'} on "
+                                        f"{len(chosen)} switch{'' if len(chosen) == 1 else 'es'}")
+
+        def work(switch, login, timeout):
+            return configchange.change_one(switch, login, timeout, save, voicevlan.plan_add(picks[switch["address"]]))
         return _start_config(job, chosen, logins, payload, work, True)
 
 

@@ -1,5 +1,5 @@
 /* "Read with: SNMP (no login) / Log in (CLI)" on the Port Analyzer, Stack topology, Port documentation,
-   LLDP neighbors, Network map, Access points, Port descriptions and Every switch in one PDF pages. Plain ES5, shared by those pages.
+   LLDP neighbors, Network map, Access points, Port descriptions, Voice VLAN check and Every switch in one PDF pages. Plain ES5, shared by those pages.
 
    The page has (see any of those templates):
      <fieldset class="read-with" id="readWith"> ... two radios named "readWith" (values "snmp" and "cli") ...
