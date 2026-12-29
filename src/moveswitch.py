@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -151,6 +152,18 @@ def _inside(lines, header):
 
 def _svi(line, new):
     return _SVI.sub(lambda m: m.group(1) + str(new.get(int(m.group(2)), int(m.group(2)))), line)
+
+
+def came_out_wrong(want, text, most=5):
+    """What to say about a copy that isn't the config that was sent: which lines, secrets masked."""
+    try:
+        got = plain(config_lines(text))
+    except ValueError:
+        return ["The end of it is missing, so the switch stopped writing partway."]
+    lost, odd = list((Counter(want) - Counter(got)).elements()), list((Counter(got) - Counter(want)).elements())
+    out = [f"Didn't come out: {mask_secrets(ln)[:160]}" for ln in lost[:most]] + [f"Came out instead: {mask_secrets(ln)[:160]}" for ln in odd[:most]]
+    more = len(lost[most:]) + len(odd[most:])
+    return (out or ["The lines are in another order."]) + ([f"...and {more} more."] if more else [])
 
 
 # ---------------------------------------------------------------------------
@@ -420,15 +433,25 @@ def _carries(conf, vlan):
     return "" if vlan in allowed else f"is a trunk that doesn't allow the management VLAN {vlan}"
 
 
+def _names_old_vlan(line, old):
+    """Does a description, a name or a remark still say an old VLAN's number? Those are words, so they aren't changed."""
+    if re.match(r"(?i)^\s*(?:hostname|snmp-server\s+location)\b", line):
+        return False                                         # typed on the page
+    if _TEXT.match(line):
+        return any(re.search(rf"(?i)vlan[\s_-]*0*{n}(?!\d)", line) for n in old)
+    return any(re.search(rf"(?i)vlan(?:[_-]0*{n}(?!\d)|0+{n}(?!\d)|{n}_)", line) for n in old)
+
+
 def build(facts, form, example=None):
-    """{"stops", "warnings", "lines" (with passwords: memory only), "removed", "added", "changes"}. form is clean_form()'s."""
+    """"manual" is what the copy can't do, for the report: [{"what", "lines", "todo", "text" (its warning, if any)}].
+    {"stops", "warnings", "lines" (with passwords: memory only), "removed", "added", "changes"}. form is clean_form()'s."""
     stops, warn = [], []
     name = facts["hostname"] or facts["address"]
     if not facts["management"]:
         return {"stops": ["The app couldn't tell which address is this switch's own: " + (
             "it has none typed in (DHCP?)." if not facts["addresses"] else
             f"none of its addresses ({', '.join(a['ip'] for a in facts['addresses'])}) is the one on your switch list.")],
-            "warnings": [], "lines": [], "removed": [], "added": [], "changes": []}
+            "warnings": [], "lines": [], "removed": [], "added": [], "changes": [], "manual": []}
     here = facts["management"]
     if facts["vtp"]["mode"] != "transparent" or not facts["vtp"]["in_config"]:
         mode = facts["vtp"]["mode"] or "unknown"
@@ -442,6 +465,14 @@ def build(facts, form, example=None):
     if len(facts["gateways"]) > 1:
         stops.append(f"It has more than one default gateway ({', '.join(facts['gateways'])}). The app can't tell which one to change.")
     lines, changes = new_lines(facts, form)
+    secs = [(ln.strip(), section) for ln, section, banner in sections(lines) if not banner]
+    manual = []
+
+    def by_hand(what, found, todo, text=""):
+        """found: [(line, section)]."""
+        manual.append({"what": what, "lines": [{"section": mask_secrets(s), "line": mask_secrets(ln)} for ln, s in found], "todo": todo, "text": text})
+        if text:
+            warn.append(text)
     size = sum(len(ln) + 1 for ln in lines)
     if facts["free"] is not None and facts["free"] < 2 * size + 100_000:
         stops.append(f"There isn't enough room on its flash ({facts['free']:,} bytes free).")
@@ -497,13 +528,22 @@ def build(facts, form, example=None):
         warn.append("It reports every typed command to a server. The config is typed in line by line, so that server's log will have it, "
                     "scrambled passwords included.")
     if any(re.match(r"snmp-server group \S+ v3\b", ln) for ln in low):
-        warn.append("It uses SNMPv3. A switch doesn't show its SNMPv3 users in the config, so check after the move that SNMP still works.")
+        by_hand("SNMPv3 users", [s for s in secs if re.match(r"(?i)snmp-server group \S+ v3\b", s[0])],
+                "They're never shown in a config, so they aren't in the copy. If SNMP doesn't answer after the move, type each one again: "
+                "snmp-server user NAME GROUP v3 auth sha PASSWORD priv aes 128 PASSWORD",
+                "It uses SNMPv3. A switch doesn't show its SNMPv3 users in the config, so check after the move that SNMP still works.")
+    if facts["protocol"] == "ssh" or any(re.match(r"transport input (?:.*\bssh\b|all)", ln) for ln in low):
+        by_hand("SSH keys", [], "They're never shown in a config, so they aren't in the copy. They should still be on the switch. If SSH doesn't "
+                "connect after the move, type this on the console: crypto key generate rsa modulus 2048")
     if form["hostname"] != facts["hostname"]:
         if facts["protocol"] == "ssh":
             warn.append("On some versions, SSH stops working after the switch's name changes, until its keys are made again on the console. "
                         "To be safe, keep the old name now and change it after the move.")
     if form["drop_sticky"] and facts["sticky"]:
-        warn.append(f"Port security's learned MAC addresses ({facts['sticky']}) are left out, so the devices in the new building aren't blocked.")
+        by_hand("Port security addresses, left out", [(c["before"], c["section"]) for c in changes if c["what"] == "Port security"],
+                "The switch learns the new building's devices itself. One that was typed in by hand (without the word sticky) has to be typed "
+                "again for the new device.",
+                f"Port security's learned MAC addresses ({facts['sticky']}) are left out, so the devices in the new building aren't blocked.")
     elif facts["sticky"]:
         warn.append(f"It keeps port security's learned MAC addresses ({facts['sticky']}). Other devices on those ports get blocked.")
     if any(re.match(r"spanning-tree vlan \S+ (?:priority (?:\d|[12]\d|\d)\d{0,3}$|root)", ln) and not ln.endswith(" 32768") for ln in low):
@@ -511,10 +551,14 @@ def build(facts, form, example=None):
     if any(ln == "ip routing" for ln in low) or len(facts["addresses"]) > 1:
         others = [f"{a['where']} {a['ip']}" for a in facts["addresses"] if a is not here]
         if others:
-            warn.append("It has other addresses, which stay as they are: " + ", ".join(others[:6]) + ".")
-    loose = sum(1 for h in portcopy.headers(cc.entries("\n".join(lines))) if _default_vlan(_inside(lines, h)))
+            by_hand("Its other addresses, not changed", [(f"ip address {a['ip']} {a['mask']}", f"interface {a['where']}") for a in facts["addresses"] if a is not here],
+                    "Change or remove the ones that don't belong in the new building.",
+                    "It has other addresses, which stay as they are: " + ", ".join(others[:6]) + ".")
+    in_one = [h for h in portcopy.headers(cc.entries("\n".join(lines))) if _default_vlan(_inside(lines, h))]
+    loose = len(in_one)
     if loose and moved:
-        warn.append(f"{loose} port{' is' if loose == 1 else 's are'} in VLAN 1 and stay{'s' if loose == 1 else ''} there.")
+        by_hand("Ports in VLAN 1, not changed", [(h, "") for h in in_one], "Give each one a VLAN if VLAN 1 isn't used in the new building.",
+                f"{loose} port{' is' if loose == 1 else 's are'} in VLAN 1 and stay{'s' if loose == 1 else ''} there.")
     if not facts["saved"]:
         warn.append("Its running config has changes that were never saved. They're part of the new config, and undoing keeps them too.")
     if example:
@@ -530,21 +574,25 @@ def build(facts, form, example=None):
     old_net = ipaddress.IPv4Interface(f"{here['ip']}/{here['mask']}").network
     if ipaddress.IPv4Address(form["ip"]) not in old_net:
         still = []
-        for ln, section, banner in sections(lines):
-            for found in _IP.findall(ln) if not banner else []:
+        for ln, section in secs:
+            for found in _IP.findall(ln):
                 try:
                     if ipaddress.IPv4Address(found) in old_net:
-                        still.append(mask_secrets(ln.strip()))
+                        still.append((ln, section))
                         break
                 except ValueError:
                     pass
         if still:
-            warn.append("These lines still have an address from the old building: " + "; ".join(still[:8]) + (f"; and {len(still) - 8} more" if len(still) > 8 else "") + ".")
+            by_hand("Addresses from the old building, not changed", still, "Change the ones that should be the new building's addresses.",
+                    "These lines still have an address from the old building: " + "; ".join(mask_secrets(ln) for ln, _s in still[:8]) + (f"; and {len(still) - 8} more" if len(still) > 8 else "") + ".")
+    words = [s for s in secs if _names_old_vlan(s[0], [v["old"] for v in form["vlans"] if v["old"] and v["old"] != v["new"]])]
+    if words:
+        by_hand("Names and descriptions with an old VLAN number, not changed", words, "They're only words, so nothing breaks. Fix the ones that are wrong now.")
     gone, new = cc.compare(cc.entries(facts["_text"]), cc.entries("\n".join(lines)))
     if not gone and not new:
         stops.append(f"Nothing would change on {name}.")
     return {"stops": stops, "warnings": warn, "lines": lines, "removed": cc._shown(gone), "added": cc._shown(new),
-            "changes": changes}
+            "changes": changes, "manual": manual}
 
 
 def _default_vlan(conf):
@@ -567,6 +615,23 @@ def answers(ip):
 # ---------------------------------------------------------------------------
 # After the move
 # ---------------------------------------------------------------------------
+def _kept(lines):
+    """A config's lines to keep on the PC and compare after the move: [[section, line]], secrets masked. Without a
+    certificate's text (the switch makes its own again) and a banner's."""
+    return [[mask_secrets(" > ".join(p)), mask_secrets(" ".join(t.split()))] for p, t in cc.entries("\n".join(lines))
+            if not (p and p[0].lower().startswith("crypto pki certificate chain"))]
+
+
+def not_taken(move, lines):
+    """What the switch did with the new config when it started: {"when", "missing", "extra"}, or None for a move that
+    was saved without its lines."""
+    if "lines" not in move:
+        return None
+    gone, new = cc.compare([tuple(e) for e in move["lines"]], [tuple(e) for e in _kept(lines)])
+    return dict({"when": datetime.now().strftime("%Y-%m-%d %H:%M")},
+                **{k: [{"section": s, "line": ln} for s, ln in side] for k, side in (("missing", gone), ("extra", new))})
+
+
 def check_one(switch, login, timeout, move):
     """Log in at the new address and look. Never raises, never changes anything."""
     try:
@@ -596,9 +661,18 @@ def check_one(switch, login, timeout, move):
                                                             + (f", to {', '.join(heard)}" if heard else "")}]
     down = [c for c in checks if not c["ok"]]
     same = fingerprint(lines) == move["prepared"]
+    after = not_taken(move, lines) if checks[1]["ok"] else None
+    notes = []
+    if after and after["missing"]:
+        n = len(after["missing"])
+        notes.append(f"{n} line{'' if n == 1 else 's'} of the new config {'isn' if n == 1 else 'aren'}'t on the switch. The report lists "
+                     f"{'it' if n == 1 else 'them'}, to type by hand.")
+    elif not same and not down:
+        notes.append("Its config isn't exactly the prepared one, but no line is missing. " if after else
+                     "Its config isn't exactly the prepared one. ")
+        notes[0] += "Some versions write a few lines their own way. Compare it if something acts up."
     return cc._result(switch, "problem" if down else "ran", f"{len(down)} of {len(checks)} checks failed." if down else "It came up as planned.",
-                      checks=checks, notes=[] if same or down else
-                      ["Its config isn't exactly the prepared one. Some versions write a few lines their own way. Compare it if something acts up."])
+                      checks=checks, notes=notes, _after=after)
 
 
 # ---------------------------------------------------------------------------
@@ -622,7 +696,7 @@ def save_move(out_dir, switch, facts, form, plan, who, sure=True):
             "old_ip": facts["management"]["ip"], "old_name": facts["hostname"], "type": switch["type"], "protocol": switch["protocol"],
             "vlan_ids": sorted(vlan_ids(plan["lines"])), "prepared": fingerprint(plan["lines"]),
             "running": fingerprint(config_lines(facts["_text"])), "warnings": plan["warnings"], "removed": plan["removed"], "added": plan["added"],
-            "changes": plan["changes"],
+            "changes": plan["changes"], "manual": plan["manual"], "lines": _kept(plan["lines"]),
             **{k: form[k] for k in ("ip", "mask", "gateway", "hostname", "location", "building", "uplink", "vlans", "management_vlan")}}
     write_move(folder, move)
     return folder

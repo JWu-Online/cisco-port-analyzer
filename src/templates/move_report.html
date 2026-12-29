@@ -14,6 +14,7 @@
     table.t th, table.t td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line-soft); }
     table.t th { color: var(--ink-2); border-bottom-color: var(--line); }
     table.t td { overflow-wrap: anywhere; min-width: 110px; }
+    table.t td.todo { min-width: 220px; }
     table.t .none { color: var(--ink-3); }
     ul.plain { margin: 0; padding-left: 18px; }
     @media print {
@@ -53,10 +54,43 @@
             <td>{% if c.after %}<span class="mono">{{ c.after }}</span>{% else %}<span class="none">(left out)</span>{% endif %}</td></tr>{% endfor %}
         </tbody></table></div>
     </section>
-    {% if move.warnings %}
+    <section class="panel" aria-labelledby="handTitle">
+      <div class="panel-head"><h2 id="handTitle">Not copied, or left for you</h2>
+        <p>{% if move.status == "unsure" %}The switch was lost while the config was being copied, so press Still ready? to find out if it all got there.
+          {% else %}The app read the copy back from the switch and every line of the new config was in it. These are things a copy can't do, or that the app didn't change.{% endif %}</p></div>
+      {% if "manual" not in move %}<p>This move was prepared before the app kept this list. Undo it and prepare it again to get one.</p>
+      {% elif not move.manual %}<p>Nothing.</p>{% else %}
+      <div class="tbl-wrap"><table class="t">
+        <thead><tr><th scope="col">What</th><th scope="col">Lines</th><th scope="col">What to do</th></tr></thead>
+        <tbody>{% for m in move.manual %}
+          <tr><td>{{ m.what }}</td><td>{% for e in m.lines %}<div class="mono">{% if e.section %}{{ e.section }} &gt; {% endif %}{{ e.line }}</div>{% else %}<span class="none">(never shown in a config)</span>{% endfor %}</td>
+            <td class="todo">{{ m.todo }}</td></tr>{% endfor %}
+        </tbody></table></div>{% endif %}
+    </section>
+    {% if move.status != "undone" and "lines" in move %}
+    <section class="panel" aria-labelledby="afterTitle">
+      <div class="panel-head"><h2 id="afterTitle">Lines the switch didn't take</h2>
+        <p>{% if not move.after %}Not known yet. A switch can refuse a line when it starts. Once it's plugged in at the new building, press Check after the move, and the lines that are missing are listed here.
+          {% else %}Compared {{ move.after.when }}, after it started with the new config. Passwords are hidden, so a wrong one isn't noticed. Banners and certificates aren't compared.{% endif %}</p></div>
+      {% if move.after %}
+      {% if not move.after.missing %}<p><strong>&#10003; None.</strong> Every line is on the switch.</p>{% else %}
+      <p><strong>&#10007; {{ move.after.missing|length }} missing.</strong> Type {{ "it" if move.after.missing|length == 1 else "them" }} by hand. Where it says &lt;removed&gt;, type the real password.</p>
+      <div class="tbl-wrap"><table class="t">
+        <thead><tr><th scope="col">Where</th><th scope="col">Line</th></tr></thead>
+        <tbody>{% for e in move.after.missing %}<tr><td>{{ e.section or "Whole switch" }}</td><td class="mono">{{ e.line }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+      {% if move.after.extra %}
+      <h3>On the switch, but not in the new config</h3>
+      <p class="hint">Often the same line written another way, or a default the switch added.</p>
+      <div class="tbl-wrap"><table class="t">
+        <thead><tr><th scope="col">Where</th><th scope="col">Line</th></tr></thead>
+        <tbody>{% for e in move.after.extra %}<tr><td>{{ e.section or "Whole switch" }}</td><td class="mono">{{ e.line }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+      {% endif %}
+    </section>
+    {% endif %}
+    {% if checks %}
     <section class="panel" aria-labelledby="checkTitle">
       <div class="panel-head"><h2 id="checkTitle">Check these yourself</h2></div>
-      <ul class="plain">{% for w in move.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+      <ul class="plain">{% for w in checks %}<li>{{ w }}</li>{% endfor %}</ul>
     </section>
     {% endif %}
   </main>

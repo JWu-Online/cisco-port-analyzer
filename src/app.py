@@ -1582,7 +1582,9 @@ def move_report(run):
     _folder, move = moveswitch.load_move(MOVES_DIR, run)
     if not move:
         abort(404)
-    return render_template("move_report.html", move=move, changes=moveswitch.changes_of(move), waiting=move["status"] in moveswitch.WAITING)
+    return render_template("move_report.html", move=move, changes=moveswitch.changes_of(move),
+                           checks=[w for w in move["warnings"] if w not in [m["text"] for m in move.get("manual", [])]],
+                           waiting=move["status"] in moveswitch.WAITING)
 
 
 @app.post("/api/move/<step>")
@@ -1619,8 +1621,9 @@ def move_step(step):
         def work(sw_, login, timeout):
             r = steps[step](sw_, login, timeout, move)
             status = {"undo": {"undone": "undone"}, "ready": {"ran": "prepared"}, "check": {"ran": "moved"}}[step].get(r["state"])
-            if status and status != move["status"]:
-                moveswitch.write_move(folder, dict(move, status=status))
+            new = dict(move, status=status or move["status"], **({"after": r["_after"]} if r.get("_after") else {}))
+            if new != move:
+                moveswitch.write_move(folder, new)
             return r
         return _start_config(configchange.Job("move" + step, titles[step]), [switch], logins, payload, work, step == "undo",
                              keep=step == "undo")
