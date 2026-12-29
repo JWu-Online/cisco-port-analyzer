@@ -307,7 +307,8 @@ def clean_form(form):
 
 
 def new_lines(facts, form):
-    """The switch's config with the changes in it."""
+    """(the switch's config with the changes in it, the changes: [{"what", "section", "before", "after"}], secrets
+    masked). "before" is "" for a line that's added, "after" for one that's left out."""
     lines = config_lines(facts["_text"])
     number = {v["old"]: v["new"] for v in form["vlans"] if v["old"]}
     names = {v["new"]: v["name"] for v in form["vlans"] if v["name"]}
@@ -316,33 +317,41 @@ def new_lines(facts, form):
     svis = dict(number)
     if m:
         svis[int(m.group(1))] = form["management_vlan"]      # its interface can move even when VLAN 1 can't be matched
-    out, named, head = [], set(), ""
+    out, named, head, changes = [], set(), "", []
+
+    def note(what, section, before, after):
+        before, after = before.strip(), after.strip()
+        if before != after:
+            changes.append({"what": what, "section": mask_secrets(section), "before": mask_secrets(before), "after": mask_secrets(after)})
     for ln, section, banner in sections(lines):
         if banner:
             out.append(ln)
             continue
-        text = ln.strip()
+        text, what = ln.strip(), ""
         if not ln.startswith(" "):
             head = text
         if form["drop_sticky"] and _STICKY.match(ln):
+            note("Port security", section, ln, "")
             continue
         if text.lower().startswith("hostname ") and not section:
-            ln = f"hostname {form['hostname']}"
+            ln, what = f"hostname {form['hostname']}", "Name"
         elif re.match(r"(?i)^snmp-server location\b", ln):
             if not form["location"]:
+                note("Location", section, ln, "")
                 continue
-            ln = f"snmp-server location {form['location']}"
+            ln, what = f"snmp-server location {form['location']}", "Location"
         elif _DEFAULT_ROUTE.match(ln):
-            ln = _DEFAULT_ROUTE.sub(lambda g: g.group(1) + form["gateway"] + g.group(3), ln)
+            ln, what = _DEFAULT_ROUTE.sub(lambda g: g.group(1) + form["gateway"] + g.group(3), ln), "Gateway"
         elif section.lower() == "interface " + here["where"].lower() and text == f"ip address {here['ip']} {here['mask']}":
-            ln = f" ip address {form['ip']} {form['mask']}"
+            ln, what = f" ip address {form['ip']} {form['mask']}", "IP address"
         elif re.match(r"(?i)^vlan\s+\d+$", section) and re.match(r"(?i)^name\s", text):
             vid = int(section.split()[1])
             vid = number.get(vid, vid)
             if vid in names:
-                ln = f" name {names[vid]}"
+                ln, what = f" name {names[vid]}", "VLAN name"
         elif not _TEXT.match(ln):
-            ln = _svi(_renumber(ln, number), svis)
+            ln, what = _svi(_renumber(ln, number), svis), "VLAN number"
+        note(what, section, text, ln)
         out.append(ln)
         single = re.match(r"(?i)^vlan\s+(\d+)$", ln)
         if single:
@@ -351,20 +360,27 @@ def new_lines(facts, form):
             old_has_name = any(t.lower().startswith("name ") for t in _inside(lines, head))
             if vid in names and not old_has_name:
                 out.append(f" name {names[vid]}")
+                note("VLAN name", head, "", out[-1])
     extra = []
     for v in form["vlans"]:                                  # added VLANs, and names for the ones in a list ("vlan 10,20")
         if v["new"] not in named and (not v["old"] or v["name"]):
             extra += [f"vlan {v['new']}"] + ([f" name {v['name']}"] if v["name"] else []) + ["!"]
+            if not v["old"]:
+                note("New VLAN", "", "", f"vlan {v['new']}")
+            if v["name"]:
+                note("VLAN name", f"vlan {v['new']}", "", f"name {v['name']}")
     at = next(i for i, ln in enumerate(out) if ln.lower().startswith("interface "))
     out[at:at] = extra
     end = out.index("end") if "end" in out else len(out) - 1
     tail = []
     if form["location"] and not any(re.match(r"(?i)^snmp-server location\b", ln) for ln in out):
         tail.append(f"snmp-server location {form['location']}")
+        note("Location", "", "", tail[-1])
     if not any(_DEFAULT_ROUTE.match(ln) for ln in out):
         tail.append(("ip route 0.0.0.0 0.0.0.0 " if "ip routing" in [ln.strip() for ln in out] else "ip default-gateway ") + form["gateway"])
+        note("Gateway", "", "", tail[-1])
     out[end:end] = tail
-    return out
+    return out, changes
 
 
 def vlan_ids(lines):
@@ -405,14 +421,14 @@ def _carries(conf, vlan):
 
 
 def build(facts, form, example=None):
-    """{"stops", "warnings", "lines" (with passwords: memory only), "removed", "added"}. form is clean_form()'s."""
+    """{"stops", "warnings", "lines" (with passwords: memory only), "removed", "added", "changes"}. form is clean_form()'s."""
     stops, warn = [], []
     name = facts["hostname"] or facts["address"]
     if not facts["management"]:
         return {"stops": ["The app couldn't tell which address is this switch's own: " + (
             "it has none typed in (DHCP?)." if not facts["addresses"] else
             f"none of its addresses ({', '.join(a['ip'] for a in facts['addresses'])}) is the one on your switch list.")],
-            "warnings": [], "lines": [], "removed": [], "added": []}
+            "warnings": [], "lines": [], "removed": [], "added": [], "changes": []}
     here = facts["management"]
     if facts["vtp"]["mode"] != "transparent" or not facts["vtp"]["in_config"]:
         mode = facts["vtp"]["mode"] or "unknown"
@@ -425,7 +441,7 @@ def build(facts, form, example=None):
         stops.append(f"Its configuration register is {facts['register']}, which makes it skip the startup config when it starts.")
     if len(facts["gateways"]) > 1:
         stops.append(f"It has more than one default gateway ({', '.join(facts['gateways'])}). The app can't tell which one to change.")
-    lines = new_lines(facts, form)
+    lines, changes = new_lines(facts, form)
     size = sum(len(ln) + 1 for ln in lines)
     if facts["free"] is not None and facts["free"] < 2 * size + 100_000:
         stops.append(f"There isn't enough room on its flash ({facts['free']:,} bytes free).")
@@ -527,7 +543,8 @@ def build(facts, form, example=None):
     gone, new = cc.compare(cc.entries(facts["_text"]), cc.entries("\n".join(lines)))
     if not gone and not new:
         stops.append(f"Nothing would change on {name}.")
-    return {"stops": stops, "warnings": warn, "lines": lines, "removed": cc._shown(gone), "added": cc._shown(new)}
+    return {"stops": stops, "warnings": warn, "lines": lines, "removed": cc._shown(gone), "added": cc._shown(new),
+            "changes": changes}
 
 
 def _default_vlan(conf):
@@ -588,6 +605,9 @@ def check_one(switch, login, timeout, move):
 # Saved moves
 # ---------------------------------------------------------------------------
 # status: "prepared", "unsure" (the switch was lost while its startup config was being copied), "undone" or "moved"
+WAITING = ("prepared", "unsure")
+
+
 def new_address(move):
     """Where the switch answers after the move: the new address, on the same port when the switch list has one."""
     _host, colon, port = move["old_address"].partition(":")
@@ -602,6 +622,7 @@ def save_move(out_dir, switch, facts, form, plan, who, sure=True):
             "old_ip": facts["management"]["ip"], "old_name": facts["hostname"], "type": switch["type"], "protocol": switch["protocol"],
             "vlan_ids": sorted(vlan_ids(plan["lines"])), "prepared": fingerprint(plan["lines"]),
             "running": fingerprint(config_lines(facts["_text"])), "warnings": plan["warnings"], "removed": plan["removed"], "added": plan["added"],
+            "changes": plan["changes"],
             **{k: form[k] for k in ("ip", "mask", "gateway", "hostname", "location", "building", "uplink", "vlans", "management_vlan")}}
     write_move(folder, move)
     return folder
@@ -615,6 +636,19 @@ def write_move(folder, move):
 
 def list_runs(out_dir, limit=20):
     return portdocs.list_runs(out_dir, limit)
+
+
+def waiting(out_dir):
+    """The switches with a prepared startup config: saving the config on one erases it. Every page that can save warns."""
+    return [{k: r[k] for k in ("run", "old_name", "old_address")} for r in list_runs(out_dir, limit=10000) if r["status"] in WAITING]
+
+
+def changes_of(move):
+    """What the report shows. A move saved before the report was added only has the lines that went and came."""
+    if "changes" in move:
+        return move["changes"]
+    return ([{"what": "Left out", "section": e["section"], "before": e["line"], "after": ""} for e in move["removed"]] +
+            [{"what": "Added", "section": e["section"], "before": "", "after": e["line"]} for e in move["added"]])
 
 
 def load_move(out_dir, run):

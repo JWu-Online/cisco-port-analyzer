@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from pathlib import Path
 
 os.environ.setdefault("PA_DATA_DIR", tempfile.mkdtemp(prefix="pa-move-test-"))
@@ -157,6 +158,32 @@ def planning():
     ok &= check("what's shown has no password", not any(s in str((p["removed"], p["added"], p["warnings"])) for s in SECRETS))
     ok &= check("warns: old addresses left, the other end, spanning tree, port security",
                 all(any(w in x for x in p["warnings"]) for w in ("permit 127.0.0.0", "other end", "spanning-tree", "Port security")), p["warnings"])
+    print("\nThe report")
+    said = [(c["what"], c["section"], c["before"], c["after"]) for c in p["changes"]]
+    for want in (("Name", "", "hostname OLD-SW", "hostname NEW-SW"), ("VLAN number", "", "vlan 20", "vlan 30"), ("VLAN number", "", "vlan 30", "vlan 45"),
+                 ("VLAN name", "vlan 30", "name Lab", "name NewLab"), ("New VLAN", "", "", "vlan 60"), ("VLAN name", "vlan 60", "", "name Cameras"),
+                 ("IP address", "interface Vlan99", "ip address 127.0.0.1 255.255.255.0", "ip address 10.9.0.5 255.255.255.0"),
+                 ("Gateway", "", "ip default-gateway 127.0.0.254", "ip default-gateway 10.9.0.1"),
+                 ("Port security", "interface GigabitEthernet1/0/1", "switchport port-security mac-address sticky 0011.2233.4455", "")):
+        ok &= check(f"{want[0]}: {want[2] or 'nothing'} -> {want[3] or 'nothing'}", want in said, said)
+    ok &= check("a VLAN name that stays isn't a change", not any("Staff" in str(c) for c in said), said)
+
+    def lines_of(lines):
+        return Counter(ln.strip() for ln in lines if ln.strip() not in ("", "!"))
+
+    def complete(fct, frm):                                  # the old config with the report's changes is the new config
+        got = M.build(fct, frm)
+        made = lines_of(M.config_lines(fct["_text"])) - Counter(c["before"] for c in got["changes"]) + Counter(c["after"] for c in got["changes"] if c["after"])
+        return made == lines_of(got["lines"])
+    ok &= check("it has every change, and nothing else", complete(f, form()))
+    bare = CONFIG.replace("ip default-gateway 127.0.0.254\n", "").replace("snmp-server location Old building\n", "").replace(" name Lab\n", "")
+    ok &= check("...with a gateway, a location and a VLAN name that weren't there", complete(facts(bare), form()))
+    ok &= check("...with the location left out", complete(f, form(location="")))
+    leaky = facts(CONFIG.replace("Old building", "x").replace(" switchport access vlan 30", " switchport access vlan 30\n authentication event fail action authorize vlan 30"))
+    ok &= check("no password in it", not any(s in str(M.build(leaky, form())["changes"]) for s in SECRETS))
+    old = M.changes_of({"removed": p["removed"], "added": p["added"]})
+    ok &= check("a move saved before there was a report still has one", len(old) == len(p["removed"]) + len(p["added"]))
+
     kept = M.build(f, form(drop_sticky=False, vlans=[dict(v, new=v["old"], name="") for v in FORM["vlans"] if v["old"]], management_vlan="99"))
     ok &= check("numbers left alone stay exactly as they were", " switchport trunk allowed vlan 20,30,99" in kept["lines"] and not kept["stops"], kept["stops"])
 
@@ -320,11 +347,26 @@ def through_the_app():
     saved = "\n".join(p.read_text(encoding="utf-8") for p in webapp.DATA_DIR.rglob("*") if p.is_file())
     ok &= check("nothing saved on the PC has a password", not any(x in saved for x in SECRETS + ("sw-pass",)))
     run = {"run": runs[0]["run"]}
-    ok &= check("its details have no fingerprints", "running" not in T.get(f"/api/move/runs/{run['run']}").get_json())
+    report, label = f"/move/report/{run['run']}", 'id="label"'
+    ok &= check("pages that can save know it's waiting", [w["old_name"] for w in T.get("/api/move/runs").get_json()["waiting"]] == ["OLD-SW"]
+                and all("moving.js" in T.get(p).get_data(as_text=True) and 'id="moving"' in T.get(p).get_data(as_text=True) for p in ("/config",)))
+    page = T.get(report).get_data(as_text=True)
+    ok &= check("the report: the label, before and after, no password", label in page and "hostname OLD-SW" in page and "hostname NEW-SW" in page
+                and "interface Vlan99" in page and not any(x in page for x in SECRETS), page)
+    ok &= check("a report that isn't there", T.get("/move/report/20200101-000000").status_code == 404 and T.get("/move/report/..").status_code == 404)
     ok &= check("still ready?", T.states(T.run("/api/move/ready", run)) == {"OLD-SW": "ran"})
     ok &= check("undo needs confirm", T.post("/api/move/undo", dict(T.LOGIN, **run)).status_code == 400 and s.cli.saves == 0)
     ok &= check("undo", T.states(T.run("/api/move/undo", dict(run, confirm=True))) == {"OLD-SW": "undone"} and s.cli.startup == CONFIG)
     ok &= check("...and the move says so", T.get("/api/move/runs").get_json()["runs"][0]["status"] == "undone")
+    ok &= check("...so the label is gone", T.get("/api/move/runs").get_json()["waiting"] == [] and label not in T.get(report).get_data(as_text=True)
+                and "Undone" in T.get(report).get_data(as_text=True))
+    folder, move = M.load_move(webapp.MOVES_DIR, run["run"])
+    M.write_move(folder, dict(move, status="prepared", old_address=address, ip="127.0.0.1"))
+    s.cli.running, s.cli.hostname, s.cli.ping_ok = CONFIG.replace("OLD-SW", "NEW-SW"), "NEW-SW", {"10.9.0.1"}
+    s.cli.outputs = dict(OUTPUTS, **{"show vlan brief": "1    default active\n30   Staff active\n45   NewLab active\n60   Cameras active\n199  Mgmt active\n"})
+    ok &= check("a good check after the move takes the label off too", T.states(T.run("/api/move/check", run)) == {"NEW-SW": "ran"}
+                and T.get("/api/move/runs").get_json()["waiting"] == [] and "Moved." in T.get(report).get_data(as_text=True))
+    M.write_move(folder, move)
     ok &= check("the switch list gets the new address, name and place", T.post("/api/move/list", run).get_json()["ok"]
                 and webapp.load_switches()[0] == dict(s.row, address="10.9.0.5:" + address.split(":")[1], name="NEW-SW", location="New building", building="N"),
                 webapp.load_switches())

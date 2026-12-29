@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/picker.js"></script>
   <script src="/static/saved.js"></script>
+  <script src="/static/moving.js"></script>
   <style>
     .stack { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
     .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -94,7 +95,7 @@
 
     <section class="panel" aria-labelledby="movesTitle">
       <div class="panel-head"><h2 id="movesTitle">Prepared moves</h2>
-        <p>Before you unplug it, press <strong>Still ready?</strong> Once it's plugged in at the new building, press <strong>Check after the move</strong>. These use the login typed at the top.</p></div>
+        <p>Before you unplug it, press <strong>Still ready?</strong> Once it's plugged in at the new building, press <strong>Check after the move</strong>. The report lists every line the app changed, and prints with the warning label. These use the login typed at the top.</p></div>
       <div class="saved-bar" id="savedBar" hidden></div>
       <ul class="moves" id="moves"></ul>
       <p class="empty" id="movesEmpty">None yet.</p>
@@ -183,6 +184,7 @@
       });
     }
     function show(r) {                                   // what a step said, with its checks
+      if (r.state === "prepared") $("#result").appendChild(Moving.label(r.name || r.address));
       var good = ["ran", "prepared", "undone"].indexOf(r.state) >= 0, box = el("div", { "class": "notice " + (good ? "ok" : "error") });
       box.appendChild(el("p", {}, (r.name || r.address) + ": " + (r.detail || "Done.")));
       if (r.checks) {
@@ -277,7 +279,7 @@
     function prepare() {
       Saved.confirm({ title: "Prepare " + (state.facts.hostname || state.address) + " to move?",
         body: "This replaces its startup config. It keeps working as it is now, but if it restarts before you move it, it starts as " + state.sent.hostname +
-          " (" + state.sent.ip + ") and drops off this building's network. Do it shortly before you unplug it.", yes: "Prepare" }).then(function (yes) {
+          " (" + state.sent.ip + ") and drops off this building's network. Do it shortly before you unplug it. From then on, don't save the config on it: that erases the new one.", yes: "Prepare" }).then(function (yes) {
         if (!yes) return;
         step("/api/move/prepare", { address: state.address, form: state.sent, confirm: true }, function (results) {
           results.forEach(show);
@@ -306,11 +308,14 @@
           head.appendChild(Saved.deleteButton({ kind: "moves", name: m.run, label: "the record of moving " + m.old_name, onChange: loadMoves }));
           li.appendChild(head);
           if (m.status === "prepared" || m.status === "unsure") {
+            li.appendChild(Moving.label(m.old_name));
             links.appendChild(button("Still ready?", true, function () { step("/api/move/ready", { run: m.run }, function (x) { x.forEach(show); }); }));
             links.appendChild(button("Undo", false, function () {
               Saved.confirm({ title: "Undo the move of " + m.old_name + "?", body: "Its running config is saved again, so it restarts as the switch it is now.", yes: "Undo" })
                 .then(function (yes) { if (yes) step("/api/move/undo", { run: m.run, confirm: true }, function (x) { x.forEach(show); }); });
             }));
+          }
+          if (m.status !== "undone") {
             links.appendChild(button("Check after the move", false, function () {
               step("/api/move/check", { run: m.run }, function (x) {
                 x.forEach(show);
@@ -318,11 +323,7 @@
               });
             }));
           }
-          links.appendChild(button("What changes", false, function () {
-            var old = li.querySelector("pre");
-            if (old) { li.removeChild(old); return; }
-            api("/api/move/runs/" + m.run).then(function (d) { li.appendChild(el("pre", { "class": "diff mono", tabindex: "0" }, diff(d.data))); });
-          }));
+          links.appendChild(el("a", { "class": "btn", href: "/move/report/" + m.run }, "Report of the changes"));
           li.appendChild(links);
           $("#moves").appendChild(li);
         });

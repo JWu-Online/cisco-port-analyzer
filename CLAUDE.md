@@ -168,6 +168,9 @@ from DHCP).
     prepare, `warnings` don't. VTP must be transparent, or the VLANs come from vlan.dat and not from the startup config.
   - Compare a running config with a startup one through `loose()`, never `plain()`: certificates print differently.
   - Every step is a config job (`/api/config/job`); only prepare and undo are kept in `data/config`. The moves are in `data/moves`.
+  - The report (`/move/report/<run>`, `move_report.html`) shows `changes`, which `new_lines` notes as it makes each change. Don't work it
+    out from `compare`: when 20 becomes 30 and 30 becomes 45, `vlan 30` looks unchanged. A new kind of change needs its `note`.
+  - Saving the config erases a prepared move, so every page that can save shows the label (`static/moving.js`, `moveswitch.waiting`).
 
 ## Planned next: a network monitor (idea only, nothing built)
 
