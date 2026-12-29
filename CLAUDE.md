@@ -167,6 +167,9 @@ from DHCP).
   - A phone seen in a VLAN that isn't the port's own has a voice VLAN from somewhere (network-policy profiles don't show over SNMP).
   - Fixing is a config job of kind `voice`, Catalyst only: `plan_add` reads each port's config first (`_in_the_way`) and sends nothing to a switch
     where a ticked port isn't a plain desk port.
+  - Restarting phones is `configchange.restart_power`: the change is saved before any power goes off, each port goes on `off` before
+    `power inline never` is sent, and `_power_back_on` logs in again when the line drops. It never cuts the port this PC is on (`my_macs` in
+    the switch's MAC table), and with no MAC table it cuts nothing.
 - **Move a switch** (`moveswitch.py`, `/api/move/*`, Catalyst only):
   - Never touches the running config. `configchange.prepare_one` writes the whole new config to `flash:pa-move.cfg` with tclsh (`tcl_lines`
     escapes `?`, `$`, `[`, `|` and a banner's Ctrl-C), reads it back, copies it over startup-config and reads that back. Not exactly right =
@@ -262,7 +265,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
 - **Port descriptions**: the names and ports are only from made-up tables. Unproven: how each vendor sends its LLDP port id, and a
   Dell's or Aruba's quotes around a description with spaces.
 - **Voice VLAN check**: tested only with made-up tables. Unproven: that vmVoiceVlan answers on each Catalyst model, what an Avaya phone sends over
-  LLDP (its `AVX` + half a MAC name is from memory; the MAC prefixes were checked against two copies of the IEEE list), and how long a phone takes to change VLANs.
+  LLDP (its `AVX` + half a MAC name is from memory; the MAC prefixes were checked against two copies of the IEEE list), how long a phone takes to change VLANs,
+  and restarting phones (`show power inline`'s layout per model, and logging in again after a drop).
 - **Config change** (with Compare and Copy ports) is tested only with pretend switches. Unproven on real gear: each vendor's wording for a refused
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Move a switch** is tested only with a pretend Catalyst. Unproven: tclsh on each model (2960 LAN Base above all), `more` on the file, that a

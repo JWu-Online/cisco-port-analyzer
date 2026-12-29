@@ -92,6 +92,8 @@ GROUPS = [
                "avaya phone phones voip ip telephone telephones voice vlan vlans missing without wrong check audit port ports call calls"),
             _f("Add a voice VLAN to ports", "/voice#runsTitle", "Open a report, tick the ports, and look over the lines before they're sent.",
                "avaya phone phones voip voice vlan add set fix configure missing port ports bulk"),
+            _f("Restart phones", "/voice#runsTitle", "Open a report and tick the ports: their power goes off, then on.",
+               "reboot restart reset power cycle inline poe bounce avaya phone phones telephone voip port ports"),
             _f("Change the phone MAC prefixes", "/voice#prefixTitle", "The Avaya MAC prefixes it looks for.",
                "oui vendor maker prefix prefixes missing avaya phone"),
         ]},

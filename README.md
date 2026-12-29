@@ -391,11 +391,16 @@ Click **Voice VLAN check** on the home page to find **Avaya phones on ports with
 
 **3. Tick the ports to fix.** The number in the box is the voice VLAN the switch's other ports use. If none has one, it's the one the building's other switches use, when this switch has that VLAN. Check it, and change it if it's wrong.
 
-**4. Log in and add it.** You see every line first (`switchport voice vlan 120`). It does one switch, and when that worked, five at a time. Each switch is read again afterwards, and it's saved only when the line is there and nothing else changed.
+**4. Log in and add it.** You see every line first (`switchport voice vlan 120`). Tick **Restart the phones after adding the voice VLAN** if yours don't change by themselves (see below). It does one switch, and when that worked, five at a time. Each switch is read again afterwards, and it's saved only when the line is there and nothing else changed.
 
 Good to know:
 
-- **The phone drops off for a minute or two** while it changes VLANs. If it doesn't change by itself, unplug it and plug it back in.
+- **The phone drops off for a few minutes** while it changes VLANs. An Avaya phone normally restarts by itself when LLDP tells it the voice VLAN changed.
+- **Restarting phones from here** turns the port's power off for about 8 seconds, then on (`power inline never`, then `power inline auto`), up to 8 ports at a time. It's the same as unplugging the phone: calls are cut off, and a computer plugged into the phone is offline until the phone is back. Tick a port that says **Phone isn't using it** to only restart its phone.
+  - The voice VLAN is checked and saved first, and "power off" is never saved on the switch.
+  - **If the connection drops while ports are off**, the app logs in again and turns them back on. If it can't, it says which ports, and what to type.
+  - It leaves out **the port this computer is plugged into** (behind a phone, say), because the app would cut itself off. It also leaves out phones with their own power brick, trunks and bundles. The result says which phones weren't restarted and why.
+  - A restart can't help when nothing tells the phone its voice VLAN: LLDP has to be on, or DHCP has to say it.
 - **An Avaya phone learns its voice VLAN over LLDP** (or from DHCP). On a Catalyst, LLDP is off until `lldp run`. The report says so when a switch with phones heard nothing over LLDP.
 - **The voice VLAN has to be allowed on the uplink too.** The app doesn't check that. If other phones on the switch work, it's fine.
 - **Only Catalysts can be fixed from here.** Dell, Aruba and Nexus switches are checked, and you set those ports by hand or with **Copy ports** on [Config change](#config-change). With a login, an Aruba's voice VLANs can't be read, so it says **Can't tell**.

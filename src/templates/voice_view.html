@@ -75,7 +75,7 @@
 
     <section class="panel" aria-labelledby="portsTitle">
       <div class="panel-head"><h2 id="portsTitle">Ports with a phone</h2>
-        {% if run %}<p>Tick the ports to give a voice VLAN. The number in the box is the one other ports use. Check it, and change it if it's wrong.</p>{% endif %}</div>
+        {% if run %}<p>Tick the ports to give a voice VLAN. The number in the box is the one other ports use. Check it, and change it if it's wrong. You can also tick a port whose phone isn't using its voice VLAN, to restart that phone.</p>{% endif %}</div>
       <div class="filters no-print" id="filters" role="group" aria-label="Which ports to show"></div>
       <div class="controls no-print">
         <input id="q" type="search" placeholder="Find a switch, port, VLAN, phone or MAC address" aria-label="Find" autocomplete="off">
@@ -88,15 +88,15 @@
           <tbody id="body"></tbody></table>
         <p class="none" id="none" hidden>No ports match.</p>
       </div>
-      <div class="tickbar no-print" id="tickbar" hidden><strong id="ticked" aria-live="polite"></strong><a class="btn primary" href="#updateTitle">Add a voice VLAN to these</a></div>
+      <div class="tickbar no-print" id="tickbar" hidden><strong id="ticked" aria-live="polite"></strong><a class="btn primary" href="#updateTitle">Fix these</a></div>
     </section>
 
     {% if run %}
     <section class="panel no-print" aria-labelledby="updateTitle">
-      <div class="panel-head"><h2 id="updateTitle">Add the voice VLAN to the ticked ports</h2>
-        <p>This logs in to each switch and adds one line to each port. You see every line before it's sent. Passwords are only kept in memory for this run, never saved.</p></div>
-      <div class="notice warn"><p>The phone drops off for a minute or two while it moves to the voice VLAN, so pick a quiet time. If it doesn't move
-        by itself, unplug it and plug it back in. The voice VLAN also has to be allowed on the switch's uplink.</p></div>
+      <div class="panel-head"><h2 id="updateTitle">Fix the ticked ports</h2>
+        <p>This logs in to each switch and adds the voice VLAN to each ticked port that has none. You see every line before it's sent. Passwords are only kept in memory for this run, never saved.</p></div>
+      <div class="notice warn"><p>The phone drops off for a few minutes while it moves to the voice VLAN, so pick a quiet time. The voice VLAN also
+        has to be allowed on the switch's uplink.</p></div>
       <div class="login-grid">
         <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
         <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
@@ -109,6 +109,9 @@
         <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
       </div>
       <label class="check"><input type="checkbox" id="save" checked> <span>Save on the switch, so it's still there after a reload</span></label>
+      <label class="check"><input type="checkbox" id="restart"> <span>Restart the phones after adding the voice VLAN (turns the port's power off, then on)</span></label>
+      <p class="hint">An Avaya phone normally restarts by itself when LLDP tells it the voice VLAN changed. Tick this if yours don't. A computer
+        plugged into the phone loses its connection too, until the phone is back. A phone with its own power brick isn't restarted.</p>
       <label class="check"><input type="checkbox" id="stopOnProblem" checked> <span>Stop at the first problem</span></label>
       <div class="actions">
         <button class="btn primary big" id="goBtn">Review the lines</button>
@@ -133,8 +136,8 @@
     // In the order they're shown (Flask's tojson sorts keys, so the order lives here): state, its mark, its words
     var STATES = [["missing", "✕", "No voice VLAN"], ["unused", "!", "Phone isn't using it"], ["same", "≈", "Port is in the phone VLAN"],
                   ["unknown", "?", "Can't tell"], ["ok", "✓", "Has a voice VLAN"]];
-    var DONE = ["done", "✓", "Added"];
-    var RESULT = { changed: "Changed", nochange: "No change needed", problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched" };
+    var DONE = { done: ["done", "✓", "Added"], restarted: ["done", "↻", "Restarted"] };
+    var RESULT = { changed: "Changed", nochange: "No change needed", restarted: "Phones restarted", skipped: "Left alone", problem: "Problem", unreachable: "Couldn't log in", untouched: "Not touched" };
     var $ = function (s) { return document.querySelector(s); };
     var view = { state: "", logNext: 0, timer: null, sent: null };
     var rows = DATA.rows;
@@ -173,9 +176,11 @@
         return words.every(function (w) { return hay.indexOf(w) !== -1; });
       });
     }
+    function done(r) { return !!DONE[r.state]; }
+    function onlyRestart(r) { return !r.fix && r.type === "cisco_ios" && (r.state === "unused" || r.state === "restarted"); }
     function picked() { return rows.filter(function (r) { return r.on; }); }
     function mark(s) {
-      var got = s === "done" ? DONE : STATES.filter(function (x) { return x[0] === s; })[0];
+      var got = DONE[s] || STATES.filter(function (x) { return x[0] === s; })[0];
       return el("span", { "class": "st st-" + got[0] }, got[1] + " " + got[2]);
     }
     function count() {
@@ -203,10 +208,10 @@
         var tr = el("tr", { "class": r.on ? "on" : "" }), td = el("td", { "class": "pick" }), tick = null;
         var where = r.switch + " " + r.port;
         function set(on) { r.on = on; tick.checked = on; tr.className = on ? "on" : ""; count(); }
-        if (r.fix && RUN) {
-          tick = el("input", { type: "checkbox", "aria-label": "Add a voice VLAN to " + where });
+        if ((r.fix || onlyRestart(r)) && RUN) {
+          tick = el("input", { type: "checkbox", "aria-label": (r.fix ? "Add a voice VLAN to " : "Restart the phone on ") + where });
           tick.checked = r.on;
-          tick.disabled = r.state === "done";
+          tick.disabled = done(r);
           tick.addEventListener("change", function () { set(tick.checked); });
           td.appendChild(tick);
         }
@@ -219,10 +224,10 @@
         tr.appendChild(td);
         td = el("td", { "class": "why" });
         td.appendChild(mark(r.state));
-        if (r.why && r.state !== "done") td.appendChild(el("small", {}, r.why));
+        if (r.why && !done(r)) td.appendChild(el("small", {}, r.why));
         tr.appendChild(td);
         td = el("td", { "class": "new" });
-        if (r.fix && RUN && r.state !== "done") {
+        if (r.fix && RUN && !done(r)) {
           var text = el("input", { type: "text", inputmode: "numeric", maxlength: 4, "aria-label": "Voice VLAN for " + where, placeholder: "VLAN" });
           text.value = r.text;
           text.addEventListener("input", function () { r.text = text.value; set(!!r.text.trim()); });
@@ -244,13 +249,13 @@
     $("#q").addEventListener("input", render);
     $("#printBtn").addEventListener("click", function () { window.print(); });
     $("#untick").addEventListener("click", function () { rows.forEach(function (r) { r.on = false; }); render(); });
-    $("#tickShown").addEventListener("click", function () {      // only the ones that can be fixed here and have a number
-      shown().forEach(function (r) { if (r.fix && r.state !== "done" && r.text.trim()) r.on = true; });
+    $("#tickShown").addEventListener("click", function () {      // the ones that can get a voice VLAN and have a number; restarts only when that list is showing
+      shown().forEach(function (r) { if (!done(r) && (r.fix ? r.text.trim() : onlyRestart(r) && view.state === "unused")) r.on = true; });
       render();
     });
     var now = new Date(), today = now.getFullYear() + "-" + ("0" + (now.getMonth() + 1)).slice(-2) + "-" + ("0" + now.getDate()).slice(-2);
     $("#oldNote").hidden = !RUN || DATA.created.slice(0, 10) === today;
-    $("#tickShown").hidden = $("#untick").hidden = !RUN || !rows.some(function (r) { return r.fix; });
+    $("#tickShown").hidden = $("#untick").hidden = !RUN || !rows.some(function (r) { return r.fix || onlyRestart(r); });
     if (!rows.length) $("#none").textContent = "No Avaya phones were found on these switches.";
     view.state = rows.some(function (r) { return r.state === "missing"; }) ? "missing" : "";
     render();
@@ -261,27 +266,31 @@
     function payload() {
       remember("user", $("#user").value);
       remember("sshUser", $("#sshUser").value);
-      return { run: RUN, picks: picked().map(function (r) { return { address: r.address, port: r.port, vlan: r.text.trim() }; }),
+      return { run: RUN, picks: picked().map(function (r) { return { address: r.address, port: r.port, vlan: r.fix ? r.text.trim() : "" }; }),
                username: $("#user").value, password: $("#pass").value, secret: $("#secret").value, ssh_different: $("#sshDifferent").checked,
                ssh_username: $("#sshUser").value, ssh_password: $("#sshPass").value, ssh_secret: $("#sshSecret").value,
-               save: $("#save").checked, stop_on_problem: $("#stopOnProblem").checked };
+               save: $("#save").checked, restart: $("#restart").checked, stop_on_problem: $("#stopOnProblem").checked };
     }
     // What will be sent, before it is. Cancel has the focus, so Enter never sends anything by accident.
     function review(list, notes) {
       return new Promise(function (resolve) {
-        var d = el("dialog", { "class": "confirm dlg", "aria-labelledby": "dlgTitle" }), n = 0;
-        list.forEach(function (s) { n += s.ports.length; });
-        d.appendChild(el("h2", { id: "dlgTitle" }, "Add a voice VLAN to " + plural(n, "port", "ports") + " on " + plural(list.length, "switch", "switches") + "?"));
-        d.appendChild(el("p", {}, "One line is added to each port. Nothing else changes. " + ($("#save").checked ? "It's saved on the switch." : "It isn't saved on the switch, so a reload undoes it.")));
+        var d = el("dialog", { "class": "confirm dlg", "aria-labelledby": "dlgTitle" }), n = 0, again = 0, what = [];
+        list.forEach(function (s) { s.ports.forEach(function (p) { n += p.line ? 1 : 0; again += p.restart ? 1 : 0; }); });
+        if (n) what.push("add a voice VLAN to " + plural(n, "port", "ports"));
+        if (again) what.push("restart the phones on " + plural(again, "port", "ports"));
+        what = what.join(" and ");
+        d.appendChild(el("h2", { id: "dlgTitle" }, what.charAt(0).toUpperCase() + what.slice(1) + " on " + plural(list.length, "switch", "switches") + "?"));
+        if (n) d.appendChild(el("p", {}, "One line is added to each port that has no voice VLAN. Nothing else in the config changes. " + ($("#save").checked ? "It's saved on the switch." : "It isn't saved on the switch, so a reload undoes it.")));
+        if (again) d.appendChild(el("p", {}, "The power goes off for about 8 seconds on up to 8 ports at a time, then back on. Those phones, and the computers plugged into them, are offline until they've started. Calls are cut off."));
         (notes || []).forEach(function (t) { d.appendChild(el("p", { "class": "notice warn" }, t)); });
         list.forEach(function (s) {
           d.appendChild(el("p", { "class": "hint" }, s.name + (s.name !== s.address ? " (" + s.address + ")" : "")));
           d.appendChild(el("pre", {}, s.ports.map(function (p) {
-            return "interface " + p.port + "\n  " + p.line;
+            return "interface " + p.port + (p.line ? "\n  " + p.line : "") + (p.restart ? "\n  power inline never\n  (8 seconds)\n  power inline auto" : "");
           }).join("\n")));
         });
         var row = el("div", { "class": "confirm-actions" });
-        var yes = el("button", { type: "button", "class": "btn danger" }, "Add it"), no = el("button", { type: "button", "class": "btn" }, "Cancel");
+        var yes = el("button", { type: "button", "class": "btn danger" }, n ? "Add it" : "Restart"), no = el("button", { type: "button", "class": "btn" }, "Cancel");
         function done(a) { d.close(); d.remove(); resolve(a); }
         yes.addEventListener("click", function () { done(true); });
         no.addEventListener("click", function () { done(false); });
@@ -344,11 +353,12 @@
       });
     }
     function finished(results) {
-      var list = $("#results"), after = {};
+      var list = $("#results"), after = {}, again = {};
       list.textContent = "";
       results.forEach(function (r) {
-        var good = r.state === "changed" || r.state === "nochange", bad = r.state === "problem" || r.state === "unreachable";
+        var good = r.state === "changed" || r.state === "nochange" || r.state === "restarted", bad = r.state === "problem" || r.state === "unreachable";
         after[r.address] = good;
+        (r.restarted || []).forEach(function (p) { again[r.address + " " + p] = 1; });
         var li = el("li", { "class": good ? "good" : bad ? "bad" : "" });
         li.appendChild(el("strong", {}, (r.name || r.address) + ": " + RESULT[r.state] + (r.state === "changed" ? (r.saved ? " and saved" : ", not saved") : "")));
         if (r.detail) li.appendChild(el("p", {}, r.detail));
@@ -363,7 +373,8 @@
       });
       rows.forEach(function (r) {
         var text = view.sent[r.address + " " + r.port];
-        if (text === undefined || !after[r.address]) return;
+        if (text === "" && again[r.address + " " + r.port]) { r.state = "restarted"; r.on = false; }
+        if (!text || !after[r.address]) return;
         r.voice = text;
         r.state = "done";
         r.on = false;
@@ -377,6 +388,8 @@
       $("#sshLogin").hidden = !$("#sshDifferent").checked;
       remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
     });
+    $("#restart").checked = recall("voiceRestart") === "1";
+    $("#restart").addEventListener("change", function () { remember("voiceRestart", $("#restart").checked ? "1" : "0"); });
     $("#user").value = recall("user") || "";
     $("#sshUser").value = recall("sshUser") || "";
     $("#sshDifferent").checked = recall("sshDifferent") === "1";
