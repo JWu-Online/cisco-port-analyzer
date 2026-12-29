@@ -1572,15 +1572,17 @@ def move_prepare():
 
 @app.get("/api/move/runs")
 def move_runs():
-    return jsonify({"runs": moveswitch.list_runs(MOVES_DIR), "total": len(saved_items("moves"))})
+    return jsonify({"runs": moveswitch.list_runs(MOVES_DIR), "total": len(saved_items("moves")),
+                    "waiting": moveswitch.waiting(MOVES_DIR)})
 
 
-@app.get("/api/move/runs/<run>")
-def move_details(run):
+@app.get("/move/report/<run>")
+def move_report(run):
+    """What the app changed in the config, line by line, with the don't-save label on top. Made to be printed."""
     _folder, move = moveswitch.load_move(MOVES_DIR, run)
     if not move:
         abort(404)
-    return jsonify({k: v for k, v in move.items() if k not in ("prepared", "running")})
+    return render_template("move_report.html", move=move, changes=moveswitch.changes_of(move), waiting=move["status"] in moveswitch.WAITING)
 
 
 @app.post("/api/move/<step>")
@@ -1616,7 +1618,7 @@ def move_step(step):
 
         def work(sw_, login, timeout):
             r = steps[step](sw_, login, timeout, move)
-            status = {"undo": {"undone": "undone"}, "ready": {"ran": "prepared"}, "check": {}}[step].get(r["state"])
+            status = {"undo": {"undone": "undone"}, "ready": {"ran": "prepared"}, "check": {"ran": "moved"}}[step].get(r["state"])
             if status and status != move["status"]:
                 moveswitch.write_move(folder, dict(move, status=status))
             return r

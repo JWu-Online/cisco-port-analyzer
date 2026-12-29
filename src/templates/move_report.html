@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Config changes on {{ move.old_name }} - Switch Multitool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='11' width='6' height='5' fill='%233FBF63'/%3E%3Crect x='14' y='12' width='12' height='3' fill='%23E3E9EE'/%3E%3Crect x='6' y='19' width='6' height='5' fill='%23eb6834'/%3E%3Crect x='14' y='20' width='9' height='3' fill='%23E3E9EE'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/moving.js"></script>
+  <style>
+    main { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); padding-bottom: 40px; }
+    .tbl-wrap { overflow-x: auto; }
+    table.t { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    table.t th, table.t td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line-soft); }
+    table.t th { color: var(--ink-2); border-bottom-color: var(--line); }
+    table.t td { overflow-wrap: anywhere; min-width: 110px; }
+    table.t .none { color: var(--ink-3); }
+    ul.plain { margin: 0; padding-left: 18px; }
+    @media print {
+      /* Black on white, whatever the color theme */
+      :root:root:root { --ink: #000; --ink-2: #333; --ink-3: #555; --bg: #fff; --surface: #fff; --sunken: #fff; --line: #888; --line-soft: #bbb; --warn-bg: #fff; --check: #000; --band: initial; --band-ink: initial; }
+      .no-print { display: none !important; }
+      .topbar, main { padding-left: 0; padding-right: 0; }
+      .panel { border: 0; padding: 0; box-shadow: none; }
+      .dont-save { font-size: 1.15rem; }
+      table.t tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link no-print" href="/move#movesTitle">&larr; Move a switch</a>
+    <h1>What changes on {{ move.old_name }}</h1>
+    <p>{{ move.old_name }} ({{ move.old_ip }}) &rarr; {{ move.hostname }} ({{ move.ip }}) &middot; prepared {{ move.created }}{% if move.who %} by {{ move.who }}{% endif %}</p>
+  </header>
+  <main>
+    {% if waiting %}
+    <div id="label"></div>
+    {% elif move.status == "undone" %}
+    <div class="notice"><p><strong>Undone.</strong> The switch has its old startup config again, so none of these changes are on it.</p></div>
+    {% else %}
+    <div class="notice ok"><p><strong>Moved.</strong> The switch is running with these changes, so it's fine to save its config again.</p></div>
+    {% endif %}
+    <div class="no-print"><button class="btn" id="printBtn">Print / Save PDF</button></div>
+    <section class="panel" aria-labelledby="changesTitle">
+      <div class="panel-head"><h2 id="changesTitle">{{ changes|length }} change{{ "" if changes|length == 1 else "s" }} the app made</h2>
+        <p>Compared with the config it was running when it was prepared. Every other line is the same. Passwords are hidden.</p></div>
+      <div class="tbl-wrap"><table class="t">
+        <thead><tr><th scope="col">What</th><th scope="col">Where</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+        <tbody>{% for c in changes %}
+          <tr><td>{{ c.what }}</td><td>{{ c.section or "Whole switch" }}</td>
+            <td>{% if c.before %}<span class="mono">{{ c.before }}</span>{% else %}<span class="none">(not there)</span>{% endif %}</td>
+            <td>{% if c.after %}<span class="mono">{{ c.after }}</span>{% else %}<span class="none">(left out)</span>{% endif %}</td></tr>{% endfor %}
+        </tbody></table></div>
+    </section>
+    {% if move.warnings %}
+    <section class="panel" aria-labelledby="checkTitle">
+      <div class="panel-head"><h2 id="checkTitle">Check these yourself</h2></div>
+      <ul class="plain">{% for w in move.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
+  </main>
+  <script>
+  (function () {
+    "use strict";
+    var label = document.getElementById("label");
+    if (label) label.appendChild(Moving.label({{ move.old_name|tojson }}));
+    document.getElementById("printBtn").addEventListener("click", function () { window.print(); });
+  })();
+  </script>
+</body>
+</html>

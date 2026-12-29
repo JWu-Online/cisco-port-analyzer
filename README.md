@@ -390,8 +390,11 @@ Click **Move a switch** on the home page to give a **Cisco Catalyst** the addres
 **4. Move it.** Under **Prepared moves**:
 
 - **Still ready?** Press it right before you unplug the switch. It says so if somebody saved the config (`write memory`) since, which erases the prepared one.
+- **Report of the changes** lists every line the app changed in the config: what it is, where, before and after. **Print / Save PDF** prints it with the warning label on top, so you can tape it on the switch.
 - **Undo** saves the running config again, so the switch restarts as it is now.
 - **Check after the move** logs in at the new address and checks the name, address, VLANs, uplink and gateway. Then you can update your switch list with one click.
+
+**Don't save the config on a prepared switch.** `write memory` or `copy running-config startup-config` erases the new config, and the switch starts with its old address and VLANs in the new building. A warning label says so, with the switch's name, on this page, on the report, and on Config change and Port descriptions (they save too: leave that switch out, or untick the Save box). The label goes away when you undo the move, when **Check after the move** finds everything right, when you update your switch list, or when you delete the move's record. The app can't stop somebody from saving in PuTTY, so press **Still ready?** before you unplug it.
 
 **What stops it:**
 
@@ -647,6 +650,7 @@ network_demo.py     the made-up network (switch outputs) for the sample map and 
 topology.py         Stack topology: reading a Cisco or Dell stack, deciding each port, PoE and error checks, the cable test, Cisco/Dell config translation, the saved page
 topology_demo.py    made-up Cisco and Dell stacks for the example pages and the tests
 templates/, static/ the pages (static/saved.js: the Delete / Delete all buttons and the are-you-sure dialog;
+                    static/moving.js: the don't-save label for a switch that's ready to move;
                     static/readwith.js: the Read with: SNMP / Log in (CLI) choice; static/theme.css and
                     static/theme.js: the color themes, added to every page by app.py)
 Next to src/:
