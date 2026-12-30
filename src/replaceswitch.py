@@ -1,7 +1,8 @@
 """
-Replace a switch: put an old Catalyst's (a 2960's) name, address, VLANs and port settings on a new Catalyst 9300.
+Replace a switch: put an old switch's name, address, VLANs and port settings on a new Catalyst. The old one is a Catalyst (a 2960)
+and the new one a 9300, or the old one is a Dell PowerConnect (dellread.py puts it in Cisco's words first) and the new one a 2960 or a 9300.
 
-Only those are copied. The 9300 keeps its own logins, SNMP, access lists and everything else, and what the old switch has
+Only those are copied. The new switch ("the 9300" in the comments here) keeps its own logins, SNMP, access lists and everything else, and what the old switch has
 besides them is listed, to do by hand. Two ways to get it on the 9300:
 
   * It's on the network, with a temporary address: the new config is the 9300's own one with the old switch's parts put in.
@@ -29,6 +30,8 @@ SHORT = {v.lower(): k.capitalize() for k, v in FULL.items()}
 # A 9300 the app can't read: what its ports are called. {port number up to: kind}
 MODELS = {"gi": {48: "gi"}, "uxm": {36: "tw", 48: "te"}, "un": {48: "fi"}, "ux": {48: "te"}}
 UPLINKS = {"te": 8, "gi": 4, "twe": 2, "fo": 2}
+# The same for a 2960: a 2960-S or -X (Gi1/0/1, uplinks Gi1/0/49 or Te1/0/1), and an older one (Fa0/1, uplinks Gi0/1)
+OLDER = ("2960x", "2960")
 # Port settings of old Catalysts a 9300 doesn't have, besides portcopy._OLD_QOS
 _GONE = re.compile(r"(?i)^(?:no\s+)?(?:switchport\s+trunk\s+encapsulation|energywise|media-type|power\s+rps|mvr)\b")
 _SPEED = re.compile(r"(?i)^(?:no\s+)?(?:speed|duplex)\b")
@@ -61,12 +64,12 @@ def short(header):
 
 def full(name):
     """'te1/1/1' -> 'TenGigabitEthernet1/1/1', or '' when it isn't a 9300's port."""
-    m = re.fullmatch(r"([A-Za-z]+)\s*(\d+/[01]/\d+)", name.strip())
+    m = re.fullmatch(r"([A-Za-z]+)\s*(\d+/(?:[01]/)?\d+)", name.strip())
     if not m:
         return ""
     kind = m.group(1).lower()
     long = FULL.get(kind) or next((v for v in FULL.values() if v.lower() == kind), "")
-    return long + m.group(2) if long and long != "FastEthernet" and not m.group(2).endswith("/0") else ""
+    return long + m.group(2) if long and not m.group(2).endswith("/0") else ""
 
 
 def _ports(text):
@@ -89,9 +92,23 @@ def split(headers):
     return out
 
 
+def new_uplinks(headers):
+    """Which of a new switch's ports are uplinks. On a 9300 they're in a module (Te1/1/1); a 2960's are ports like the others."""
+    if any(port_parts(h[len("interface "):])[2] for h in headers):
+        return {h for h in headers if port_parts(h[len("interface "):])[2]}
+    return {h for h, up in split(headers).items() if up}
+
+
 def guess_ports(target):
-    """The ports of a 9300 the app can't read, from what was picked on the page."""
-    out = []
+    """The ports of a new switch the app can't read, from what was picked on the page."""
+    out, size = [], target["size"]
+    if target["model"] == "2960":
+        return [f"interface FastEthernet0/{n}" for n in range(1, size + 1)] + [f"interface GigabitEthernet0/{n}" for n in (1, 2)]
+    if target["model"] == "2960x":
+        for member in range(1, target["members"] + 1):
+            up = ("TenGigabitEthernet", 1, 3) if target["uplinks"] == "te" else ("GigabitEthernet", size + 1, size + 5)
+            out += [f"interface GigabitEthernet{member}/0/{n}" for n in range(1, size + 1)] + [f"interface {up[0]}{member}/0/{n}" for n in range(*up[1:])]
+        return out
     for member in range(1, target["members"] + 1):
         for n in range(1, target["size"] + 1):
             kind = next(k for upto, k in MODELS[target["model"]].items() if n <= upto)
@@ -104,7 +121,7 @@ def clean_target(target, members=1):
     """What was picked for a 9300 the app can't read. Anything odd becomes the most common one."""
     target = target if isinstance(target, dict) else {}
     size = str(target.get("size") or "")
-    return {"model": target.get("model") if target.get("model") in MODELS else "gi", "size": 24 if size == "24" else 48,
+    return {"model": target.get("model") if target.get("model") in MODELS or target.get("model") in OLDER else "gi", "size": 24 if size == "24" else 48,
             "uplinks": target.get("uplinks") if target.get("uplinks") in UPLINKS else "te", "members": members}
 
 
@@ -116,10 +133,10 @@ def rows_for(old, new, target=None):
     news = _ports(new["_text"]) if new else guess_ports(clean_target(target, members))
     there = {portcopy.port_id(p["port"]) for p in (new or {}).get("ports", [])}
     state = {portcopy.port_id(p["port"]): p for p in old["ports"]}
-    ordinary, fast = {}, {}
+    ordinary, fast, ups = {}, {}, new_uplinks(news)
     for h in news:
-        kind, member, slot, number = port_parts(h[len("interface "):])
-        if slot == 0:
+        kind, member, _slot, number = port_parts(h[len("interface "):])
+        if h not in ups:
             ordinary[(member, number)] = h
         else:
             fast.setdefault(member, {}).setdefault(kind, []).append(h)
@@ -163,7 +180,7 @@ def clean_map(asked, old, news):
         typed = full(b)
         target = known.get(b.lower()) or known.get(short("interface " + typed).lower() if typed else "")
         if not target:
-            bad.append(f"{a}: {b[:30]!r} isn't a port on the 9300. Type one like Gi1/0/5 or Te1/1/1.")
+            bad.append(f"{a}: {b[:30]!r} isn't a port on the new switch. Type one like Gi1/0/5 or Te1/1/1.")
         elif target in taken:
             bad.append(f"{a} and {taken[target]} both go to {short(target)}. Pick another port for one of them.")
         else:
@@ -241,8 +258,9 @@ def _missing(needs, new, made):
     return out
 
 
-def build(old, new, form, ports, drop_sticky=True):
-    """form: moveswitch.clean_form()'s. ports: clean_map()'s. new: the 9300's facts, or None for a text file.
+def build(old, new, form, ports, drop_sticky=True, target=None):
+    """form: moveswitch.clean_form()'s. ports: clean_map()'s. new: the 9300's facts, or None for a text file (then target is what was picked
+    on the page, or the facts of the switch the file is for).
     {"stops", "warnings", "lines" (the 9300's whole startup config, passwords and all: memory only; [] without a 9300), "text" (the
     lines to paste, no passwords), "removed", "added", "manual", "ports", "uplink", "vlan_ids"}."""
     stops, warn, manual = [], [], []
@@ -255,6 +273,9 @@ def build(old, new, form, ports, drop_sticky=True):
                      f"The old switch's address is on {here['where']}, not on a VLAN, so the app can't copy it.")
         return done
     vlan, svi = int(on.group(1)), f"interface Vlan{on.group(1)}"
+    dell, like = old.get("vendor") == "dell", new or (target if "_text" in (target or {}) else None)
+    c9 = like["model"].upper().startswith("C9") if like else clean_target(target)["model"] not in OLDER
+    ups = new_uplinks(_ports(like["_text"]) if like else guess_ports(clean_target(target, 9)))
 
     def by_hand(what, found, todo, text=""):
         manual.append({"what": what, "lines": [{"section": mask_secrets(s), "line": mask_secrets(ln)} for ln, s in found], "todo": todo, "text": text})
@@ -270,8 +291,7 @@ def build(old, new, form, ports, drop_sticky=True):
             if body and [t.lower() for t in body] != ["shutdown"]:
                 left[h] = body
             continue
-        slot = port_parts(ports[h][len("interface "):])[2]
-        got, out = convert(body, slot != 0, drop_sticky)
+        got, out = convert(body, ports[h] in ups, drop_sticky)
         if portcopy._nested(ents, h):
             left[h] = body
         bodies.append((ports[h], got))
@@ -296,6 +316,8 @@ def build(old, new, form, ports, drop_sticky=True):
     more = [t for t in mine if re.match(r"(?i)^ip address ", t)][1:]
     address = [t for t in mine if not re.match(r"(?i)^(?:no )?ip address\b|^shutdown$|^no ip route-cache", t)] + [f"ip address {form['ip']} {form['mask']}"]
     ways = [f"ip default-gateway {form['gateway']}", f"ip route 0.0.0.0 0.0.0.0 {form['gateway']}"]      # one works with ip routing, the other without
+    if not c9:                                                 # a 2960 may not know "ip route" at all
+        ways = ways[1:] if new and any(not p and t.lower() == "ip routing" for p, t in cc.entries(new["_text"])) else ways[:1]
     place = [f"snmp-server location {form['location']}"] if form["location"] else []
 
     text = [f"hostname {form['hostname']}"]
@@ -309,11 +331,11 @@ def build(old, new, form, ports, drop_sticky=True):
     if new:
         lines, temp = mv.config_lines(new["_text"]), new["management"]
         if not temp:
-            stops.append("The app couldn't tell which address is the 9300's own. Give it a typed-in address (not DHCP), the one on your switch list, and read it again.")
+            stops.append("The app couldn't tell which address is the new switch's own. Give it a typed-in address (not DHCP), the one on your switch list, and read it again.")
         lines = [ln for ln, _s, banner in mv.sections(lines) if banner or not (mv._DEFAULT_ROUTE.match(ln) or re.match(r"(?i)^snmp-server location\b", ln))]
         at = next((i for i, (ln, _s, banner) in enumerate(mv.sections(lines)) if not banner and ln.lower().startswith("hostname ")), None)
         if at is None:
-            stops.append("The 9300's config has no name (hostname) in it. Give it one and read it again.")
+            stops.append("The new switch's config has no name (hostname) in it. Give it one and read it again.")
         else:
             lines[at] = f"hostname {form['hostname']}"
         for header, body in named:
@@ -328,10 +350,10 @@ def build(old, new, form, ports, drop_sticky=True):
                 still = [s for s in ((ln.strip(), sec) for ln, sec, b in mv.sections(lines) if not b)
                          if re.search(rf"(?i)\b{re.escape(temp['where'])}$", s[0]) and not s[0].lower().startswith("interface ")]
                 if still:
-                    by_hand("The 9300's own lines that use its temporary VLAN", still, f"After the swap, change {temp['where']} to Vlan{vlan} in them.",
-                            f"The 9300 has lines that use {temp['where']}, which loses its address: " + "; ".join(mask_secrets(s[0]) for s in still[:4]) + ".")
+                    by_hand("The new switch's own lines that use its temporary VLAN", still, f"After the swap, change {temp['where']} to Vlan{vlan} in them.",
+                            f"The new switch has lines that use {temp['where']}, which loses its address: " + "; ".join(mask_secrets(s[0]) for s in still[:4]) + ".")
             else:
-                warn.append(f"The 9300 keeps its temporary address {temp['ip']} on {temp['where']}. Take it off if you don't need it.")
+                warn.append(f"The new switch keeps its temporary address {temp['ip']} on {temp['where']}. Take it off if you don't need it.")
         _put(lines, svi, address)
         end = len(lines) - 1
         lines[end:end] = ways + place
@@ -340,13 +362,18 @@ def build(old, new, form, ports, drop_sticky=True):
         stops += mv.blockers(new, lines)
         gone, came = cc.compare(cc.entries(new["_text"]), cc.entries("\n".join(lines)))
         done["removed"], done["added"] = cc._shown(gone), cc._shown(came)
-        if not new["model"].upper().startswith("C9"):
-            stops.append(f"The new switch is a {new['model'] or 'model the app does not know'}, not a Catalyst 9300. Did you pick the right one?")
+        if not c9 and not (dell and re.match(r"(?i)^WS-C2960", new["model"])):
+            stops.append(f"The new switch is a {new['model'] or 'model the app does not know'}, not a Catalyst {'2960 or ' if dell else ''}9300. Did you pick the right one?")
+        others = [a for a in new["addresses"] if a != temp and a["where"].lower() != svi[len("interface "):].lower()]
+        if others:
+            warn.append("The new switch keeps its other addresses: " + ", ".join(f"{a['ip']} on {a['where']}" for a in others) + ". Take them off if it was used somewhere else before.")
         busy = [p["port"] for p in new["ports"] if p["status"] == "connected"]
         if len(busy) > 4:
-            stops.append(f"{len(busy)} ports are in use on the new switch, so it doesn't look like an empty 9300. This would replace its port settings.")
-        if re.search(r"(?i)-\d+[TS]\b", new["model"]) and re.search(r"(?i)-\d+\w*P", old["model"]):
+            stops.append(f"{len(busy)} ports are in use on the new switch, so it doesn't look like an empty switch. This would replace its port settings.")
+        if re.search(r"(?i)-\d+(?:S|T[A-Z]*)\b", new["model"]) and re.search(r"(?i)-\d+\w*P|\b\d{4}P\b", old["model"]):
             warn.append(f"The {new['model']} gives no power over its ports (PoE), and the old {old['model']} does. Phones and access points won't turn on.")
+    elif not c9 and not dell:
+        stops.append("From an old Catalyst the app only goes to a 9300. Pick a 9300 as the new switch.")
     odd = next((ln for ln in text if re.search(r"[^\x20-\x7e]", ln)), None)
     if odd:
         stops.append(f"This line has a character that can't be copied safely: {mask_secrets(odd)[:80]}")
@@ -354,7 +381,7 @@ def build(old, new, form, ports, drop_sticky=True):
     # ---- the uplink ----
     up = next((h for h in ports if short(h).lower() == form["uplink"].lower()), None)
     if not up:
-        stops.append("Pick the port that's the uplink, and match it to a port on the 9300.")
+        stops.append("Pick the port that's the uplink, and match it to a port on the new switch.")
     else:
         done["uplink"] = short(ports[up])
         conf = dict(bodies)[ports[up]]
@@ -364,8 +391,10 @@ def build(old, new, form, ports, drop_sticky=True):
             if why:
                 (warn if "depends" in why else stops).append(f"The {name} {why}.")
         if new and any(re.match(r"(?i)^ip dhcp snooping$", ln) for ln in done["lines"]) and "ip dhcp snooping trust" not in [t.lower() for t in conf]:
-            warn.append(f"DHCP snooping is on on the 9300, and the uplink {done['uplink']} isn't trusted, so devices may not get addresses.")
-        warn.append(f"The uplink goes in {done['uplink']}. Check that the 9300 has the module and the SFP for it, and that they fit the other end.")
+            warn.append(f"DHCP snooping is on on the new switch, and the uplink {done['uplink']} isn't trusted, so devices may not get addresses.")
+        warn.append(f"The uplink goes in {done['uplink']}. Check that the 9300 has the module and the SFP for it, and that they fit the other end." if c9 else
+                    f"The uplink goes in {done['uplink']}. Check that the SFP fits the 2960 and the other end. On a 2960 with 10 Gb uplinks, Te1/0/1 and Gi1/0/49 are the same hole: "
+                    "it's Te with a 10 Gb SFP+ and Gi with a 1 Gb SFP. Match the one yours will be.")
     if vlan not in made:
         stops.append(f"The management VLAN {vlan} isn't on the old switch's VLAN list. Read it again.")
     lost = sorted({int(t.split()[-1]) for _h, body in bodies for t in body if re.match(r"(?i)^switchport (?:access|voice) vlan \d+$", t)} - made)
@@ -373,27 +402,29 @@ def build(old, new, form, ports, drop_sticky=True):
         warn.append(f"Ports use VLAN {mv._ranges(lost)}, which isn't on the old switch. Those ports won't work until it's made.")
 
     # ---- what's left to do by hand ----
+    for what, found, todo, said in old.get("_manual", []):
+        by_hand(what, found, todo, said)
     whole = [(h, body) for h, body in left.items() if h.startswith("interface ") and h not in ports]
     if whole:
-        by_hand("Ports not copied", [(t, short(h)) for h, body in whole for t in body], "They have no port on the 9300. Move what's plugged into them, or set up another port.",
-                f"{len(whole)} port{'' if len(whole) == 1 else 's'} of the old switch {'has' if len(whole) == 1 else 'have'} settings but no port on the 9300: {_where([h for h, _b in whole])}.")
+        by_hand("Ports not copied", [(t, short(h)) for h, body in whole for t in body], "They have no port on the new switch. Move what's plugged into them, or set up another port.",
+                f"{len(whole)} port{'' if len(whole) == 1 else 's'} of the old switch {'has' if len(whole) == 1 else 'have'} settings but no port on the new switch: {_where([h for h, _b in whole])}.")
     nested = [h for h in left if h.startswith("interface ") and h in ports]
     if nested:
         by_hand("Ports with settings inside settings", [(t, short(h)) for h in nested for t in left[h]], "Check these ports: only the outer lines were copied.",
                 f"Check {_where(nested)}: they have settings inside settings, which aren't copied.")
-    for why, what, todo in (("old", "Old settings a 9300 doesn't have", "Trunk encapsulation: nothing to do. QoS (mls, srr-queue, auto qos): set it up the 9300's way if you use it."),
+    for why, what, todo in (("old", "Old settings the new switch doesn't have", "Trunk encapsulation: nothing to do. QoS (mls, srr-queue, auto qos): set it up the new switch's way if you use it."),
                             ("speed", "Speed and duplex on the uplinks", "Left out, because the new uplink ports work at another speed. Set them again only if the uplink doesn't come up."),
-                            ("sticky", "Port security's learned addresses, left out", "The 9300 learns them again, so it doesn't matter if two cables get swapped.")):
+                            ("sticky", "Port security's learned addresses, left out", "The new switch learns them again, so it doesn't matter if two cables get swapped.")):
         if why in left:
             by_hand(what, [(t, _where(where)) for t, where in left[why].items()], todo)
     odd_speed = [(t, short(h)) for h, body in bodies for t in body if re.match(r"(?i)^(?:speed 10$|duplex half)", t)]
     if odd_speed:
-        by_hand("Ports fixed at 10 Mb or half duplex", odd_speed, "Copied, but some 9300 models can't do it. Check that these ports come up.")
+        by_hand("Ports fixed at 10 Mb or half duplex", odd_speed, "Copied, but some models can't do it. Check that these ports come up.")
     for what, where, found in _missing(bodies + channels, new, made):
-        by_hand(f"Needed by ports: {what}", [(t, short(h)) for h, t in found[:12]], "Create it on the 9300 and read it again before you prepare it, or do it after the swap." if new else "Make sure the 9300 has it.",
-                f"Ports use {what}, " + ("which isn't on the 9300: " if new else "so the 9300 has to have it: ") + _where(where) + ".")
+        by_hand(f"Needed by ports: {what}", [(t, short(h)) for h, t in found[:12]], "Create it on the new switch and read it again before you prepare it, or do it after the swap." if new else "Make sure the new switch has it.",
+                f"Ports use {what}, " + ("which isn't on the new switch: " if new else "so the new switch has to have it: ") + _where(where) + ".")
     if more:
-        by_hand("The old switch's extra addresses", [(t, svi) for t in more], "Type them on the 9300 if they're still needed.")
+        by_hand("The old switch's extra addresses", [(t, svi) for t in more], "Type them on the new switch if they're still needed.")
     if form["hostname"] != (new or {}).get("hostname"):
         by_hand("SSH keys", [], "They're never copied. If SSH doesn't connect after the swap, type this on the console: crypto key generate rsa modulus 2048")
     moved = {h.lower() for h in _ports(old["_text"])} | {svi.lower()} | {h.lower() for h, _b in channels}
@@ -409,32 +440,38 @@ def build(old, new, form, ports, drop_sticky=True):
             continue
         rest.append((t, " > ".join(p)))
     if rest:
-        by_hand("Other settings of the old switch, not copied", rest, "The 9300 doesn't have these lines. Most are done another way in your standard setup, so only add what's missing, before you prepare the 9300 or after the swap."
-                if new else "Check that the 9300's standard setup covers these.")
+        by_hand("Other settings of the old switch, not copied", rest, "The new switch doesn't have these lines. Most are done another way in your standard setup, so only add what's missing, before you prepare the new switch or after the swap."
+                if new else "Check that the new switch's standard setup covers these.")
     return done
 
 
 # ---------------------------------------------------------------------------
 # Saved replacements
 # ---------------------------------------------------------------------------
-def save(out_dir, old_row, old, new_row, new, form, plan, who, status, protocol=""):
+def save(out_dir, old_row, old, new_row, new, form, plan, who, status, protocol="", target=None):
     """Kept like a move, so Still ready?, Undo and the check work the same. status: "prepared", "unsure" or "text"."""
-    row = new_row or dict(old_row, protocol=protocol or old_row["protocol"])
+    row = new_row or dict(old_row, type="cisco_ios", protocol=protocol or old_row["protocol"])
     is_text = status == "text"
     more = {"kind": "replace", "status": status, "text": is_text, "ports": plan["ports"], "uplink": plan["uplink"], "vlan_ids": plan["vlan_ids"],
             "replaces": {"address": old_row["address"], "name": old["hostname"] or old_row.get("name") or old_row["address"], "model": old["model"], "ip": old["management"]["ip"]},
-            "model": (new or {}).get("model") or "Catalyst 9300"}
+            "model": (new or {}).get("model") or _model(target)}
     lines = plan["text"] if is_text else plan["lines"]
     folder = mv.save_move(out_dir, row, new or old, form, dict(plan, lines=lines, changes=[]), who, more=more)
     if is_text:
-        (folder / "config.txt").write_bytes("\r\n".join(file_lines(old, form, plan)).encode("ascii"))
+        (folder / "config.txt").write_bytes("\r\n".join(file_lines(old, form, plan, target)).encode("ascii"))
     return folder
 
 
-def file_lines(old, form, plan):
+def _model(target):
+    if "_text" in (target or {}):
+        return f"Catalyst {target['model']}"
+    return "Catalyst 2960" if clean_target(target)["model"] in OLDER else "Catalyst 9300"
+
+
+def file_lines(old, form, plan, target=None):
     """The text file: what to paste, with how to use it on top."""
     clean = re.sub(r"[^\x20-\x7e]", "", f"{old['hostname'] or old['address']} ({old['model'] or 'old switch'})")
-    return [f"! {clean} -> {form['hostname']} on a Catalyst 9300, made {datetime.now():%Y-%m-%d %H:%M} by Switch Multitool",
+    return [f"! {clean} -> {form['hostname']} on a {_model(target)}, made {datetime.now():%Y-%m-%d %H:%M} by Switch Multitool",
             "! Unplug the old switch from the network first if the address is the same.",
             "! From USB:     copy usbflash0:config.txt running-config",
             "! By console:   type \"configure terminal\", then paste everything below",

@@ -21,7 +21,7 @@ switches with a reference one, or copy a port's settings to other ports; always 
 or one switch; the ticked ones are updated through Config change's engine), Voice VLAN check (ports with an Avaya phone and no voice VLAN; the ticked
 ones get it through Config change's engine), Move a switch (puts the new building's config in a
 Catalyst's startup config, so it comes up right after the move), Replace a switch (an old Catalyst's name, address, VLANs and ports on a new
-9300, prepared the same way or as a text file), Device tracker (daily SNMP scans, what moved, names
+9300, or a Dell's on a 2960 or 9300, prepared the same way or as a text file), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work
@@ -185,7 +185,10 @@ from DHCP).
     that a config doesn't show or the app doesn't change goes there. `check_one` compares with `move["lines"]` (masked, `_kept`): `not_taken`.
   - Saving the config erases a prepared move, so every page that can save shows the label (`static/moving.js`, `moveswitch.waiting`).
 
-- **Replace a switch** (`replaceswitch.py`, `/api/replace/*`, Catalyst to Catalyst 9300):
+- **Replace a switch** (`replaceswitch.py`, `/api/replace/*`, Catalyst to Catalyst 9300, or Dell PowerConnect 5500 to a 2960 or 9300):
+  - A Dell is read by `dellread.py`, which gives the same facts as `moveswitch.facts_from` with a made-up Cisco config as `_text`, so the rest doesn't know the difference. What it
+    can't translate goes in `_manual`; an interface it doesn't know is listed there too. A trunk's VLANs come from `show vlan`, not from the config. "The 9300" in the code is the new switch.
+  - On a 2960 the uplinks are ports like the others (`new_uplinks`), and only `ip default-gateway` is written unless it has `ip routing`.
   - Jackie decided: only name, location, address, VLANs and port settings are copied; everything else goes in `manual`. Nothing is dropped without being listed there.
   - The prepared config is the 9300's own running config with those parts put in (`_put`), so its logins stay. It goes through `configchange.prepare_one`, and
     ready / undo / check are Move a switch's (`app._move_step`, `check_one`): a saved replacement is a move with `kind: "replace"`, `replaces` and `ports`, in `data/replacements`.
@@ -280,6 +283,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Move a switch** is tested only with a pretend Catalyst. Unproven: tclsh on each model (2960 LAN Base above all), `more` on the file, that a
   copied startup config keeps SSH keys and SNMPv3 users, and that a stack loads it the same way.
+- **Replacing a Dell** is tested only with a made-up 5548P config. Dell's manuals couldn't be opened from here, so from memory: the config's exact layout, `/24` masks, that `mode auto` is LACP, and how a
+  phone gets the voice VLAN. That a Dell trunk carries every VLAN by default is from Dell's transition guide, and 2960-X uplink names from forum answers.
 - **Replace a switch** is tested only with pretend switches. Port type names were checked online (forum answers quoting Cisco); from memory: which ports the 48UXM, 48UN and 24UX have (`MODELS`), which old port settings a 9300 refuses (`_GONE`),
   and that `show interfaces status` lists only the installed uplink module's ports. A refused line shows up in the report after the swap.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)

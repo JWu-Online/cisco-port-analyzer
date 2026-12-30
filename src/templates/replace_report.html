@@ -38,18 +38,18 @@
     {% if waiting %}
     <div id="label"></div>
     {% elif move.status == "undone" %}
-    <div class="notice"><p><strong>Undone.</strong> The 9300 has its own startup config again.</p></div>
+    <div class="notice"><p><strong>Undone.</strong> The new switch has its own startup config again.</p></div>
     {% elif move.status == "text" %}
-    <div class="notice"><p><strong>A text file.</strong> Unplug the old switch before the 9300 gets this config: they'd have the same address. Save it on the 9300 (<span class="mono">write memory</span>) when it looks right.</p></div>
+    <div class="notice"><p><strong>A text file.</strong> Unplug the old switch before the new one gets this config: they'd have the same address. Save it on the new one (<span class="mono">write memory</span>) when it looks right.</p></div>
     {% else %}
-    <div class="notice ok"><p><strong>Swapped.</strong> The 9300 is running with this config, so it's fine to save it again.</p></div>
+    <div class="notice ok"><p><strong>Swapped.</strong> The new switch is running with this config, so it's fine to save it again.</p></div>
     {% endif %}
     <div class="no-print"><button class="btn" id="printBtn">Print / Save PDF</button></div>
     <section class="panel" aria-labelledby="portsTitle">
       <div class="panel-head"><h2 id="portsTitle">Which cable goes where</h2>
         <p>Uplink: <strong>{{ move.uplink }}</strong>. Label the cables before you unplug the old switch.</p></div>
       <div class="tbl-wrap"><table class="t">
-        <thead><tr><th scope="col">Old port</th><th scope="col">9300 port</th><th scope="col">Description</th><th scope="col">VLAN</th><th scope="col">Before the swap</th></tr></thead>
+        <thead><tr><th scope="col">Old port</th><th scope="col">New port</th><th scope="col">Description</th><th scope="col">VLAN</th><th scope="col">Before the swap</th></tr></thead>
         <tbody>{% for p in move.ports %}
           <tr><td>{{ p.old }}</td><td><strong>{{ p.new }}</strong></td><td>{{ p.description }}</td><td>{{ p.vlan }}</td><td>{{ p.status }}</td></tr>{% endfor %}
         </tbody></table></div>

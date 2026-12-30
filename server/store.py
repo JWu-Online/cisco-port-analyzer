@@ -386,6 +386,9 @@ def _mask_line(line):
     n = len(texts)
     masked = {}                                         # secret word index -> first word index to replace
     for i, word in enumerate(texts):
+        if (word.lower() == "encrypted" and 0 < i < n - 1 and texts[i + 1] != REMOVED
+                and texts[i + 1].lower() not in ("privilege", "level")):
+            masked[i + 1] = i + 1                       # Dell: password encrypted HASH, key encrypted SECRET
         if i in masked:
             continue
         lower = word.lower()

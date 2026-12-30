@@ -157,7 +157,7 @@ def entries(config, vendor="cisco_ios"):
                 banner_end = banner.group(1)
             continue
         indent = len(raw) - len(raw.lstrip())
-        if dell and indent == 0 and stack and not _DELL_SECTION.match(text):
+        if dell and indent == 0 and stack and _DELL_SECTION.match(stack[0][1]) and not _DELL_SECTION.match(text):
             indent = 1
         while stack and stack[-1][0] >= indent:
             stack.pop()

@@ -32,7 +32,7 @@
     <a class="link" href="/">&larr; Home</a>
     {% include "_settings.html" %}
     <h1>Replace a switch</h1>
-    <p>Puts an old Catalyst's (a 2960's) name, address, VLANs and port settings on a new Catalyst 9300. The 9300 keeps its own logins, SNMP and access lists.</p>
+    <p>Puts an old switch's name, address, VLANs and port settings on a new Catalyst: a Catalyst on a 9300, or a Dell PowerConnect on a 2960 or a 9300. The new switch keeps its own logins, SNMP and access lists.</p>
   </header>
 
   <main class="stack">
@@ -40,17 +40,17 @@
       <div class="panel-head"><h2 id="readTitle">1. Read the switches</h2><p>Logs in and looks. Changes nothing.</p></div>
       <div class="form-grid">
         <label class="field"><span>Old switch</span><select id="one"></select></label>
-        <label class="field"><span>New 9300 <em>(if it's on the network)</em></span><select id="example"></select></label>
+        <label class="field"><span>New switch <em>(if it's on the network)</em></span><select id="example"></select></label>
       </div>
       <div id="targetBox">
-        <p class="hint">No 9300 on the network? You get a text file to paste over its console or load from USB. Say what kind it is, so the ports get the right names:</p>
+        <p class="hint">New switch not on the network? You get a text file to paste over its console or load from USB. Say what kind it is, so the ports get the right names:</p>
         <div class="form-grid" style="margin-top: 8px">
-          <label class="field"><span>Its ports</span><select id="model">
-            <option value="gi">1 Gb (most models)</option><option value="uxm">C9300-48UXM (2.5 and 10 Gb)</option>
+          <label class="field"><span>What it is</span><select id="model">
+            <option value="gi">9300, 1 Gb (most models)</option><option value="uxm">C9300-48UXM (2.5 and 10 Gb)</option>
             <option value="un">C9300-48UN (5 Gb)</option><option value="ux">C9300-24UX (10 Gb)</option></select></label>
           <label class="field"><span>How many</span><select id="size"><option value="48">48</option><option value="24">24</option></select></label>
-          <label class="field"><span>Uplink module</span><select id="uplinks">
-            <option value="te">10 Gb (Te1/1/1)</option><option value="gi">1 Gb (Gi1/1/1)</option><option value="twe">25 Gb (Twe1/1/1)</option><option value="fo">40 Gb (Fo1/1/1)</option></select></label>
+          <label class="field"><span>Uplinks</span><select id="uplinks">
+            </select></label>
           <label class="field"><span>You'll log in to it with</span><select id="protocol"><option value="ssh">SSH</option><option value="telnet">Telnet</option></select></label>
         </div>
       </div>
@@ -86,15 +86,15 @@
         <label class="field"><span>Which old port is the uplink</span><select id="uplink"></select></label>
       </div>
       <h3>Uplinks and special ports</h3>
-      <p class="hint">Type the 9300 port each one goes to. Leave it empty to leave that port out.</p>
+      <p class="hint">Type the new switch's port each one goes to. Leave it empty to leave that port out.</p>
       <datalist id="newPorts"></datalist>
       <div class="table-wrap"><table class="vlan-table">
-        <thead><tr><th scope="col">Old port</th><th scope="col">What's on it</th><th scope="col">9300 port</th></tr></thead>
+        <thead><tr><th scope="col">Old port</th><th scope="col">What's on it</th><th scope="col">New port</th></tr></thead>
         <tbody id="special"></tbody></table></div>
       <p class="empty" id="specialEmpty">None.</p>
       <details class="more"><summary id="ordinaryTitle"></summary>
         <div class="table-wrap ports-all"><table class="vlan-table">
-          <thead><tr><th scope="col">Old port</th><th scope="col">What's on it</th><th scope="col">9300 port</th></tr></thead>
+          <thead><tr><th scope="col">Old port</th><th scope="col">What's on it</th><th scope="col">New port</th></tr></thead>
           <tbody id="ordinary"></tbody></table></div></details>
       <label class="check" id="stickyBox"><input type="checkbox" id="sticky" checked> <span id="stickyText"></span></label>
       <div class="actions"><button class="btn primary big" id="reviewBtn">Review the new config</button></div>
@@ -107,16 +107,16 @@
       <div class="notice warn" id="warnings" hidden></div>
       <h3>Not copied, or left for you</h3>
       <div id="manual"></div>
-      <h3>What the 9300 gets</h3>
+      <h3>What the new switch gets</h3>
       <pre class="diff mono" id="diff" tabindex="0"></pre>
-      <div id="removedBox"><h3>What it replaces on the 9300</h3><pre class="diff mono" id="removed" tabindex="0"></pre></div>
-      <div class="actions"><button class="btn primary big" id="prepareBtn">Prepare the 9300</button><button class="btn big" id="textBtn">Save as a text file</button></div>
-      <p class="hint" id="textHint">The text file is for a blank 9300. It has no passwords in it.</p>
+      <div id="removedBox"><h3>What it replaces on the new switch</h3><pre class="diff mono" id="removed" tabindex="0"></pre></div>
+      <div class="actions"><button class="btn primary big" id="prepareBtn">Prepare the new switch</button><button class="btn big" id="textBtn">Save as a text file</button></div>
+      <p class="hint" id="textHint">The text file is for a blank switch. It has no passwords in it.</p>
     </section>
 
     <section class="panel" aria-labelledby="runsTitle">
       <div class="panel-head"><h2 id="runsTitle">Replacements</h2>
-        <p>Right before the swap, press <strong>Still ready?</strong> When the 9300 is in place, press <strong>Check after the swap</strong>. The report says which cable goes in which port and what's left to do by hand. These use the login typed at the top.</p></div>
+        <p>Right before the swap, press <strong>Still ready?</strong> When the new switch is in place, press <strong>Check after the swap</strong>. The report says which cable goes in which port and what's left to do by hand. These use the login typed at the top.</p></div>
       <div class="saved-bar" id="savedBar" hidden></div>
       <ul class="moves" id="moves"></ul>
       <p class="empty" id="movesEmpty">None yet.</p>
@@ -253,7 +253,7 @@
       up.textContent = "";
       f.uplinks.forEach(function (u) { up.appendChild(el("option", { value: u.port }, u.port + (u.heard ? " (to " + u.heard + ")" : ""))); });
       $("#stickyBox").hidden = !f.sticky;
-      $("#stickyText").textContent = "Leave out the device addresses port security learned, so the 9300 learns them again";
+      $("#stickyText").textContent = "Leave out the device addresses port security learned, so the new switch learns them again";
       notice("", [], "#formNotes");
       ports().then(function (ok) {
         if (!ok) return;
@@ -262,7 +262,7 @@
       });
     }
     function portRow(p) {
-      var tr = el("tr"), input = el("input", { list: "newPorts", autocomplete: "off", "class": "new", "aria-label": "9300 port for " + p.old }), td = el("td");
+      var tr = el("tr"), input = el("input", { list: "newPorts", autocomplete: "off", "class": "new", "aria-label": "New port for " + p.old }), td = el("td");
       tr.setAttribute("data-old", p.old);
       tr.appendChild(el("td", {}, p.old));
       var what = [p.heard ? "to " + p.heard : "", p.description, p.vlan === "trunk" ? "trunk" : p.vlan ? "VLAN " + p.vlan : "", p.status].filter(Boolean).join(" \u00b7 ");
@@ -278,7 +278,7 @@
         $("#special").textContent = $("#ordinary").textContent = $("#newPorts").textContent = "";
         r.data.ports.forEach(function (p) { $("#newPorts").appendChild(el("option", { value: p })); });
         var special = 0, plain = 0;
-        r.data.rows.forEach(function (p) {                    // the ones to look at: uplinks, and ports the 9300 has no place for
+        r.data.rows.forEach(function (p) {                    // the ones to look at: uplinks, and ports the new switch has no place for
           var first = p.uplink || !p["new"];
           if (first) special += 1; else plain += 1;
           $(first ? "#special" : "#ordinary").appendChild(portRow(p));
@@ -363,7 +363,7 @@
         $("#movesEmpty").hidden = runs.length > 0;
         runs.forEach(function (m) {
           var li = el("li"), head = el("div", { "class": "run-head" }), links = el("div", { "class": "run-links" });
-          head.appendChild(el("strong", {}, m.replaces.name + " (" + m.replaces.address + ") \u2192 " + (m.text ? "a new 9300" : m.old_name + " (" + m.old_address + ")") + ", as " + m.hostname + " (" + m.ip + ")"));
+          head.appendChild(el("strong", {}, m.replaces.name + " (" + m.replaces.address + ") \u2192 " + (m.text ? "a new switch" : m.old_name + " (" + m.old_address + ")") + ", as " + m.hostname + " (" + m.ip + ")"));
           head.appendChild(el("span", { "class": "hint" }, STATUS[m.status] + " \u00b7 " + m.created + (m.who ? " by " + m.who : "")));
           head.appendChild(Saved.deleteButton({ kind: "replacements", name: m.run, label: "the record of replacing " + m.replaces.name, onChange: loadMoves }));
           li.appendChild(head);
@@ -371,7 +371,7 @@
             li.appendChild(Moving.label(m.old_name, "replace"));
             links.appendChild(button("Still ready?", true, function () { step("/api/replace/ready", { run: m.run }, function (x) { x.forEach(show); }); }));
             links.appendChild(button("Undo", false, function () {
-              Saved.confirm({ title: "Undo it on " + m.old_name + "?", body: "Its running config is saved again, so it restarts as the empty 9300 it is now.", yes: "Undo" })
+              Saved.confirm({ title: "Undo it on " + m.old_name + "?", body: "Its running config is saved again, so it restarts as the empty switch it is now.", yes: "Undo" })
                 .then(function (yes) { if (yes) step("/api/replace/undo", { run: m.run, confirm: true }, function (x) { x.forEach(show); }); });
             }));
           }
@@ -399,11 +399,35 @@
       });
     }
 
-    function options(select, first) {
+    // ---- what a new switch the app can't read is ----
+    var NEW_9300 = [["te", "10 Gb (Te1/1/1)"], ["gi", "1 Gb (Gi1/1/1)"], ["twe", "25 Gb (Twe1/1/1)"], ["fo", "40 Gb (Fo1/1/1)"]];
+    var UPLINKS = { "2960x": [["gi", "1 Gb (Gi1/0/49)"], ["te", "10 Gb (Te1/0/1)"]], "2960": [["gi", "1 Gb (Gi0/1)"]] };
+    function uplinkChoices() {
+      var was = $("#uplinks").value;
+      $("#uplinks").textContent = "";
+      (UPLINKS[$("#model").value] || NEW_9300).forEach(function (u) { $("#uplinks").appendChild(el("option", { value: u[0] }, u[1])); });
+      $("#uplinks").value = was;
+      if ($("#uplinks").selectedIndex < 0) $("#uplinks").selectedIndex = 0;
+    }
+    function modelChoices() {                            // a 2960 is only for replacing a Dell
+      var old = state.switches.filter(function (s) { return s.address === $("#one").value; })[0], dell = !!old && old.type === "dell_powerconnect";
+      if (dell === state.dell) return;
+      state.dell = dell;
+      Array.prototype.forEach.call(document.querySelectorAll("#model .older"), function (o) { o.parentNode.removeChild(o); });
+      if (dell) {
+        [["2960", "2960 with 100 Mb ports (Fa0/1)"], ["2960x", "2960-S or 2960-X (Gi1/0/1)"]].forEach(function (m) {
+          $("#model").insertBefore(el("option", { value: m[0], "class": "older" }, m[1]), $("#model").firstChild);
+        });
+      }
+      $("#model").selectedIndex = 0;
+      uplinkChoices();
+    }
+
+    function options(select, first, types) {
       select.textContent = "";
       select.appendChild(el("option", { value: "" }, first));
       SwitchPicker.sortSwitches(state.switches).forEach(function (s) {
-        if (s.type === "cisco_ios") select.appendChild(SwitchPicker.option(s, s.address, state.types[s.type]));
+        if (types.indexOf(s.type) >= 0) select.appendChild(SwitchPicker.option(s, s.address, state.types[s.type]));
       });
       select.value = "";
     }
@@ -411,8 +435,9 @@
       return api("/api/state").then(function (r) {
         state.switches = (r.data && r.data.switches) || [];
         state.types = (r.data && r.data.types) || {};
-        options($("#one"), "Pick a switch");
-        options($("#example"), "None: make a text file");
+        options($("#one"), "Pick a switch", ["cisco_ios", "dell_powerconnect"]);
+        options($("#example"), "None: make a text file", ["cisco_ios"]);
+        modelChoices();
         $("#targetBox").hidden = false;
       });
     }
@@ -429,6 +454,8 @@
     $("#prepareBtn").addEventListener("click", prepare);
     $("#textBtn").addEventListener("click", saveText);
     $("#example").addEventListener("change", function () { $("#targetBox").hidden = $("#example").value !== ""; });
+    $("#one").addEventListener("change", modelChoices);
+    $("#model").addEventListener("change", uplinkChoices);
     ["#model", "#size", "#uplinks"].forEach(function (s) {
       $(s).addEventListener("change", function () { $("#reviewPanel").hidden = true; if (state.facts && !state.asked["new"]) ports(); });
     });

@@ -105,11 +105,11 @@ GROUPS = [
             _f("Check a switch after moving it", "/move#movesTitle", "Did it come up with the new address, VLANs and uplink?",
                "move moved building verify check ip address vlan uplink undo cancel"),
         ]},
-        {"title": "Replace a switch", "href": "/replace", "about": "Put an old Catalyst's name, IP, VLANs and ports on a new 9300.", "features": [
-            _f("Copy an old switch's settings to a new 9300", "/replace", "Matches the ports, leaves out what a 9300 doesn't have, and gets the 9300 ready to swap in.",
-               "replace replacement swap upgrade migrate migration convert 2960 3560 3750 9300 c9300 catalyst new old switch config configuration refresh port mapping"),
+        {"title": "Replace a switch", "href": "/replace", "about": "Put an old switch's name, IP, VLANs and ports on a new one: a 2960 to a 9300, or a Dell to a 2960.", "features": [
+            _f("Copy an old switch's settings to a new one", "/replace", "Matches the ports, leaves out what the new switch doesn't have, and gets it ready to swap in. Puts a Dell PowerConnect's ports in Cisco's words.",
+               "replace replacement swap upgrade migrate migration convert translate dell powerconnect 5524 5548 2960 3560 3750 9300 c9300 catalyst new old switch config configuration refresh port mapping"),
             _f("Get the new switch's config as a text file", "/replace", "To paste over the console or load from a USB stick.",
-               "text txt file paste console usb config configuration download 9300 blank new switch"),
+               "text txt file paste console usb config configuration download 9300 2960 blank new switch"),
             _f("Check a new switch after the swap", "/replace#runsTitle", "Its name, address, VLANs and uplink, and the ports that were in use before and aren't now.",
                "check verify after swap replace replacement cable cables wrong port report ports print undo cancel"),
         ]},

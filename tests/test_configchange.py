@@ -114,6 +114,9 @@ def reading():
                      "interface vlan 20\nname Staff\nexit\n", "dell_powerconnect")
     ok &= check("Dell sections aren't indented", (("interface ethernet g1",), "description desk") in dell
                 and ((), "ip ssh server") in dell and (("vlan database",), "vlan 20") in dell, dell)
+    flat = C.entries("hostname D\nip ssh server\nsnmp-server community X ro\ninterface vlan 20\nname Staff\nexit\nclock timezone -5\nsntp server 1.1.1.1\n", "dell_powerconnect")
+    ok &= check("...and a Dell line outside a section isn't inside the line above it", [t for p, t in flat if p] == ["name Staff"]
+                and C.removal_lines(C.find(flat, "sntp server 1.1.1.1"), "dell_powerconnect") == ["no sntp server 1.1.1.1"], flat)
     banner = C.entries("banner motd ^C\nshutdown\n ip x\n^C\nversion 1\nbanner login ^Chi^C\nip y")
     ok &= check("a banner's text isn't configuration", banner == [((), "version 1"), ((), "ip y")], banner)
     nested = C.entries("router bgp 1\n  vrf a\n    network x\n  vrf b\n    network x")

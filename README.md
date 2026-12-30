@@ -452,7 +452,14 @@ Good to know:
 
 ## Replace a switch
 
-Click **Replace a switch** on the home page to put an old Catalyst's settings (a 2960, 3560 or 3750) on a new **Catalyst 9300**.
+Click **Replace a switch** on the home page to put an old switch's settings on a new one:
+
+| Old switch | New switch |
+|---|---|
+| Cisco Catalyst (2960, 3560, 3750) | Catalyst 9300 |
+| Dell PowerConnect 5500 series (5524, 5548) | Catalyst 2960 or 9300 |
+
+The steps are the same for both. They say "9300" below, but it's whichever new switch you use. What's different with a Dell is in [From a Dell PowerConnect](#from-a-dell-powerconnect).
 
 **What's copied:** the name, location, IP address and gateway, the VLANs, and each port's settings (with its port-channel, if it's in one). Nothing else. The 9300 keeps its own logins, SNMP, access lists and time servers, so give it your standard setup first. Whatever else the old switch has is listed for you to check.
 
@@ -468,7 +475,7 @@ Click **Replace a switch** on the home page to put an old Catalyst's settings (a
 
 **2. Check the address and the ports.** The old switch's address is filled in, and you can type another. Ports 1 to 48 keep their number. Uplinks are listed first, because they get new names: `Gi1/0/49` becomes `Te1/1/1`, for example. Check those against the uplink module you have.
 
-**3. Review.** Red notes have to be fixed first, yellow ones are to check. You see every line the 9300 gets, what it replaces there, and what isn't copied. Then press **Prepare the 9300** or **Save as a text file**.
+**3. Review.** Red notes have to be fixed first, yellow ones are to check. You see every line the 9300 gets, what it replaces there, and what isn't copied. Then press **Prepare the new switch** or **Save as a text file**.
 
 **4. Swap.** Under **Replacements**:
 
@@ -495,6 +502,31 @@ Good to know:
 - A stack is copied member by member, so the 9300s have to be a stack of the same size.
 - For a text file with a C9300-48UXM, 48UN or 24UX, compare the port names with `show interfaces status` on the 9300 first. The app's list for those models isn't confirmed.
 - It's been tested only on pretend switches. Try it on one spare 9300 first.
+
+### From a Dell PowerConnect
+
+A Dell writes its config in other words than a Cisco, so the app translates each port:
+
+| On the Dell | On the Cisco |
+|---|---|
+| `switchport access vlan 20` | `switchport mode access` and `switchport access vlan 20` |
+| `voice vlan enable` on the port, `voice vlan id 120` for the switch | `switchport voice vlan 120` on the port |
+| `general` mode with one VLAN, and maybe the voice VLAN | an access port, with that voice VLAN |
+| `general` mode with more VLANs | a trunk (yellow note: check it) |
+| a trunk | a trunk. Its VLANs come from the Dell's `show vlan`, which says what it really carries |
+| `channel-group 1 mode auto` | `channel-group 1 mode active` (both are LACP) |
+| a VLAN name with spaces | the same name with dashes |
+
+Descriptions, port shutdown, `power inline never`, speed and duplex come along too. Everything else is listed for you to do by hand, like `port security` and 802.1X.
+
+**Check these:**
+
+- **Phones.** A Dell can put a phone in the voice VLAN by itself. A Cisco can't: the port has to have the voice VLAN. The review lists the ports without one. After the swap, run [Voice VLAN check](#voice-vlan-check).
+- **Portfast.** The review lists desk ports without it. On a Cisco those wait about 30 seconds each time something is plugged in. `spanning-tree portfast default` on the new switch skips that.
+- **The uplink on a 2960 with 10 Gb uplinks.** `Te1/0/1` and `Gi1/0/49` are the same hole. It's called Te with a 10 Gb SFP+ in it and Gi with a 1 Gb SFP. Match the uplink to the one yours will be.
+- **A 2960 that was used before** keeps its other VLANs and addresses. The review warns about the addresses. Erasing it and giving it your standard setup first is cleaner.
+- Other PowerConnect models call their ports something else (`1/g5`), so the app says it can't read them.
+- The Dell translation has been tested only on a made-up config. Compare a few ports with the Dell, the uplink above all, before the first swap.
 
 ## Names and locations filled in from the switches
 
@@ -724,7 +756,8 @@ configcompare.py    Config change's Compare: what's different between a referenc
 portdesc.py         Port descriptions: what each should say, right or wrong, the report, and what to send for the ticked ports
 voicevlan.py        Voice VLAN check: finding Avaya phones, whether their port has a voice VLAN, the report, and the line to send
 moveswitch.py       Move a switch: the new config, what stops it, and the check after the move
-replaceswitch.py    Replace a switch: matching the ports, the 9300's new config, and the text file
+replaceswitch.py    Replace a switch: matching the ports, the new switch's config, and the text file
+dellread.py         Replace a switch: an old Dell PowerConnect, put in Cisco's words
 portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by tools/TrackDevices.bat

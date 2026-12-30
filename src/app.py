@@ -24,6 +24,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 import analyzer
 import configchange
 import configcompare
+import dellread
 import features
 import lldp
 import aps
@@ -1870,7 +1871,8 @@ def move_list():
 
 
 # ---------------------------------------------------------------------------
-# Replace a switch: an old Catalyst's name, address, VLANs and ports on a new 9300 (replaceswitch.py). Prepared, checked
+# Replace a switch: an old Catalyst's name, address, VLANs and ports on a new 9300, or an old Dell's (dellread.py) on a 2960
+# or a 9300 (replaceswitch.py; "the 9300" below is the new switch, whichever it is). Prepared, checked
 # and undone like a move, or saved as a text file.
 # ---------------------------------------------------------------------------
 @app.get("/replace")
@@ -1895,14 +1897,19 @@ def replace_read():
         elif new and new is old:
             problems.append("The old and the new switch are the same one.")
         chosen = [s for s in (old, new) if s]
-        if any(s["type"] != "cisco_ios" for s in chosen):
-            problems.append("This works on Cisco Catalyst switches only.")
+        if old and old["type"] not in ("cisco_ios", "dell_powerconnect"):
+            problems.append("The old switch has to be a Cisco Catalyst or a Dell PowerConnect.")
+        if new and new["type"] != "cisco_ios":
+            problems.append("The new switch has to be a Cisco Catalyst.")
         logins = logins_from(payload)
         problems += _cli_problems(payload, chosen, logins)
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
+
+        def look(sw_, login, timeout):
+            return (dellread if sw_["type"] == "dell_powerconnect" else moveswitch).read_one(sw_, login, timeout)
         job = configchange.Job("replaceread", f"Reading {' and '.join(s['name'] or s['address'] for s in chosen)}. Nothing is changed.")
-        return _start_config(job, chosen, logins, payload, moveswitch.read_one, False, info={"new": new["address"] if new else ""}, keep=False)
+        return _start_config(job, chosen, logins, payload, look, False, info={"new": new["address"] if new else ""}, keep=False)
 
 
 def _replace_facts(payload):
@@ -1940,7 +1947,7 @@ def _planned_replacement(payload):
     ports, wrong = replaceswitch.clean_map(typed.get("ports"), old, news)
     if problems + wrong:
         return row, old, new_row, new, form, None, problems + wrong
-    plan = replaceswitch.build(old, new, form, ports, form["drop_sticky"])
+    plan = replaceswitch.build(old, new, form, ports, form["drop_sticky"], payload.get("target") if isinstance(payload.get("target"), dict) and not new else None)
     own = [f["management"]["ip"] for f in (old, new) if f and f["management"]]
     plan["stops"] += _address_taken(form["ip"], own, load_switches())
     return row, old, new_row, new, form, plan, []
@@ -1962,12 +1969,12 @@ def replace_text():
     payload = request.json or {}
     row, old, _new_row, _new, form, plan, problems = _planned_replacement(payload)
     if plan and not problems and _new:                         # only what stops the text file, not what stops preparing the 9300
-        plan = replaceswitch.build(old, None, form, replaceswitch.clean_map(payload["form"]["ports"], old, replaceswitch._ports(_new["_text"]))[0], form["drop_sticky"])
+        plan = replaceswitch.build(old, None, form, replaceswitch.clean_map(payload["form"]["ports"], old, replaceswitch._ports(_new["_text"]))[0], form["drop_sticky"], _new)
     problems = problems or plan["stops"]
     if problems:
         return jsonify({"ok": False, "problems": problems[:12]}), 400
     protocol = payload.get("protocol") if payload.get("protocol") in ("ssh", "telnet") else "ssh"
-    folder = replaceswitch.save(REPLACE_DIR, row, old, None, None, form, plan, "", "text", protocol)
+    folder = replaceswitch.save(REPLACE_DIR, row, old, None, None, form, plan, "", "text", protocol, _new or (payload.get("target") if isinstance(payload.get("target"), dict) else None))
     return jsonify({"ok": True, "run": folder.name})
 
 
@@ -1981,7 +1988,7 @@ def replace_prepare():
         row, old, new_row, new, form, plan, problems = _planned_replacement(payload)
         logins = logins_from(payload)
         if plan:
-            problems = plan["stops"] + (_cli_problems(payload, [new_row], logins) if new else ["Pick the 9300 in step 1 to prepare it."])
+            problems = plan["stops"] + (_cli_problems(payload, [new_row], logins) if new else ["Pick the new switch in step 1 to prepare it."])
         if payload.get("confirm") is not True:
             problems = problems + [CONFIG_CONFIRM]
         if problems:
@@ -2043,7 +2050,7 @@ def replace_list():
         rows = [s for s in rows if s is row or s["address"] != move["old_address"]]
         if any(s["address"] == new and s is not row for s in rows):
             return jsonify({"ok": False, "problems": [f"{new} is already on your switch list."]}), 400
-        row.update(address=new, name=move["hostname"], protocol=move["protocol"], location=move["location"] or row["location"], building=move["building"] or row["building"])
+        row.update(address=new, name=move["hostname"], type=move["type"], protocol=move["protocol"], location=move["location"] or row["location"], building=move["building"] or row["building"])
         save_switches(rows)
     moveswitch.write_move(folder, dict(move, status="moved"))
     return jsonify({"ok": True})
