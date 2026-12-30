@@ -426,7 +426,7 @@
       list.textContent = "";
       $("#resultsPanel").hidden = !results.length;
       $("#resultsTitle").textContent = { show: "Answers", find: "Where it is", change: "What changed", remove: "What was removed", compare: "Compared with the reference",
-        portlook: "What copying would change", portcopy: "What changed", describe: "Descriptions updated", voice: "Voice VLANs added", moveprepare: "Prepared to move", moveundo: "Move undone" }[kind] || "Results";
+        portlook: "What copying would change", portcopy: "What changed", describe: "Descriptions updated", voice: "Voice VLANs added", moveprepare: "Prepared to move", moveundo: "Move undone", replaceprepare: "Prepared to replace a switch", replaceundo: "Replacement undone" }[kind] || "Results";
       $("#resultsSub").textContent = sub;
       results.slice().sort(function (a, b) { return ORDER.indexOf(a.state) - ORDER.indexOf(b.state); }).forEach(function (r) {
         var bad = r.state === "problem" || r.state === "unreachable", good = r.state === "changed" || r.state === "found" || r.state === "same" || r.state === "ready";

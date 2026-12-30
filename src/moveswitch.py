@@ -220,6 +220,7 @@ def facts_from(switch, text, startup, outputs, tcl):
                     "domain": _field(r"(?im)^\s*VTP Domain Name\s*:[ \t]*(.*?)\s*$", outputs["vtp"]),
                     "in_config": any(re.match(r"(?i)^vtp mode transparent$", t) for t in top)},
             "register": register, "free": int(free) if free else None, "tcl": tcl, "saved": startup_ok,
+            "ports": [{k: p[k] for k in ("port", "status", "vlan")} for p in ports],
             "sticky": sum(bool(_STICKY.match(ln)) and not b for ln, _h, b in secs), "_text": text}
 
 
@@ -442,6 +443,27 @@ def _names_old_vlan(line, old):
     return any(re.search(rf"(?i)vlan(?:[_-]0*{n}(?!\d)|0+{n}(?!\d)|{n}_)", line) for n in old)
 
 
+def blockers(facts, lines):
+    """Why this switch can't start with these lines as its startup config."""
+    stops = []
+    if facts["vtp"]["mode"] != "transparent" or not facts["vtp"]["in_config"]:
+        mode = facts["vtp"]["mode"] or "unknown"
+        stops.append(f"Its VTP mode is {mode}. It has to be transparent, or it ignores the new VLANs, and in server mode it could overwrite the "
+                     "VLANs of other switches. On Config change, send \"vtp mode transparent\" to it, then read it again. If other switches "
+                     "get their VLANs from this one, they keep the ones they have but stop getting new ones.")
+    if not facts["tcl"]:
+        stops.append("Its software has no tclsh, which is how the app writes the file on the switch.")
+    if facts["register"] and int(facts["register"], 16) & 0x40:
+        stops.append(f"Its configuration register is {facts['register']}, which makes it skip the startup config when it starts.")
+    size = sum(len(ln) + 1 for ln in lines)
+    if facts["free"] is not None and facts["free"] < 2 * size + 100_000:
+        stops.append(f"There isn't enough room on its flash ({facts['free']:,} bytes free).")
+    odd = next((ln for ln in lines if re.search(r"[^\x20-\x7e\t]", ln)), None)
+    if odd:
+        stops.append(f"This line has a character that can't be copied safely: {mask_secrets(odd)[:80]}")
+    return stops
+
+
 def build(facts, form, example=None):
     """"manual" is what the copy can't do, for the report: [{"what", "lines", "todo", "text" (its warning, if any)}].
     {"stops", "warnings", "lines" (with passwords: memory only), "removed", "added", "changes"}. form is clean_form()'s."""
@@ -453,18 +475,10 @@ def build(facts, form, example=None):
             f"none of its addresses ({', '.join(a['ip'] for a in facts['addresses'])}) is the one on your switch list.")],
             "warnings": [], "lines": [], "removed": [], "added": [], "changes": [], "manual": []}
     here = facts["management"]
-    if facts["vtp"]["mode"] != "transparent" or not facts["vtp"]["in_config"]:
-        mode = facts["vtp"]["mode"] or "unknown"
-        stops.append(f"Its VTP mode is {mode}. It has to be transparent, or it ignores the new VLANs, and in server mode it could overwrite the "
-                     "VLANs of other switches. On Config change, send \"vtp mode transparent\" to it, then read it again. If other switches "
-                     "get their VLANs from this one, they keep the ones they have but stop getting new ones.")
-    if not facts["tcl"]:
-        stops.append("Its software has no tclsh, which is how the app writes the file on the switch.")
-    if facts["register"] and int(facts["register"], 16) & 0x40:
-        stops.append(f"Its configuration register is {facts['register']}, which makes it skip the startup config when it starts.")
+    lines, changes = new_lines(facts, form)
+    stops += blockers(facts, lines)
     if len(facts["gateways"]) > 1:
         stops.append(f"It has more than one default gateway ({', '.join(facts['gateways'])}). The app can't tell which one to change.")
-    lines, changes = new_lines(facts, form)
     secs = [(ln.strip(), section) for ln, section, banner in sections(lines) if not banner]
     manual = []
 
@@ -473,12 +487,6 @@ def build(facts, form, example=None):
         manual.append({"what": what, "lines": [{"section": mask_secrets(s), "line": mask_secrets(ln)} for ln, s in found], "todo": todo, "text": text})
         if text:
             warn.append(text)
-    size = sum(len(ln) + 1 for ln in lines)
-    if facts["free"] is not None and facts["free"] < 2 * size + 100_000:
-        stops.append(f"There isn't enough room on its flash ({facts['free']:,} bytes free).")
-    odd = next((ln for ln in lines if re.search(r"[^\x20-\x7e\t]", ln)), None)
-    if odd:
-        stops.append(f"This line has a character that can't be copied safely: {mask_secrets(odd)[:80]}")
 
     was = {v["id"] for v in facts["vlans"]} | vlan_ids(config_lines(facts["_text"]))
     moved = {v["old"] for v in form["vlans"] if v["old"]}
@@ -627,7 +635,12 @@ def not_taken(move, lines):
     was saved without its lines."""
     if "lines" not in move:
         return None
-    gone, new = cc.compare([tuple(e) for e in move["lines"]], [tuple(e) for e in _kept(lines)])
+
+    def same(ents):                                          # one setting, two spellings
+        return [(s, re.sub(r"(?i)^(spanning-tree portfast) edge\b", r"\1", ln)) for s, ln in ents if ln != "no shutdown"]
+    gone, new = cc.compare(same(move["lines"]), same(_kept(lines)))
+    if move.get("text"):                                     # only what was in the text file is known, not the whole config
+        new = []
     return dict({"when": datetime.now().strftime("%Y-%m-%d %H:%M")},
                 **{k: [{"section": s, "line": ln} for s, ln in side] for k, side in (("missing", gone), ("extra", new))})
 
@@ -649,7 +662,8 @@ def check_one(switch, login, timeout, move):
     lines = config_lines(text)
     there = {int(i) for i in re.findall(r"(?m)^(\d{1,4})\s+\S", out["vlans"])}
     missing = sorted(set(move["vlan_ids"]) - there)
-    uplink = next((p for p in lldp.document(switch, out)["ports"] if p["port"] == move["uplink"]), {})
+    ports = {portcopy.port_id(p["port"]): p for p in lldp.document(switch, out)["ports"]}
+    uplink = ports.get(portcopy.port_id(move["uplink"]), {})
     heard = [n["name"] for n in uplink.get("neighbors", []) if n["kind"] == "network"]
     name = next((ln.split(None, 1)[1] for ln in lines if ln.lower().startswith("hostname ")), "")
     checks = [
@@ -663,11 +677,16 @@ def check_one(switch, login, timeout, move):
     same = fingerprint(lines) == move["prepared"]
     after = not_taken(move, lines) if checks[1]["ok"] else None
     notes = []
+    dark = [f"{p['new']} (was {p['old']}{', ' + p['description'] if p['description'] else ''})" for p in move.get("ports", [])
+            if p["status"] == "connected" and ports.get(portcopy.port_id(p["new"]), {}).get("status") != "connected"]
+    if dark:                                                 # a replacement: a cable in the wrong port, or a computer that's off
+        notes.append(f"{len(dark)} port{' was' if len(dark) == 1 else 's were'} in use on the old switch and {'is' if len(dark) == 1 else 'are'}n't now. Check the "
+                     f"cable{'' if len(dark) == 1 else 's'}: " + ", ".join(dark[:30]) + (f", and {len(dark) - 30} more" if len(dark) > 30 else "") + ".")
     if after and after["missing"]:
         n = len(after["missing"])
         notes.append(f"{n} line{'' if n == 1 else 's'} of the new config {'isn' if n == 1 else 'aren'}'t on the switch. The report lists "
                      f"{'it' if n == 1 else 'them'}, to type by hand.")
-    elif not same and not down:
+    elif not same and not down and not move.get("text"):
         notes.append("Its config isn't exactly the prepared one, but no line is missing. " if after else
                      "Its config isn't exactly the prepared one. ")
         notes[0] += "Some versions write a few lines their own way. Compare it if something acts up."
@@ -688,7 +707,8 @@ def new_address(move):
     return move["ip"] + colon + port
 
 
-def save_move(out_dir, switch, facts, form, plan, who, sure=True):
+def save_move(out_dir, switch, facts, form, plan, who, sure=True, more=None):
+    """more: what Replace a switch adds."""
     folder = Path(out_dir) / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True, exist_ok=True)
     move = {"created": datetime.now().strftime("%Y-%m-%d %H:%M"), "status": "prepared" if sure else "unsure", "who": who,
@@ -698,6 +718,7 @@ def save_move(out_dir, switch, facts, form, plan, who, sure=True):
             "running": fingerprint(config_lines(facts["_text"])), "warnings": plan["warnings"], "removed": plan["removed"], "added": plan["added"],
             "changes": plan["changes"], "manual": plan["manual"], "lines": _kept(plan["lines"]),
             **{k: form[k] for k in ("ip", "mask", "gateway", "hostname", "location", "building", "uplink", "vlans", "management_vlan")}}
+    move.update(more or {})
     write_move(folder, move)
     return folder
 
@@ -705,6 +726,7 @@ def save_move(out_dir, switch, facts, form, plan, who, sure=True):
 def write_move(folder, move):
     (folder / "move.json").write_text(json.dumps(move, indent=1), encoding="utf-8")
     run = {k: move[k] for k in ("created", "status", "who", "old_address", "old_name", "hostname", "ip")}
+    run.update({k: move[k] for k in ("kind", "replaces", "text") if k in move})
     (folder / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
 
 
@@ -714,7 +736,7 @@ def list_runs(out_dir, limit=20):
 
 def waiting(out_dir):
     """The switches with a prepared startup config: saving the config on one erases it. Every page that can save warns."""
-    return [{k: r[k] for k in ("run", "old_name", "old_address")} for r in list_runs(out_dir, limit=10000) if r["status"] in WAITING]
+    return [dict({k: r[k] for k in ("run", "old_name", "old_address")}, kind=r.get("kind", "move")) for r in list_runs(out_dir, limit=10000) if r["status"] in WAITING]
 
 
 def changes_of(move):

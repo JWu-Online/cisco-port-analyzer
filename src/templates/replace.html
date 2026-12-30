@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Replace a switch - Switch Multitool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='22' rx='3' fill='%231C2833'/%3E%3Crect x='6' y='11' width='6' height='5' fill='%233FBF63'/%3E%3Crect x='14' y='12' width='12' height='3' fill='%23E3E9EE'/%3E%3Crect x='6' y='19' width='6' height='5' fill='%23eb6834'/%3E%3Crect x='14' y='20' width='9' height='3' fill='%23E3E9EE'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/picker.js"></script>
+  <script src="/static/saved.js"></script>
+  <script src="/static/moving.js"></script>
+  <style>
+    .stack { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .vlan-table { width: 100%; border-collapse: collapse; }
+    .vlan-table th, .vlan-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line-soft); }
+    .vlan-table input { width: 100%; min-width: 110px; }
+    .vlan-table td small { color: var(--ink-3); }
+    .ports-all { max-height: 460px; overflow: auto; }
+    .diff { margin: 0; padding: 10px 12px; background: var(--sunken); border-radius: 4px; overflow: auto; max-height: 380px; font-size: 0.86rem; white-space: pre; }
+    .moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+    .moves > li { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 14px; display: grid; gap: 8px; }
+    .run-head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+    .run-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .checks { list-style: none; margin: 0; padding: 0; }
+    h3 { font-size: 1rem; margin: 0; }
+    @media (max-width: 760px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="link" href="/">&larr; Home</a>
+    {% include "_settings.html" %}
+    <h1>Replace a switch</h1>
+    <p>Puts an old Catalyst's (a 2960's) name, address, VLANs and port settings on a new Catalyst 9300. The 9300 keeps its own logins, SNMP and access lists.</p>
+  </header>
+
+  <main class="stack">
+    <section class="panel" aria-labelledby="readTitle">
+      <div class="panel-head"><h2 id="readTitle">1. Read the switches</h2><p>Logs in and looks. Changes nothing.</p></div>
+      <div class="form-grid">
+        <label class="field"><span>Old switch</span><select id="one"></select></label>
+        <label class="field"><span>New 9300 <em>(if it's on the network)</em></span><select id="example"></select></label>
+      </div>
+      <div id="targetBox">
+        <p class="hint">No 9300 on the network? You get a text file to paste over its console or load from USB. Say what kind it is, so the ports get the right names:</p>
+        <div class="form-grid" style="margin-top: 8px">
+          <label class="field"><span>Its ports</span><select id="model">
+            <option value="gi">1 Gb (most models)</option><option value="uxm">C9300-48UXM (2.5 and 10 Gb)</option>
+            <option value="un">C9300-48UN (5 Gb)</option><option value="ux">C9300-24UX (10 Gb)</option></select></label>
+          <label class="field"><span>How many</span><select id="size"><option value="48">48</option><option value="24">24</option></select></label>
+          <label class="field"><span>Uplink module</span><select id="uplinks">
+            <option value="te">10 Gb (Te1/1/1)</option><option value="gi">1 Gb (Gi1/1/1)</option><option value="twe">25 Gb (Twe1/1/1)</option><option value="fo">40 Gb (Fo1/1/1)</option></select></label>
+          <label class="field"><span>You'll log in to it with</span><select id="protocol"><option value="ssh">SSH</option><option value="telnet">Telnet</option></select></label>
+        </div>
+      </div>
+      <div class="login-box">
+        <p class="hint">The login is used by every step on this page. It's only kept in memory, never saved.</p>
+          <div class="login-grid">
+            <label class="field"><span>Username</span><input id="user" autocomplete="username"></label>
+            <label class="field"><span>Password</span><input id="pass" type="password" autocomplete="current-password"></label>
+            <label class="field"><span>Enable password</span><input id="secret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="sshDifferent"> <span>SSH switches use a different login</span></label>
+          <div class="login-grid" id="sshLogin" hidden>
+            <label class="field"><span>SSH username</span><input id="sshUser" autocomplete="off"></label>
+            <label class="field"><span>SSH password</span><input id="sshPass" type="password" autocomplete="off"></label>
+            <label class="field"><span>SSH enable password</span><input id="sshSecret" type="password" autocomplete="off" placeholder="Optional"></label>
+          </div>
+      </div>
+      <div class="actions"><button class="btn primary big" id="readBtn">Read them</button></div>
+      <div class="notice" id="notes" role="status" hidden></div>
+      <ol class="log mono" id="log" aria-live="polite"></ol>
+      <div id="result" role="status"></div>
+    </section>
+
+    <section class="panel" id="formPanel" aria-labelledby="formTitle" hidden>
+      <div class="panel-head"><h2 id="formTitle">2. Check the address and the ports</h2><p id="now"></p></div>
+      <div class="form-grid">
+        <label class="field"><span>IP address <em>(the old switch's)</em></span><input id="ip" autocomplete="off"></label>
+        <label class="field"><span>Subnet mask</span><input id="mask" autocomplete="off"></label>
+        <label class="field"><span>Gateway</span><input id="gateway" autocomplete="off"></label>
+        <label class="field"><span>Name</span><input id="hostname" autocomplete="off"></label>
+        <label class="field"><span>SNMP location</span><input id="location" autocomplete="off"></label>
+        <label class="field"><span>Building <em>(on your switch list)</em></span><input id="building" autocomplete="off"></label>
+        <label class="field"><span>Which old port is the uplink</span><select id="uplink"></select></label>
+      </div>
+      <h3>Uplinks and special ports</h3>
+      <p class="hint">Type the 9300 port each one goes to. Leave it empty to leave that port out.</p>
+      <datalist id="newPorts"></datalist>
+      <div class="table-wrap"><table class="vlan-table">
+        <thead><tr><th scope="col">Old port</th><th scope="col">What's on it</th><th scope="col">9300 port</th></tr></thead>
+        <tbody id="special"></tbody></table></div>
+      <p class="empty" id="specialEmpty">None.</p>
+      <details class="more"><summary id="ordinaryTitle"></summary>
+        <div class="table-wrap ports-all"><table class="vlan-table">
+          <thead><tr><th scope="col">Old port</th><th scope="col">What's on it</th><th scope="col">9300 port</th></tr></thead>
+          <tbody id="ordinary"></tbody></table></div></details>
+      <label class="check" id="stickyBox"><input type="checkbox" id="sticky" checked> <span id="stickyText"></span></label>
+      <div class="actions"><button class="btn primary big" id="reviewBtn">Review the new config</button></div>
+      <div class="notice" id="formNotes" role="alert" hidden></div>
+    </section>
+
+    <section class="panel" id="reviewPanel" aria-labelledby="reviewTitle" hidden>
+      <div class="panel-head"><h2 id="reviewTitle">3. Review and prepare</h2><p>Nothing has been sent yet.</p></div>
+      <div class="notice error" id="stops" hidden></div>
+      <div class="notice warn" id="warnings" hidden></div>
+      <h3>Not copied, or left for you</h3>
+      <div id="manual"></div>
+      <h3>What the 9300 gets</h3>
+      <pre class="diff mono" id="diff" tabindex="0"></pre>
+      <div id="removedBox"><h3>What it replaces on the 9300</h3><pre class="diff mono" id="removed" tabindex="0"></pre></div>
+      <div class="actions"><button class="btn primary big" id="prepareBtn">Prepare the 9300</button><button class="btn big" id="textBtn">Save as a text file</button></div>
+      <p class="hint" id="textHint">The text file is for a blank 9300. It has no passwords in it.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="runsTitle">
+      <div class="panel-head"><h2 id="runsTitle">Replacements</h2>
+        <p>Right before the swap, press <strong>Still ready?</strong> When the 9300 is in place, press <strong>Check after the swap</strong>. The report says which cable goes in which port and what's left to do by hand. These use the login typed at the top.</p></div>
+      <div class="saved-bar" id="savedBar" hidden></div>
+      <ul class="moves" id="moves"></ul>
+      <p class="empty" id="movesEmpty">None yet.</p>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var $ = function (s) { return document.querySelector(s); };
+    var state = { switches: [], types: {}, logNext: 0, facts: null, asked: null, running: false };
+    var STATUS = { prepared: "Ready to swap in", unsure: "Not sure: press Still ready?", undone: "Undone", moved: "Swapped", text: "Text file" };
+    function remember(k, v) { try { localStorage.setItem("pa." + k, v); } catch (e) { /* private window */ } }
+    function recall(k) { try { return localStorage.getItem("pa." + k); } catch (e) { return null; } }
+    function el(tag, props, text) {
+      var e = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (k) { e.setAttribute(k, props[k]); });
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    function notice(kind, messages, where) {
+      var box = $(where || "#notes");
+      box.textContent = "";
+      if (!messages || !messages.length) { box.hidden = true; return; }
+      box.className = "notice " + kind;
+      messages.forEach(function (m) { box.appendChild(el("p", {}, m)); });
+      box.hidden = false;
+    }
+    function api(path, body) {
+      var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      return fetch(path, opts).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok && data.ok !== false, data: data }; });
+      }).catch(function () {
+        return { ok: false, data: { problems: ["Can't reach the app. Is the RunAnalyzer window still open?"] } };
+      });
+    }
+
+    function where(e) { return e.section ? e.section + " > " + e.line : e.line; }
+    function diff(r) {
+      return (r.removed || []).map(function (e) { return "- " + where(e); }).concat((r.added || []).map(function (e) { return "+ " + where(e); })).join("\n");
+    }
+    function withLogin(body) {
+      remember("user", $("#user").value);
+      remember("sshUser", $("#sshUser").value);
+      body.username = $("#user").value; body.password = $("#pass").value; body.secret = $("#secret").value;
+      body.ssh_different = $("#sshDifferent").checked;
+      body.ssh_username = $("#sshUser").value; body.ssh_password = $("#sshPass").value; body.ssh_secret = $("#sshSecret").value;
+      return body;
+    }
+
+    // ---- every step runs as a job ----
+    function busy(on) {
+      state.running = on;
+      Array.prototype.forEach.call(document.querySelectorAll("#readBtn, #reviewBtn, #prepareBtn, #textBtn, .step"), function (b) { b.disabled = on; });
+      if (!on && state.stopped) $("#prepareBtn").disabled = true;
+    }
+    function step(path, body, done) {
+      notice("", []);
+      $("#result").textContent = "";
+      busy(true);
+      api(path, withLogin(body)).then(function (r) {
+        if (!r.ok) { busy(false); notice("error", r.data.problems || ["Couldn't start."]); $("#notes").scrollIntoView({ block: "center" }); return; }
+        $("#log").textContent = "";
+        state.logNext = 0;
+        $("#readTitle").scrollIntoView();
+        poll(done);
+      });
+    }
+    function poll(done) {
+      api("/api/config/job?since=" + state.logNext).then(function (r) {
+        var data = r.data || {};
+        if (!data.state) { setTimeout(function () { poll(done); }, 2000); return; }
+        data.lines.forEach(function (line) {
+          var li = el("li", { "class": line.level });
+          li.appendChild(el("time", {}, line.t));
+          li.appendChild(el("span", {}, line.msg));
+          $("#log").appendChild(li);
+        });
+        $("#log").scrollTop = $("#log").scrollHeight;
+        state.logNext = data.next;
+        if (data.state === "running") { setTimeout(function () { poll(done); }, 800); return; }
+        busy(false);
+        done(data.results || []);
+        loadMoves();
+      });
+    }
+    function show(r) {                                   // what a step said, with its checks
+      if (r.state === "prepared") $("#result").appendChild(Moving.label(r.name || r.address, "replace"));
+      var good = ["ran", "prepared", "undone"].indexOf(r.state) >= 0, box = el("div", { "class": "notice " + (good ? "ok" : "error") });
+      box.appendChild(el("p", {}, (r.name || r.address) + ": " + (r.detail || "Done.")));
+      if (r.checks) {
+        var ul = el("ul", { "class": "checks" });
+        r.checks.forEach(function (c) { ul.appendChild(el("li", {}, (c.ok ? "\u2713 " : "\u2717 ") + c.text)); });
+        box.appendChild(ul);
+      }
+      (r.notes || []).forEach(function (n) { box.appendChild(el("p", {}, n)); });
+      $("#result").appendChild(box);
+    }
+
+    // ---- 1. read ----
+    function read() {
+      var address = $("#one").value, other = $("#example").value;
+      $("#formPanel").hidden = $("#reviewPanel").hidden = true;
+      state.facts = null;
+      step("/api/replace/read", { address: address, "new": other }, function (results) {
+        results.forEach(function (r) { if (r.state !== "ran") show(r); });
+        if (!results.length || results.some(function (r) { return !r.facts; })) return;
+        state.asked = { address: address, "new": other };
+        fill(results.filter(function (r) { return r.address === address; })[0].facts, (results.filter(function (r) { return r.address === other; })[0] || {}).facts);
+      });
+    }
+    function target() { return { model: $("#model").value, size: $("#size").value, uplinks: $("#uplinks").value }; }
+    function body(more) {
+      var out = { address: state.asked.address, "new": state.asked["new"], target: target(), protocol: $("#protocol").value };
+      Object.keys(more || {}).forEach(function (k) { out[k] = more[k]; });
+      return out;
+    }
+
+    // ---- 2. fill in ----
+    function fill(f, n) {
+      state.facts = f;
+      state.newFacts = n;
+      var m = f.management, row = state.switches.filter(function (s) { return s.address === state.asked.address; })[0];
+      function says(x) { return [x.hostname, x.model, x.management ? x.management.ip + " on " + x.management.where : "address not found"].filter(Boolean).join(" \u00b7 "); }
+      $("#now").textContent = "Old: " + says(f) + ". New: " + (n ? says(n) : "a text file") + ".";
+      $("#ip").value = m ? m.ip : "";
+      $("#mask").value = m ? m.mask : "";
+      $("#gateway").value = f.gateways[0] || "";
+      $("#hostname").value = f.hostname;
+      $("#location").value = f.location;
+      $("#building").value = row ? row.building : "";
+      var up = $("#uplink");
+      up.textContent = "";
+      f.uplinks.forEach(function (u) { up.appendChild(el("option", { value: u.port }, u.port + (u.heard ? " (to " + u.heard + ")" : ""))); });
+      $("#stickyBox").hidden = !f.sticky;
+      $("#stickyText").textContent = "Leave out the device addresses port security learned, so the 9300 learns them again";
+      notice("", [], "#formNotes");
+      ports().then(function (ok) {
+        if (!ok) return;
+        $("#formPanel").hidden = false;
+        $("#formTitle").scrollIntoView();
+      });
+    }
+    function portRow(p) {
+      var tr = el("tr"), input = el("input", { list: "newPorts", autocomplete: "off", "class": "new", "aria-label": "9300 port for " + p.old }), td = el("td");
+      tr.setAttribute("data-old", p.old);
+      tr.appendChild(el("td", {}, p.old));
+      var what = [p.heard ? "to " + p.heard : "", p.description, p.vlan === "trunk" ? "trunk" : p.vlan ? "VLAN " + p.vlan : "", p.status].filter(Boolean).join(" \u00b7 ");
+      tr.appendChild(el("td", {}, what || "Nothing"));
+      input.value = p["new"];
+      td.appendChild(input);
+      tr.appendChild(td);
+      return tr;
+    }
+    function ports() {
+      return api("/api/replace/ports", body()).then(function (r) {
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't match the ports."]); return false; }
+        $("#special").textContent = $("#ordinary").textContent = $("#newPorts").textContent = "";
+        r.data.ports.forEach(function (p) { $("#newPorts").appendChild(el("option", { value: p })); });
+        var special = 0, plain = 0;
+        r.data.rows.forEach(function (p) {                    // the ones to look at: uplinks, and ports the 9300 has no place for
+          var first = p.uplink || !p["new"];
+          if (first) special += 1; else plain += 1;
+          $(first ? "#special" : "#ordinary").appendChild(portRow(p));
+        });
+        $("#specialEmpty").hidden = special > 0;
+        $("#ordinaryTitle").textContent = "The other " + plural(plain, "port keeps", "ports keep") + " the same number";
+        return true;
+      });
+    }
+    function form() {
+      return { ip: $("#ip").value, mask: $("#mask").value, gateway: $("#gateway").value, hostname: $("#hostname").value, location: $("#location").value,
+        building: $("#building").value, uplink: $("#uplink").value, drop_sticky: $("#sticky").checked,
+        ports: Array.prototype.map.call(document.querySelectorAll("#special tr, #ordinary tr"), function (tr) {
+          return { old: tr.getAttribute("data-old"), "new": tr.querySelector(".new").value };
+        }) };
+    }
+
+    // ---- 3. review, prepare, or save the text file ----
+    function review() {
+      state.sent = body({ form: form() });
+      $("#reviewPanel").hidden = true;
+      busy(true);
+      api("/api/replace/review", state.sent).then(function (r) {
+        busy(false);
+        notice("error", r.ok ? [] : r.data.problems || ["Couldn't check it."], "#formNotes");
+        if (!r.ok) return;
+        notice("error", r.data.stops.length ? ["Fix this first:"].concat(r.data.stops) : [], "#stops");
+        notice("warn", r.data.warnings.length ? ["Check these:"].concat(r.data.warnings) : [], "#warnings");
+        $("#manual").textContent = r.data.manual.length ? "" : "Nothing.";
+        r.data.manual.forEach(function (m) {
+          var d = el("details", { "class": "more" });
+          d.appendChild(el("summary", {}, m.what + (m.lines.length ? " (" + plural(m.lines.length, "line", "lines") + ")" : "")));
+          d.appendChild(el("p", {}, m.todo));
+          if (m.lines.length) d.appendChild(el("pre", { "class": "diff mono" }, m.lines.map(where).join("\n")));
+          $("#manual").appendChild(d);
+        });
+        $("#diff").textContent = r.data.text.join("\n");
+        $("#removed").textContent = r.data.removed.map(where).join("\n") || "Nothing.";
+        $("#removedBox").hidden = $("#prepareBtn").hidden = !r.data.prepare;
+        state.stopped = r.data.stops.length > 0;
+        $("#prepareBtn").disabled = state.stopped;
+        $("#textBtn").className = "btn big" + (r.data.prepare ? "" : " primary");
+        $("#reviewPanel").hidden = false;
+        $("#reviewTitle").scrollIntoView();
+      });
+    }
+    function prepare() {
+      var name = state.newFacts.hostname || state.asked["new"], f = state.sent.form;
+      Saved.confirm({ title: "Prepare " + name + " to replace " + (state.facts.hostname || state.asked.address) + "?",
+        body: "This replaces the startup config of " + name + ". It keeps working as it is now, and becomes " + f.hostname + " (" + f.ip +
+          ") the next time it starts. Unplug the old switch before that, or both use the same address. From now on, don't save the config on it: that erases the new one.", yes: "Prepare" }).then(function (yes) {
+        if (!yes) return;
+        state.sent.confirm = true;
+        step("/api/replace/prepare", state.sent, function (results) {
+          results.forEach(show);
+          $("#formPanel").hidden = $("#reviewPanel").hidden = true;
+        });
+      });
+    }
+    function saveText() {
+      busy(true);
+      api("/api/replace/text", state.sent).then(function (r) {
+        busy(false);
+        if (!r.ok) { notice("error", r.data.problems || ["Couldn't save it."], "#stops"); $("#stops").scrollIntoView({ block: "center" }); return; }
+        loadMoves().then(function () { $("#runsTitle").scrollIntoView(); });
+        location.href = "/replace/config/" + r.data.run;
+      });
+    }
+
+    // ---- replacements ----
+    function button(text, primary, go) {
+      var b = el("button", { type: "button", "class": "btn step" + (primary ? " primary" : "") }, text);
+      b.disabled = state.running;
+      b.addEventListener("click", go);
+      return b;
+    }
+    function loadMoves() {
+      return api("/api/replace/runs").then(function (r) {
+        var got = r.data || {}, runs = got.runs || [];
+        Saved.bar($("#savedBar"), { kind: "replacements", total: got.total || 0, shown: runs.length, noun: ["replacement", "replacements"], onChange: loadMoves });
+        $("#moves").textContent = "";
+        $("#movesEmpty").hidden = runs.length > 0;
+        runs.forEach(function (m) {
+          var li = el("li"), head = el("div", { "class": "run-head" }), links = el("div", { "class": "run-links" });
+          head.appendChild(el("strong", {}, m.replaces.name + " (" + m.replaces.address + ") \u2192 " + (m.text ? "a new 9300" : m.old_name + " (" + m.old_address + ")") + ", as " + m.hostname + " (" + m.ip + ")"));
+          head.appendChild(el("span", { "class": "hint" }, STATUS[m.status] + " \u00b7 " + m.created + (m.who ? " by " + m.who : "")));
+          head.appendChild(Saved.deleteButton({ kind: "replacements", name: m.run, label: "the record of replacing " + m.replaces.name, onChange: loadMoves }));
+          li.appendChild(head);
+          if (m.status === "prepared" || m.status === "unsure") {
+            li.appendChild(Moving.label(m.old_name, "replace"));
+            links.appendChild(button("Still ready?", true, function () { step("/api/replace/ready", { run: m.run }, function (x) { x.forEach(show); }); }));
+            links.appendChild(button("Undo", false, function () {
+              Saved.confirm({ title: "Undo it on " + m.old_name + "?", body: "Its running config is saved again, so it restarts as the empty 9300 it is now.", yes: "Undo" })
+                .then(function (yes) { if (yes) step("/api/replace/undo", { run: m.run, confirm: true }, function (x) { x.forEach(show); }); });
+            }));
+          }
+          if (m.status !== "undone") {
+            links.appendChild(button("Check after the swap", false, function () {
+              step("/api/replace/check", { run: m.run }, function (x) {
+                x.forEach(show);
+                if (x[0] && x[0].state === "ran") $("#result").appendChild(button("Update my switch list", true, function () { toList(m); }));
+              });
+            }));
+          }
+          if (m.text) links.appendChild(el("a", { "class": "btn", href: "/replace/config/" + m.run }, "Download config.txt"));
+          links.appendChild(el("a", { "class": "btn", href: "/replace/report/" + m.run }, "Report and port list"));
+          li.appendChild(links);
+          $("#moves").appendChild(li);
+        });
+      });
+    }
+    function toList(m) {
+      api("/api/replace/list", { run: m.run }).then(function (r) {
+        $("#result").textContent = "";
+        notice(r.ok ? "ok" : "error", r.ok ? ["Your switch list now has " + m.hostname + " at " + m.ip + "."] : r.data.problems);
+        loadSwitches();
+        loadMoves();
+      });
+    }
+
+    function options(select, first) {
+      select.textContent = "";
+      select.appendChild(el("option", { value: "" }, first));
+      SwitchPicker.sortSwitches(state.switches).forEach(function (s) {
+        if (s.type === "cisco_ios") select.appendChild(SwitchPicker.option(s, s.address, state.types[s.type]));
+      });
+      select.value = "";
+    }
+    function loadSwitches() {
+      return api("/api/state").then(function (r) {
+        state.switches = (r.data && r.data.switches) || [];
+        state.types = (r.data && r.data.types) || {};
+        options($("#one"), "Pick a switch");
+        options($("#example"), "None: make a text file");
+        $("#targetBox").hidden = false;
+      });
+    }
+    $("#user").value = recall("user") || "";
+    $("#sshUser").value = recall("sshUser") || "";
+    $("#sshDifferent").checked = recall("sshDifferent") === "1";
+    $("#sshLogin").hidden = !$("#sshDifferent").checked;
+    $("#sshDifferent").addEventListener("change", function () {
+      $("#sshLogin").hidden = !$("#sshDifferent").checked;
+      remember("sshDifferent", $("#sshDifferent").checked ? "1" : "0");
+    });
+    $("#readBtn").addEventListener("click", read);
+    $("#reviewBtn").addEventListener("click", review);
+    $("#prepareBtn").addEventListener("click", prepare);
+    $("#textBtn").addEventListener("click", saveText);
+    $("#example").addEventListener("change", function () { $("#targetBox").hidden = $("#example").value !== ""; });
+    ["#model", "#size", "#uplinks"].forEach(function (s) {
+      $(s).addEventListener("change", function () { $("#reviewPanel").hidden = true; if (state.facts && !state.asked["new"]) ports(); });
+    });
+    $("#formPanel").addEventListener("input", function () { $("#reviewPanel").hidden = true; });       // what was reviewed is what's sent
+    SwitchPicker.attach($("#one"));
+    SwitchPicker.attach($("#example"));
+    loadSwitches();
+    loadMoves();
+    api("/api/config/job?since=0").then(function (j) {          // a step started before a reload
+      if (j.data && j.data.state === "running" && /^replace/.test(j.data.kind)) { busy(true); poll(function (x) { x.forEach(show); }); }
+    });
+  })();
+  </script>
+</body>
+</html>

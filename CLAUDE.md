@@ -20,7 +20,8 @@ Access points (which switch and port each AP is on; SNMP, plus a login only to t
 switches with a reference one, or copy a port's settings to other ports; always logs in), Port descriptions (what each should say, trunks
 or one switch; the ticked ones are updated through Config change's engine), Voice VLAN check (ports with an Avaya phone and no voice VLAN; the ticked
 ones get it through Config change's engine), Move a switch (puts the new building's config in a
-Catalyst's startup config, so it comes up right after the move), Device tracker (daily SNMP scans, what moved, names
+Catalyst's startup config, so it comes up right after the move), Replace a switch (an old Catalyst's name, address, VLANs and ports on a new
+9300, prepared the same way or as a text file), Device tracker (daily SNMP scans, what moved, names
 from DHCP).
 
 ## How we work
@@ -90,7 +91,7 @@ from DHCP).
   `python tests/test_end_to_end.py`, `test_topology.py` (takes a few minutes), `test_portdocs.py`, `test_network.py`,
   `test_lldp.py`, `test_saved.py`, `test_tracker.py`, `test_server.py`, `test_snmpread.py`, `test_aps.py`,
   `test_topobook.py`,
-  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_voicevlan.py`, `test_moveswitch.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
+  `test_configchange.py`, `test_configcompare.py`, `test_portcopy.py`, `test_portdesc.py`, `test_voicevlan.py`, `test_moveswitch.py`, `test_replaceswitch.py`, `test_home.py`, `test_themes.py`. They're separate processes with their own data folders, so run several at the same time.
 - **Pretend switches:**
   - `tests/mock_switch.py` with `tests/samples.py` (SSH/telnet output).
   - `tests/snmp_samples.py` (SNMP tables; also usable as data for the `snmpsim` simulator).
@@ -184,6 +185,14 @@ from DHCP).
     that a config doesn't show or the app doesn't change goes there. `check_one` compares with `move["lines"]` (masked, `_kept`): `not_taken`.
   - Saving the config erases a prepared move, so every page that can save shows the label (`static/moving.js`, `moveswitch.waiting`).
 
+- **Replace a switch** (`replaceswitch.py`, `/api/replace/*`, Catalyst to Catalyst 9300):
+  - Jackie decided: only name, location, address, VLANs and port settings are copied; everything else goes in `manual`. Nothing is dropped without being listed there.
+  - The prepared config is the 9300's own running config with those parts put in (`_put`), so its logins stay. It goes through `configchange.prepare_one`, and
+    ready / undo / check are Move a switch's (`app._move_step`, `check_one`): a saved replacement is a move with `kind: "replace"`, `replaces` and `ports`, in `data/replacements`.
+  - `config.txt` has no secrets (a port line with one is left out and listed), so it's the one config that may be saved whole.
+  - VLANs come from `show vlan brief`, because an old switch in VTP server mode doesn't show them in its config. Both `ip default-gateway` and a default route are
+    written, because which one counts depends on `ip routing`.
+
 ## Planned next: a network monitor (idea only, nothing built)
 
 A 24/7 system that collects syslog and SNMP from every switch, finds issues with rules, and writes a report a person
@@ -271,6 +280,8 @@ documentation)"; the design is `docs/superpowers/specs/2026-12-08-server-collect
   line, its save command and questions, and the config prompts. Try one spare switch of each kind first.
 - **Move a switch** is tested only with a pretend Catalyst. Unproven: tclsh on each model (2960 LAN Base above all), `more` on the file, that a
   copied startup config keeps SSH keys and SNMPv3 users, and that a stack loads it the same way.
+- **Replace a switch** is tested only with pretend switches. Port type names were checked online (forum answers quoting Cisco); from memory: which ports the 48UXM, 48UN and 24UX have (`MODELS`), which old port settings a 9300 refuses (`_GONE`),
+  and that `show interfaces status` lists only the installed uplink module's ports. A refused line shows up in the report after the swap.
 - **Access points** (`aps.py`) is tested only with made-up tables. The Aruba MAC prefix list (`aps.DEFAULT_PREFIXES`)
   is from memory, not checked against the IEEE registry: check it against real AP MAC addresses. Also unproven:
   what Aruba APs send over LLDP (`ArubaOS (MODEL: 515)` is assumed), and POWER-ETHERNET's power class.

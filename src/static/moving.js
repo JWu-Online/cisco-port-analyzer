@@ -14,7 +14,11 @@ var Moving = (function () {
     });
     return d;
   }
-  function label(name) {
+  function label(name, kind) {
+    if (kind === "replace") {
+      return box("DON'T SAVE THE CONFIG on " + name + " before the swap",
+        ["No \"write memory\" and no \"copy running-config startup-config\". Saving erases the config copied from the old switch, and it starts as an empty switch."]);
+    }
     return box("DON'T SAVE THE CONFIG on " + name + " before you move it",
       ["No \"write memory\" and no \"copy running-config startup-config\". Saving erases the new config, and the switch starts with its old address and VLANs in the new building."]);
   }
@@ -26,7 +30,7 @@ var Moving = (function () {
       where.hidden = !list.length;
       if (!list.length) return;
       where.appendChild(box("DON'T SAVE THE CONFIG on " + list.map(function (m) { return m.old_name + " (" + m.old_address + ")"; }).join(", "),
-        [(list.length === 1 ? "It's" : "They're") + " ready to move to another building, and saving erases the new config. Leave " +
+        [(list.length === 1 ? "It's" : "They're") + " ready to move or to replace another switch, and saving erases the new config. Leave " +
          (list.length === 1 ? "it" : "them") + " out here, or untick the Save box."]));
     }).catch(function () { /* the page says so itself when the app is closed */ });
   }
