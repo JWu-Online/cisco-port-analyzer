@@ -32,6 +32,7 @@ import network
 import portcopy
 import portdesc
 import portdocs
+import replaceswitch
 import report
 import switches as sw
 import snmpwalk
@@ -55,6 +56,7 @@ APS_DIR = DATA_DIR / "aps"
 CONFIG_DIR = DATA_DIR / "config"
 DESC_DIR = DATA_DIR / "descriptions"
 MOVES_DIR = DATA_DIR / "moves"
+REPLACE_DIR = DATA_DIR / "replacements"
 VOICE_DIR = DATA_DIR / "voice"
 TRACKER = tracker.Store(DATA_DIR)
 
@@ -306,6 +308,7 @@ SAVED = {   # kind: where it's saved and what its names look like. Nothing else 
     "descriptions": {"dir": DESC_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "voice": {"dir": VOICE_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "moves": {"dir": MOVES_DIR, "name": r"\d{8}-\d{6}", "folder": True},
+    "replacements": {"dir": REPLACE_DIR, "name": r"\d{8}-\d{6}", "folder": True},
     "tracker": {"dir": TRACKER.scans, "name": r"\d{8}-\d{6}", "folder": True},
 }
 
@@ -1730,13 +1733,19 @@ def _planned_move(payload):
     example = next((f for a, f in read.items() if a != address and f), None)
     plan = moveswitch.build(read[address], form, example)
     now = read[address]["management"]
-    if now and form["ip"] != now["ip"]:
-        other = next((s for s in listed if s["address"].split(":")[0] == form["ip"]), None)
-        if other:
-            plan["stops"].append(f"{form['ip']} is already on your switch list, as {other['name'] or other['address']}.")
-        elif moveswitch.answers(form["ip"]):
-            plan["stops"].append(f"Something already answers at {form['ip']}. Pick a free address.")
+    if now:
+        plan["stops"] += _address_taken(form["ip"], [now["ip"]], listed)
     return switch, read[address], form, plan, []
+
+
+def _address_taken(ip, own, listed):
+    """[why this address can't be used], for one that isn't among the switches' own."""
+    if ip in own:
+        return []
+    other = next((s for s in listed if s["address"].split(":")[0] == ip), None)
+    if other:
+        return [f"{ip} is already on your switch list, as {other['name'] or other['address']}."]
+    return [f"Something already answers at {ip}. Pick a free address."] if moveswitch.answers(ip) else []
 
 
 @app.post("/api/move/review")
@@ -1777,7 +1786,7 @@ def move_prepare():
 @app.get("/api/move/runs")
 def move_runs():
     return jsonify({"runs": moveswitch.list_runs(MOVES_DIR), "total": len(saved_items("moves")),
-                    "waiting": moveswitch.waiting(MOVES_DIR)})
+                    "waiting": moveswitch.waiting(MOVES_DIR) + moveswitch.waiting(REPLACE_DIR)})
 
 
 @app.get("/move/report/<run>")
@@ -1794,15 +1803,22 @@ def move_report(run):
 @app.post("/api/move/<step>")
 def move_step(step):
     """ready (is it still prepared?), undo or check (after the move): {"run", login...}; undo needs "confirm": true."""
+    return _move_step(MOVES_DIR, step, request.json or {})
+
+
+def _move_step(where, step, payload):
+    """For a saved move, and for a saved replacement (in `where`), which is one with more in it."""
     if step not in ("ready", "undo", "check"):
         abort(404)
-    payload = request.json or {}
     with config_lock:
         if config_job.state == "running":
             return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
-        folder, move = moveswitch.load_move(MOVES_DIR, payload.get("run"))
+        folder, move = moveswitch.load_move(where, payload.get("run"))
+        replacing = where == REPLACE_DIR
         if not move:
-            return jsonify({"ok": False, "problems": ["That move isn't saved any more. Reload the page."]}), 404
+            return jsonify({"ok": False, "problems": [f"That {'replacement' if replacing else 'move'} isn't saved any more. Reload the page."]}), 404
+        if move["status"] == "text" and step != "check":
+            return jsonify({"ok": False, "problems": ["This one is only a text file, so there's nothing on the switch to check or undo."]}), 400
         logins = logins_from(payload)
         problems = []
         if step == "check":                    # it only looks, at the address this app prepared; it isn't on the list yet
@@ -1818,7 +1834,7 @@ def move_step(step):
             problems += _cli_problems(payload, [switch], logins)
         if problems:
             return jsonify({"ok": False, "problems": problems}), 400
-        titles = {"ready": f"Checking that {move['old_name']} is still ready", "undo": f"Undoing the move of {move['old_name']}",
+        titles = {"ready": f"Checking that {move['old_name']} is still ready", "undo": f"Undoing the {'new config' if replacing else 'move'} of {move['old_name']}",
                   "check": f"Checking {move['hostname']} at {switch['address']}"}
         steps = {"ready": configchange.ready_one, "undo": configchange.undo_one, "check": moveswitch.check_one}
 
@@ -1829,7 +1845,7 @@ def move_step(step):
             if new != move:
                 moveswitch.write_move(folder, new)
             return r
-        return _start_config(configchange.Job("move" + step, titles[step]), [switch], logins, payload, work, step == "undo",
+        return _start_config(configchange.Job(("replace" if replacing else "move") + step, titles[step]), [switch], logins, payload, work, step == "undo",
                              keep=step == "undo")
 
 
@@ -1848,6 +1864,186 @@ def move_list():
         if any(s["address"] == new and s is not row for s in rows):
             return jsonify({"ok": False, "problems": [f"{new} is already on your switch list."]}), 400
         row.update(address=new, name=move["hostname"], location=move["location"], building=move["building"] or row["building"])
+        save_switches(rows)
+    moveswitch.write_move(folder, dict(move, status="moved"))
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# Replace a switch: an old Catalyst's name, address, VLANs and ports on a new 9300 (replaceswitch.py). Prepared, checked
+# and undone like a move, or saved as a text file.
+# ---------------------------------------------------------------------------
+@app.get("/replace")
+def replace_page():
+    return render_template("replace.html")
+
+
+@app.post("/api/replace/read")
+def replace_read():
+    """{"address" (the old switch), "new" (the 9300, or "" for a text file), login...}. Looks only."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        listed = {s["address"]: s for s in load_switches()}
+        old, new = listed.get(str(payload.get("address"))), listed.get(str(payload.get("new")))
+        problems = []
+        if not old:
+            problems.append("Pick the old switch.")
+        if payload.get("new") and not new:
+            problems.append("The new switch isn't on your switch list. Reload the page.")
+        elif new and new is old:
+            problems.append("The old and the new switch are the same one.")
+        chosen = [s for s in (old, new) if s]
+        if any(s["type"] != "cisco_ios" for s in chosen):
+            problems.append("This works on Cisco Catalyst switches only.")
+        logins = logins_from(payload)
+        problems += _cli_problems(payload, chosen, logins)
+        if problems:
+            return jsonify({"ok": False, "problems": problems}), 400
+        job = configchange.Job("replaceread", f"Reading {' and '.join(s['name'] or s['address'] for s in chosen)}. Nothing is changed.")
+        return _start_config(job, chosen, logins, payload, moveswitch.read_one, False, info={"new": new["address"] if new else ""}, keep=False)
+
+
+def _replace_facts(payload):
+    """(old row, its facts, new row, its facts, problems) from what was read last. The new ones are None for a text file."""
+    job, listed = config_job, {s["address"]: s for s in load_switches()}
+    address, other = str(payload.get("address")), str(payload.get("new") or "")
+    read = {r["address"]: r.get("_facts") for r in job.results} if job.kind == "replaceread" and job.state == "done" else {}
+    if set(read) != {a for a in (address, other) if a} or not all(read.values()) or not all(a in listed for a in read):
+        return None, None, None, None, ["Read the switches first."]
+    return listed[address], read[address], listed.get(other), read.get(other), []
+
+
+@app.post("/api/replace/ports")
+def replace_ports():
+    """{"address", "new", "target": {"model", "size", "uplinks"} for a 9300 that wasn't read}: which port goes where."""
+    payload = request.json or {}
+    _row, old, _new_row, new, problems = _replace_facts(payload)
+    if problems:
+        return jsonify({"ok": False, "problems": problems}), 400
+    rows, ports = replaceswitch.rows_for(old, new, payload.get("target"))
+    return jsonify({"ok": True, "rows": rows, "ports": ports})
+
+
+def _planned_replacement(payload):
+    """(old row, old facts, new row, new facts, form, plan, problems). Contacts no switch, but pings a new address."""
+    row, old, new_row, new, problems = _replace_facts(payload)
+    if problems:
+        return None, None, None, None, None, None, problems
+    typed = payload.get("form") if isinstance(payload.get("form"), dict) else {}
+    where = re.match(r"(?i)^vlan\s*(\d+)$", (old["management"] or {}).get("where", ""))
+    form, problems = moveswitch.clean_form(dict(typed, vlans=[], management_vlan=where.group(1) if where else "1"))
+    olds = replaceswitch._ports(old["_text"])
+    members = max([replaceswitch.port_parts(h[len("interface "):])[1] for h in olds] or [1])
+    news = replaceswitch._ports(new["_text"]) if new else replaceswitch.guess_ports(replaceswitch.clean_target(payload.get("target"), members))
+    ports, wrong = replaceswitch.clean_map(typed.get("ports"), old, news)
+    if problems + wrong:
+        return row, old, new_row, new, form, None, problems + wrong
+    plan = replaceswitch.build(old, new, form, ports, form["drop_sticky"])
+    own = [f["management"]["ip"] for f in (old, new) if f and f["management"]]
+    plan["stops"] += _address_taken(form["ip"], own, load_switches())
+    return row, old, new_row, new, form, plan, []
+
+
+@app.post("/api/replace/review")
+def replace_review():
+    """{"address", "new", "target", "form" (with "ports": [{"old", "new"}])}: what the 9300 would get. Sends nothing."""
+    _row, _old, _new_row, new, _form, plan, problems = _planned_replacement(request.json or {})
+    if problems:
+        return jsonify({"ok": False, "problems": problems[:12]}), 400
+    return jsonify({"ok": True, "prepare": bool(new), "text": [configchange.mask_secrets(ln) for ln in plan["text"]],
+                    **{k: plan[k] for k in ("stops", "warnings", "removed", "manual")}})
+
+
+@app.post("/api/replace/text")
+def replace_text():
+    """The same, saved as a text file to paste or load from USB. Contacts no switch."""
+    payload = request.json or {}
+    row, old, _new_row, _new, form, plan, problems = _planned_replacement(payload)
+    if plan and not problems and _new:                         # only what stops the text file, not what stops preparing the 9300
+        plan = replaceswitch.build(old, None, form, replaceswitch.clean_map(payload["form"]["ports"], old, replaceswitch._ports(_new["_text"]))[0], form["drop_sticky"])
+    problems = problems or plan["stops"]
+    if problems:
+        return jsonify({"ok": False, "problems": problems[:12]}), 400
+    protocol = payload.get("protocol") if payload.get("protocol") in ("ssh", "telnet") else "ssh"
+    folder = replaceswitch.save(REPLACE_DIR, row, old, None, None, form, plan, "", "text", protocol)
+    return jsonify({"ok": True, "run": folder.name})
+
+
+@app.post("/api/replace/prepare")
+def replace_prepare():
+    """...plus login and "confirm": true: put the new config in the 9300's startup config."""
+    payload = request.json or {}
+    with config_lock:
+        if config_job.state == "running":
+            return jsonify({"ok": False, "problems": [CONFIG_BUSY]}), 409
+        row, old, new_row, new, form, plan, problems = _planned_replacement(payload)
+        logins = logins_from(payload)
+        if plan:
+            problems = plan["stops"] + (_cli_problems(payload, [new_row], logins) if new else ["Pick the 9300 in step 1 to prepare it."])
+        if payload.get("confirm") is not True:
+            problems = problems + [CONFIG_CONFIRM]
+        if problems:
+            return jsonify({"ok": False, "problems": problems[:12]}), 400
+        who = logins[new_row["protocol"]].username
+        plan["ready"] = "It's ready to take over. Don't save its config (write memory) before the swap."
+        job = configchange.Job("replaceprepare", f"Preparing {new_row['name'] or new_row['address']} to replace {row['name'] or row['address']} ({form['ip']})")
+
+        def work(sw_, login, timeout):
+            r = configchange.prepare_one(sw_, login, timeout, new, plan, job.log)
+            if r["state"] == "prepared" or r.get("_unsure"):
+                replaceswitch.save(REPLACE_DIR, row, old, sw_, new, form, plan, who, "prepared" if r["state"] == "prepared" else "unsure")
+            return r
+        return _start_config(job, [new_row], logins, payload, work, True)
+
+
+@app.get("/api/replace/runs")
+def replace_runs():
+    return jsonify({"runs": moveswitch.list_runs(REPLACE_DIR), "total": len(saved_items("replacements"))})
+
+
+@app.get("/replace/report/<run>")
+def replace_report(run):
+    """Which port goes where, what's left to do by hand and what to check. Made to be printed and taken to the closet."""
+    _folder, move = moveswitch.load_move(REPLACE_DIR, run)
+    if not move:
+        abort(404)
+    said = [m["text"] for m in move["manual"]]
+    return render_template("replace_report.html", move=move, checks=[w for w in move["warnings"] if w not in said],
+                           waiting=move["status"] in moveswitch.WAITING)
+
+
+@app.get("/replace/config/<run>")
+def replace_config(run):
+    folder, move = moveswitch.load_move(REPLACE_DIR, run)
+    if not move or not (folder / "config.txt").is_file():
+        abort(404)
+    return Response((folder / "config.txt").read_bytes(), mimetype="text/plain", headers={"Content-Disposition": 'attachment; filename="config.txt"'})
+
+
+@app.post("/api/replace/<step>")
+def replace_step(step):
+    """ready, undo or check: like a move's."""
+    return _move_step(REPLACE_DIR, step, request.json or {})
+
+
+@app.post("/api/replace/list")
+def replace_list():
+    """{"run"}: the swap is done, so the old switch's row becomes the 9300's, and the 9300's temporary row goes."""
+    folder, move = moveswitch.load_move(REPLACE_DIR, (request.json or {}).get("run"))
+    if not move:
+        return jsonify({"ok": False, "problems": ["That replacement isn't saved any more. Reload the page."]}), 404
+    new, was = moveswitch.new_address(move), move["replaces"]["address"]
+    with switches_lock:
+        rows = load_switches()
+        row = next((s for s in rows if s["address"] == was), None)
+        if not row:
+            return jsonify({"ok": False, "problems": [f"{was} isn't on your switch list any more."]}), 400
+        rows = [s for s in rows if s is row or s["address"] != move["old_address"]]
+        if any(s["address"] == new and s is not row for s in rows):
+            return jsonify({"ok": False, "problems": [f"{new} is already on your switch list."]}), 400
+        row.update(address=new, name=move["hostname"], protocol=move["protocol"], location=move["location"] or row["location"], building=move["building"] or row["building"])
         save_switches(rows)
     moveswitch.write_move(folder, dict(move, status="moved"))
     return jsonify({"ok": True})

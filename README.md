@@ -450,6 +450,52 @@ Good to know:
 - The full config has passwords in it, so it stays in memory and is never saved on the PC. `data\moves` keeps what you filled in, the changed lines and the new config, all with passwords hidden.
 - It's been tested only on pretend switches. Try it on a spare one of each model first: prepare it, unplug it, and see that it comes back right.
 
+## Replace a switch
+
+Click **Replace a switch** on the home page to put an old Catalyst's settings (a 2960, 3560 or 3750) on a new **Catalyst 9300**.
+
+**What's copied:** the name, location, IP address and gateway, the VLANs, and each port's settings (with its port-channel, if it's in one). Nothing else. The 9300 keeps its own logins, SNMP, access lists and time servers, so give it your standard setup first. Whatever else the old switch has is listed for you to check.
+
+**There are two ways to get it on the 9300:**
+
+| | The 9300 is on the network | The 9300 is blank |
+|---|---|---|
+| What you do first | Give it a temporary address and your standard setup, and add it to the switch list | Nothing |
+| What the app does | Puts the new config in the 9300's startup config and checks it | Gives you `config.txt` |
+| How it gets the config | By itself, the next time it starts | You paste it over the console, or load it from USB |
+
+**1. Read the switches.** Pick the old one, and the 9300 if it's on the network. Without one, say what kind of 9300 it is, so the ports get the right names. This only looks.
+
+**2. Check the address and the ports.** The old switch's address is filled in, and you can type another. Ports 1 to 48 keep their number. Uplinks are listed first, because they get new names: `Gi1/0/49` becomes `Te1/1/1`, for example. Check those against the uplink module you have.
+
+**3. Review.** Red notes have to be fixed first, yellow ones are to check. You see every line the 9300 gets, what it replaces there, and what isn't copied. Then press **Prepare the 9300** or **Save as a text file**.
+
+**4. Swap.** Under **Replacements**:
+
+- **Still ready?** Press it right before the swap. It says so if somebody saved the config on the 9300, which erases the prepared one.
+- **Report and port list** says which cable goes in which port, and what's left to do by hand. Print it and take it with you.
+- Unplug the old switch, put the 9300 in its place, plug the cables in and power it on.
+- **Check after the swap** logs in and checks the name, address, VLANs, uplink and gateway. It also names the ports that were in use on the old switch and aren't now, so you find a cable in the wrong port. Then you can update your switch list with one click.
+- **Undo** (before the swap) gives the 9300 its own startup config back.
+
+**With the text file:** unplug the old switch first, because the 9300 takes over its address right away. From a USB stick, type `copy usbflash0:config.txt running-config`. USB is safer than pasting, because a console can lose letters in a long paste. Look it over, then `write memory`. The file has no passwords in it.
+
+**What's left out on purpose:**
+
+- **Settings a 9300 doesn't have:** the old QoS (`mls qos`, `srr-queue`, `auto qos`) and `switchport trunk encapsulation`.
+- **Speed and duplex on uplinks**, because the new ones work at another speed.
+- **The device addresses port security learned.** The 9300 learns them again. Untick the box to copy them.
+
+**What stops it:** the 9300's VTP mode isn't transparent, the new switch isn't a 9300 or has more than 4 ports in use, the uplink doesn't carry the management VLAN, or something else uses the address.
+
+Good to know:
+
+- **Don't save the config on a prepared 9300** until the swap is done. The same warning label as for [Move a switch](#move-a-switch) says so.
+- **The old switch isn't changed.** If something goes wrong, plug it back in.
+- A stack is copied member by member, so the 9300s have to be a stack of the same size.
+- For a text file with a C9300-48UXM, 48UN or 24UX, compare the port names with `show interfaces status` on the 9300 first. The app's list for those models isn't confirmed.
+- It's been tested only on pretend switches. Try it on one spare 9300 first.
+
 ## Names and locations filled in from the switches
 
 The first time a switch is read (Check ports, Port documentation, LLDP neighbors, Network map, or **Test** in the switch list, over SNMP or with a login), its **Name** and **Location** on your switch list are filled in from the switch itself, **if they're empty**:
@@ -612,7 +658,7 @@ Every list of saved runs has a **Delete** button on each one, and **Delete all**
 - **Maps** on Network map
 - **Scans** on Device tracker
 - **Reports** on Port descriptions and Voice VLAN check
-- **Prepared moves** on Move a switch (only the record: use **Undo** to change the switch back)
+- **Prepared moves** on Move a switch, and **Replacements** on Replace a switch (only the record: use **Undo** to change the switch back)
 - **Earlier runs** on Config change (deleting one also deletes its copy of each switch's config from before)
 
 **Delete** removes that one right away. **Delete all** asks first ("Are you sure?"), and it deletes every saved run of that kind, including older ones the list doesn't show. Only what that tool saved is deleted: your switch list, settings, Network map layer choices and what Stack topology remembers about each switch stay. If a file can't be deleted because it's open (a CSV in Excel, say), it says so; close it and try again.
@@ -678,6 +724,7 @@ configcompare.py    Config change's Compare: what's different between a referenc
 portdesc.py         Port descriptions: what each should say, right or wrong, the report, and what to send for the ticked ports
 voicevlan.py        Voice VLAN check: finding Avaya phones, whether their port has a voice VLAN, the report, and the line to send
 moveswitch.py       Move a switch: the new config, what stops it, and the check after the move
+replaceswitch.py    Replace a switch: matching the ports, the 9300's new config, and the text file
 portcopy.py         Config change's Copy ports: working out what each target port would be sent to look like the source port
 configchange.py     Config change: checking what's typed, reading a running-config, sending lines one at a time, comparing and saving. The only file that changes switches
 tracker.py          Device tracker: reading switches over SNMP (LLDP, CDP, MAC tables, ARP), where each device is, comparing scans, the CSVs, the daily task; run by tools/TrackDevices.bat
@@ -719,6 +766,7 @@ tests/              pretend switches, sample output for each type, end-to-end te
 .venv\Scripts\python tests\test_portdesc.py
 .venv\Scripts\python tests\test_voicevlan.py
 .venv\Scripts\python tests\test_moveswitch.py
+.venv\Scripts\python tests\test_replaceswitch.py
 .venv\Scripts\python tests\test_home.py
 .venv\Scripts\python tests\test_themes.py
 ```

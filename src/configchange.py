@@ -796,7 +796,7 @@ def prepare_one(switch, login, timeout, facts, plan, say=lambda text: None):
             right = False
         if not right:
             return put_back("The startup config didn't come out right.", mv.came_out_wrong(want, now))
-        return out("prepared", "It's ready to move. Don't save its config (write memory) before you unplug it.")
+        return out("prepared", plan.get("ready") or "It's ready to move. Don't save its config (write memory) before you unplug it.")
     except Exception as exc:                                   # noqa: BLE001
         why = str(exc) if isinstance(exc, (Lost, ValueError)) else sw.friendly_error(exc)
         if touched:
@@ -904,7 +904,7 @@ class Job(analyzer.Job):
 STATES = {"ran": "done", "ready": "ready to change", "skipped": "left alone",
           "same": "the same", "differs": "different",
           "othertype": "another type of switch", "found": "found it", "notfound": "doesn't have it", "changed": "changed",
-          "restarted": "phones restarted", "prepared": "ready to move", "undone": "undone", "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
+          "restarted": "phones restarted", "prepared": "prepared", "undone": "undone", "nochange": "no change needed", "problem": "PROBLEM", "unreachable": "couldn't log in", "untouched": "not touched"}
 
 
 def _log_result(job, r):
